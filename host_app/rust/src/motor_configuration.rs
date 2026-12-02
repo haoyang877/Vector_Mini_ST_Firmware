@@ -62,7 +62,6 @@ pub struct Info {
     pub flags: u8,
     pub revision: u32,
     pub speed_rad_s: f64,
-    pub thermal: [f64; 7],
 }
 impl Info {
     pub fn matches_request(&self, payload: &[u8; 40]) -> bool {
@@ -77,15 +76,9 @@ impl Info {
         if !close(self.speed_rad_s, f64::from(speed) / 1000.0, 1000.0) {
             return false;
         }
-        if payload[12..].iter().all(|v| *v == 0) {
-            return self.model == Model::Ht8115.id();
-        }
-        self.thermal.iter().enumerate().all(|(i, actual)| {
-            let scale = if i < 3 { 1000.0 } else { 1_000_000.0 };
-            let value = i32::from_le_bytes(payload[12 + i * 4..16 + i * 4].try_into().unwrap());
-            close(*actual, f64::from(value) / scale, scale)
-        })
+        payload[12..].iter().all(|v| *v == 0)
     }
+
     pub fn parse(data: &[u8]) -> Result<Self> {
         ensure!(
             data.len() == 44
@@ -106,17 +99,12 @@ impl Info {
             ensure!(value >= 0, "型号参数超出可表示范围");
             Ok(f64::from(value) / scale)
         };
-        let mut thermal = [0.0; 7];
-        for (i, value) in thermal.iter_mut().enumerate() {
-            *value = decode(16 + i * 4, if i < 3 { 1000.0 } else { 1_000_000.0 })?;
-        }
         Ok(Self {
             model: data[5],
             node: data[6],
             flags: data[7],
             revision: u32le(data, 8)?,
             speed_rad_s: decode(12, 1000.0)?,
-            thermal,
         })
     }
     pub fn blocked(&self) -> bool {
@@ -143,33 +131,11 @@ impl Default for Draft {
     }
 }
 impl Draft {
-    pub fn payload(&self, revision: u32, thermal_text: &str) -> Result<[u8; 40]> {
+    pub fn payload(&self, revision: u32) -> Result<[u8; 40]> {
         ensure!(
             self.model.nodes().contains(&self.node),
             "型号与轴节点不匹配"
         );
-        let heat = if thermal_text.trim().is_empty() {
-            ensure!(self.model == Model::Ht8115, "YQ 型号需要七项已核实的热参数");
-            vec![0.0; 7]
-        } else {
-            let values: Vec<f64> = thermal_text
-                .split_whitespace()
-                .map(str::parse)
-                .collect::<std::result::Result<_, _>>()?;
-            ensure!(
-                values.len() == 7,
-                "请填写七项热参数：持续A 峰值A 时间s 进入比 退出比 跳闸比 清除比"
-            );
-            ensure!(
-                values.iter().all(|v| v.is_finite() && *v > 0.0)
-                    && values[1] >= values[0]
-                    && values[6] < values[4]
-                    && values[4] < values[3]
-                    && values[3] < values[5],
-                "热参数无效，请核对电流、时间和门限顺序"
-            );
-            values
-        };
         let encode = |value: f64, scale: f64| -> Result<i32> {
             let number = (value * scale).round();
             ensure!(
@@ -185,11 +151,6 @@ impl Draft {
         data[..4].copy_from_slice(&[1, self.model.id(), self.node, 1]);
         data[4..8].copy_from_slice(&revision.to_le_bytes());
         data[8..12].copy_from_slice(&speed.to_le_bytes());
-        for (i, value) in heat.into_iter().enumerate() {
-            data[12 + i * 4..16 + i * 4].copy_from_slice(
-                &encode(value, if i < 3 { 1000.0 } else { 1_000_000.0 })?.to_le_bytes(),
-            );
-        }
         Ok(data)
     }
 }
@@ -200,7 +161,7 @@ mod tests {
     #[test]
     fn wire_contract_matches_frozen_configuration_vectors() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/protocol/yg_protocol_motor_configuration_v1_vectors.json"
+            "../../../tests/fixtures/protocol/yg_protocol_motor_configuration_v1_1_vectors.json"
         ))
         .unwrap();
         for (vector, id) in fixture["vectors"].as_array().unwrap().iter().zip([PREPARE, READ, COMMIT, ACTIVATE]) {
@@ -215,7 +176,7 @@ mod tests {
             speed_rad_s: 1.0,
         };
         assert_eq!(
-            hex::encode(draft.payload(0x12345678, "3 7 65 0.8 0.7 1 0.5").unwrap()),
+            hex::encode(draft.payload(0x12345678).unwrap()),
             write
         );
         let mut read = hex::decode(
@@ -226,9 +187,9 @@ mod tests {
         .unwrap();
         let info = Info::parse(&read).unwrap();
         assert_eq!((info.model, info.node, info.revision), (3, 6, 0x12345678));
-        assert_eq!(info.thermal, [3.0, 7.0, 65.0, 0.8, 0.7, 1.0, 0.5]);
+        assert_eq!(info.speed_rad_s, 1.0);
         assert!(info.blocked() && !info.calibrated());
-        let payload = draft.payload(0x12345678, "3 7 65 0.8 0.7 1 0.5").unwrap();
+        let payload = draft.payload(0x12345678).unwrap();
         assert!(info.matches_request(&payload));
         let mut wrong = payload;
         wrong[8] ^= 16;
@@ -249,20 +210,19 @@ mod tests {
         assert!(Info::parse(&read).is_err());
     }
     #[test]
-    fn preset_request_rejects_mismatch_missing_heat_and_unrepresentable_values() {
+    fn preset_request_keeps_reserved_tail_zero_and_checks_model_and_speed() {
         let mut draft = Draft::default();
-        let data = draft.payload(0x12345678, "").unwrap();
+        let data = draft.payload(0x12345678).unwrap();
         assert_eq!(&data[..8], &[1, 1, 5, 1, 0x78, 0x56, 0x34, 0x12]);
         assert_eq!(u32le(&data, 8).unwrap(), 1000);
         assert!(data[12..].iter().all(|v| *v == 0));
         draft.model = Model::Yq5740;
-        assert!(draft.payload(1, "3 7 65 0.8 0.7 1 0.5").is_err());
+        assert!(draft.payload(1).is_err());
         draft.node = 6;
-        assert!(draft.payload(1, "").is_err());
-        assert!(draft.payload(1, "3 7 65 0.8 0.7 1 0.5").is_ok());
-        assert!(draft.payload(1, "3 7 NaN 0.8 0.7 1 0.5").is_err());
-        assert!(draft.payload(1, "3 7 65 0.8 0.9 1 0.5").is_err());
-        draft.speed_rad_s = f64::INFINITY;
-        assert!(draft.payload(1, "3 7 65 0.8 0.7 1 0.5").is_err());
+        assert!(draft.payload(1).unwrap()[12..].iter().all(|v| *v == 0));
+        for speed in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::from(i32::MAX)] {
+            draft.speed_rad_s = speed;
+            assert!(draft.payload(1).is_err());
+        }
     }
 }

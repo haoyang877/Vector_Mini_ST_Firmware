@@ -171,13 +171,13 @@ typedef struct
     ProtocolCode (*read_hall)(void *context, ProtocolHallRaw *sample);
 } ProtocolCalibrationReadback;
 
-/** @brief 型号配置值请求；速度 mrad/s，热参数依次为 mA/mA/ms 和四个百万分比。 */
+/** @brief 型号配置值请求；速度单位 mrad/s。 */
 typedef struct
 {
     uint8_t operation, page, version, model, node, flags;
     uint8_t uid[12];
     uint32_t revision;
-    int32_t speed_mrad_s, thermal[7];
+    int32_t speed_mrad_s;
 } ProtocolMotorConfigurationRequest;
 
 /** @brief 型号配置查询结果；flags 区分确认、标定及待重启，revision 用于冲突检测。 */
@@ -187,7 +187,7 @@ typedef struct
     uint16_t detail;
     uint8_t version, model, node, flags;
     uint32_t revision;
-    int32_t speed_mrad_s, thermal[7];
+    int32_t speed_mrad_s;
 } ProtocolMotorConfigurationReply;
 
 /**
@@ -262,11 +262,12 @@ typedef struct
 
 #define PROTOCOL_FEEDBACK_SIZE 45U
 #define PROTOCOL_FEEDBACK_VALID_MASK 0x0FFFU
+#define PROTOCOL_FEEDBACK_WARNING_MASK 0x8000U
 
 /**
  * @brief 状态反馈字段的固定单位值对象；结构体内存布局不是线路布局。
- * @note result/关联序号来自当前请求，valid_bits 的位 0～11 对应十二个测量量。
- *       无效测量由所有者填入对应整数最小值，编码器只写入这些显式值。
+ * @note result/关联序号来自当前请求，valid_bits 的位 0～11 为测量有效性，位8退役。
+ *       位15是当前外环告警，位12、13、14退役。编码时清除退役位并固定退役槽为无效值。
  */
 typedef struct
 {
@@ -282,7 +283,6 @@ typedef struct
     int16_t bus_current_mA;
     int16_t reference_iq_mA;
     int16_t actual_iq_mA;
-    int16_t mcu_temperature_centi_c;
     int16_t motor_temperature_centi_c;
     int16_t v_q_mV;
     int16_t v_d_mV;

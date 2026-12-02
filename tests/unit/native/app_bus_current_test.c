@@ -37,6 +37,8 @@ void MotorStateMachine_ReadStatusMetadata(const MotorStateMachine *instance, Mot
     status->state = s_status.state;
     status->mode = s_status.mode;
     status->fault = s_status.fault;
+    status->warnings = s_status.warnings;
+    status->latched_faults = s_status.latched_faults;
 }
 
 bool MotorStateMachine_ReadOutputCoordinates(const MotorStateMachine *instance,
@@ -297,7 +299,7 @@ static void check_status_contention(void)
 {
     static const MotorFaultCode s_faults[] = {MOTOR_FAULT_INVALID_PARAMETERS,
                                               MOTOR_FAULT_ENCODER_NOT_CALIBRATED,
-                                              MOTOR_FAULT_WINDING_THERMAL};
+                                              MOTOR_FAULT_OVERCURRENT | MOTOR_FAULT_OVERVOLTAGE};
     uint8_t selector = 0U;
     ProtocolExchange exchange = {.request = {.source_node = PROTOCOL_MASTER_ID,
                                              .destination_node = 1U,
@@ -320,7 +322,7 @@ static void check_status_contention(void)
         assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_OK);
         assert(YgProtocol_ReadU32Le(exchange.reply.data + 12U) ==
                ((selector & PROTOCOL_MOTOR_AXIS_SELECTOR) ? 20000U : 7500U));
-        assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x0600U);
+        assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x0400U);
     }
     s_status_busy = true;
     for (selector = 0U; selector < 2U; ++selector)
@@ -341,14 +343,33 @@ static void check_status_contention(void)
     s_status.fault = MOTOR_FAULT_ENCODER_NOT_CALIBRATED;
     assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_OK &&
-           YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x2200U &&
+           YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x2000U &&
            YgProtocol_ReadU16Le(exchange.reply.data + 24U) == 0U);
-    s_status.fault = MOTOR_FAULT_POLE_PAIRS;
+    s_status.fault = MOTOR_FAULT_OVERCURRENT | MOTOR_FAULT_OVERVOLTAGE;
     assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
-    assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x0600U);
-    s_status.fault = MOTOR_FAULT_OVERTEMPERATURE;
+    assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x80000000U);
+    s_status.fault = MOTOR_FAULT_UNKNOWN;
     assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
-    assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x0010U);
+    assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x80000000U);
+    const uint32_t invalid_faults[] = {
+        0x00008000U, 0x04000000U, 0x08000000U, 0x20000000U, 0x40000000U, 0x80000001U, UINT32_MAX};
+    for (unsigned fault = 0U; fault < sizeof(invalid_faults) / sizeof(invalid_faults[0]); ++fault)
+    {
+        s_status.fault = invalid_faults[fault];
+        for (uint16_t warnings = 0U; warnings < 16U; ++warnings)
+        {
+            s_status.warnings = warnings;
+            assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+            assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x80000000U);
+            assert(YgProtocol_ReadU16Le(exchange.reply.data + 24U) == ((warnings & 8U) << 12U));
+        }
+    }
+    s_status.fault = MOTOR_FAULT_BUS_OVERCURRENT;
+    s_status.latched_faults = MOTOR_FAULT_BUS_OVERCURRENT | MOTOR_FAULT_OVERVOLTAGE;
+    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x00010002U);
+    s_status.latched_faults = 0U;
+    s_status.warnings = 0U;
     endpoint.device.capabilities.features = PROTOCOL_FEATURE_FEEDBACK_METADATA;
     assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_BAD_FIELD);
@@ -465,35 +486,43 @@ int main(void)
                              .bus_current_a = 0.125f,
                              .iq_reference_a = -0.25f,
                              .iq_a = -0.249f,
-                             .temperature_c = 25.5f,
                              .vq_v = -1.5f,
                              .vd_v = 0.0625f};
     ProtocolFeedback live = read_feedback();
-    assert(live.valid_bits == 0x0DFAU && live.actual_position_mrad == -1250 &&
+    assert(live.valid_bits == 0x0CFAU && live.actual_position_mrad == -1250 &&
            live.actual_speed_mrad_s == 2500 && live.bus_voltage_cV == 3050 &&
            live.bus_current_mA == 125 && live.reference_iq_mA == -250 &&
-           live.actual_iq_mA == -249 && live.mcu_temperature_centi_c == 2550 &&
-           live.motor_temperature_centi_c == INT16_MIN && live.v_q_mV == -1500 &&
-           live.v_d_mV == 63);
+           live.actual_iq_mA == -249 && live.motor_temperature_centi_c == INT16_MIN &&
+           live.v_q_mV == -1500 && live.v_d_mV == 63);
     ProtocolResponse response = {0};
     yg_protocol_message_t request = {.message_type = PROTOCOL_CONTROL, .sequence = 123U};
     assert(encode_feedback_reply(&endpoint, &request, PROTOCOL_RESULT_OK, &response) ==
            YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(response.data + 2U) == 123U);
     assert(response.length == 45U);
+    assert(YgProtocol_ReadU16Le(response.data + 34U) == 0x8000U &&
+           (YgProtocol_ReadU16Le(response.data + 24U) & 0x7100U) == 0U);
     printf("VECTOR live_current_feedback ");
     for (unsigned i = 0; i < response.length; ++i)
     {
         printf("%02x", response.data[i]);
     }
     puts("");
+    for (uint16_t warnings = 0U; warnings < 16U; ++warnings)
+    {
+        s_status.warnings = warnings;
+        live = read_feedback();
+        assert(live.valid_bits == (0x0CFAU | ((warnings & 8U) << 12U)));
+        assert(encode_feedback_reply(&endpoint, &request, PROTOCOL_RESULT_OK, &response) ==
+               YG_PROTOCOL_OK);
+        assert(YgProtocol_ReadU16Le(response.data + 24U) == (0x0CFAU | ((warnings & 8U) << 12U)));
+    }
+    s_status.warnings = 0U;
     s_status.bus_current_a = INFINITY;
     s_status.output.tracked_position_rad = 3000000.0f;
-    s_status.temperature_c = -327.68f;
     live = read_feedback();
     assert((live.valid_bits & ((1U << 1) | (1U << 5) | (1U << 8))) == 0U &&
-           live.actual_position_mrad == INT32_MIN && live.bus_current_mA == INT16_MIN &&
-           live.mcu_temperature_centi_c == INT16_MIN);
+           live.actual_position_mrad == INT32_MIN && live.bus_current_mA == INT16_MIN);
     s_status = (MotorStatus){.state = MOTOR_STATE_RUNNING,
                              .mode = MOTOR_CONTROL_CURRENT,
                              .fault = MOTOR_FAULT_OVERCURRENT};

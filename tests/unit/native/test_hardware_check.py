@@ -2,7 +2,7 @@
 
 import json
 
-from _bsp_test_support import ROOT, arguments, run_c
+from _bsp_test_support import ROOT, arguments, production, run_c
 from hardware_check import Link, encode_frames
 
 
@@ -11,6 +11,7 @@ def main():
     _, start = encode_frames(6, 127, bytes.fromhex("0201010001000000"), 0x42)[0]
     _, poll = encode_frames(6, 127, b"", 0x43)[0]
     source = (ROOT / "tests/unit/native/hardware_check_test.c").read_text(encoding="utf-8")
+    source += "\n" + production(2, "encoder_spi", "BspEncoder_FrameValid")
     _, measure = encode_frames(6, 127, bytes.fromhex("0202000002000000"), 0x44)[0]
     resistance_golden = json.loads(
         (ROOT / "tests/fixtures/protocol/phase_resistance_v1.json").read_text()

@@ -38,6 +38,13 @@ static PositionOtgTime subtract_time(PositionOtgTime left, PositionOtgTime right
                               (left.remainder_s - right.remainder_s));
 }
 
+/* AT32 前台建表优先节省 Flash；共享时间算术与外环 Reset/Sample 保持原优化。 */
+#if defined(__CC_ARM) && defined(BSP_BOARD_AT32F456) && (BSP_BOARD == BSP_BOARD_AT32F456)
+#pragma push
+#pragma O2
+#pragma Ospace
+#endif
+
 static void append_segment(
     RampState *state, PositionOtg *plan, float jerk_rad_s3, float duration_s, float duration_tail_s)
 {
@@ -197,6 +204,10 @@ select_cruise_speed(RampState initial_state, float displacement_rad, PositionOtg
     return direction * speed_rad_s;
 }
 
+#if defined(__CC_ARM) && defined(BSP_BOARD_AT32F456) && (BSP_BOARD == BSP_BOARD_AT32F456)
+#pragma pop
+#endif
+
 bool PositionOtg_Reset(PositionOtg *otg, PositionOtgReference initial)
 {
     if (otg == NULL || !isfinite(initial.position_rad) || !isfinite(initial.speed_rad_s) ||
@@ -207,6 +218,12 @@ bool PositionOtg_Reset(PositionOtg *otg, PositionOtgReference initial)
     *otg = (PositionOtg){.reference = initial, .initialized = true};
     return true;
 }
+
+#if defined(__CC_ARM) && defined(BSP_BOARD_AT32F456) && (BSP_BOARD == BSP_BOARD_AT32F456)
+#pragma push
+#pragma O2
+#pragma Ospace
+#endif
 
 static bool build_segments(PositionOtg *plan, float target_rad, PositionOtgLimits limits)
 {
@@ -369,6 +386,10 @@ bool PositionOtg_SetTarget(PositionOtg *otg, float target_rad, PositionOtgLimits
     *otg = plan;
     return true;
 }
+
+#if defined(__CC_ARM) && defined(BSP_BOARD_AT32F456) && (BSP_BOARD == BSP_BOARD_AT32F456)
+#pragma pop
+#endif
 
 bool PositionOtg_Sample(PositionOtg *otg, float dt_s)
 {

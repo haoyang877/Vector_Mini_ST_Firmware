@@ -28,6 +28,45 @@ const IDLE_SPEED_RAD_S: f64 = std::f64::consts::PI / 6.0;
 const FEEDBACK_VALIDITY: Duration = Duration::from_millis(500);
 const READ_BUDGET: Duration = Duration::from_millis(500);
 
+pub fn feedback_v2_2(hardware: u16, app_version: u32) -> bool {
+    app_version <= 0x00ff_ffff
+        && match hardware {
+            1 => app_version >= 0x00010800,
+            2 => app_version >= 0x00010c00,
+            _ => false,
+        }
+}
+
+pub(crate) fn feedback_v2_3(hardware: u16, app_version: u32) -> bool {
+    app_version <= 0x00ff_ffff
+        && match hardware {
+            1 => app_version >= 0x00010801,
+            2 => app_version >= 0x00010c01,
+            _ => false,
+        }
+}
+
+pub(crate) fn feedback_v2_4(hardware: u16, app_version: u32) -> bool {
+    app_version <= 0x00ff_ffff
+        && match hardware {
+            1 => app_version >= 0x00010802,
+            2 => app_version >= 0x00010c02,
+            _ => false,
+        }
+}
+
+pub(crate) fn feedback_warning_mask(hardware: u16, app_version: u32) -> u16 {
+    if feedback_v2_4(hardware, app_version) {
+        0x8
+    } else if feedback_v2_3(hardware, app_version) {
+        0xC
+    } else if feedback_v2_2(hardware, app_version) {
+        0xD
+    } else {
+        0xF
+    }
+}
+
 #[derive(Debug)]
 enum SessionIssue {
     Timeout(u16),
@@ -74,6 +113,8 @@ pub struct Snapshot {
     pub motor_state: u8,
     pub mode: u8,
     pub faults: u32,
+    pub warnings: u16,
+    pub motor_temperature_c: Option<f64>,
     pub position_rad: Option<f64>,
     pub position_reference_rad: Option<f64>,
     pub speed_rad_s: Option<f64>,
@@ -142,19 +183,27 @@ impl Snapshot {
             && self.bus_v.is_some_and(|v| v > 0.0 && v <= 33.0)
             && self.bus_a.is_some_and(|a| a.abs() <= 3.0)
     }
+    fn measurement_warnings(&self) -> u16 {
+        self.warnings & feedback_warning_mask(self.hardware, self.app_version)
+    }
     fn running_limits_ok(&self) -> bool {
-        self.bus_limits_ok()
-            && if self
-                .calibration
-                .as_ref()
-                .is_some_and(CalibrationJob::active)
-            {
-                self.iq_a.is_none_or(|a| a.is_finite() && a.abs() <= 6.0)
-            } else {
-                self.iq_a.is_some_and(|a| a.abs() <= 6.0)
-            }
-            && (self.mode != 3 || self.position_rad.is_some_and(f64::is_finite))
-            && (self.mode != 6 || self.vq_v.is_some_and(f64::is_finite))
+        let warnings = self.measurement_warnings();
+        let missing_electrical = warnings & 3 != 0;
+        let missing_motion = warnings & 1 != 0;
+        self.feedback_fresh()
+            && self.faults == 0
+            && self
+                .bus_v
+                .map_or(missing_electrical, |v| v > 0.0 && v <= 33.0)
+            && self
+                .bus_a
+                .map_or(missing_electrical, |a| a.is_finite() && a.abs() <= 3.0)
+            && self.iq_a.map_or(
+                missing_electrical || self.calibration.as_ref().is_some_and(CalibrationJob::active),
+                |a| a.is_finite() && a.abs() <= 6.0,
+            )
+            && (self.mode != 3 || self.position_rad.map_or(missing_motion, f64::is_finite))
+            && (self.mode != 6 || self.vq_v.map_or(missing_electrical, f64::is_finite))
     }
     pub fn safe_idle(&self, target: &Target, uid: &str) -> bool {
         self.compatible(target, uid)
@@ -191,6 +240,7 @@ impl Snapshot {
         }
     }
     pub fn can_set_target(&self, target: &Target, uid: &str, mode: ControlMode) -> bool {
+        let warnings = self.measurement_warnings();
         self.compatible(target, uid)
             && (mode != ControlMode::Position
                 || (self.host_position_session
@@ -199,10 +249,15 @@ impl Snapshot {
             && self.running_limits_ok()
             && self.motor_state == 6
             && self.mode == mode.wire()
-            && self.measured(mode).is_some_and(f64::is_finite)
+            && self.measured(mode).map_or(
+                warnings & 1 != 0
+                    || (matches!(mode, ControlMode::Voltage | ControlMode::Torque)
+                        && warnings & 2 != 0),
+                f64::is_finite,
+            )
             && self
                 .speed_rad_s
-                .is_some_and(|speed| speed.abs() <= MAX_SPEED_RAD_S)
+                .map_or(warnings & 1 != 0, |speed| speed.abs() <= MAX_SPEED_RAD_S)
             && self.motion_may_run
     }
 }
@@ -219,10 +274,7 @@ fn apply_feedback(snapshot: &mut Snapshot, data: &[u8], node: u8) -> Result<()> 
     }
     ensure!(result == 0, "Type108 查询被拒绝：result={result}");
     let bits = u16le(data, 24)?;
-    ensure!(
-        bits & 0xf000 == 0 && (2..=9).contains(&data[43]),
-        "状态位非法"
-    );
+    ensure!((2..=9).contains(&data[43]), "状态位非法");
     let signed32 = |offset: usize, index: u16| -> Result<Option<f64>> {
         let value = i32::from_le_bytes(data[offset..offset + 4].try_into()?);
         ensure!(
@@ -255,6 +307,8 @@ fn apply_feedback(snapshot: &mut Snapshot, data: &[u8], node: u8) -> Result<()> 
         signed16(offset, index)?;
     }
     snapshot.faults = u32le(data, 4)?;
+    snapshot.warnings = bits >> 12;
+    snapshot.motor_temperature_c = signed16(36, 9)?.map(|value| value / 100.0);
     snapshot.position_rad = signed32(12, 1)?.map(|value| value / 1000.0);
     snapshot.speed_rad_s = signed32(20, 3)?.map(|value| value / 1000.0);
     // 当前 Type108 在位置模式发布轨迹位置/速度参考；其他模式不解释位置参考。
@@ -271,7 +325,11 @@ fn apply_feedback(snapshot: &mut Snapshot, data: &[u8], node: u8) -> Result<()> 
     snapshot.iq_a = signed16(32, 7)?.map(|value| value / 1000.0);
     snapshot.iq_reference_a = signed16(30, 6)?.map(|value| value / 1000.0);
     snapshot.vq_v = signed16(38, 10)?.map(|value| value / 1000.0);
-    snapshot.temperature_c = signed16(34, 8)?.map(|value| value / 100.0);
+    snapshot.temperature_c = if feedback_v2_2(snapshot.hardware, snapshot.app_version) {
+        None
+    } else {
+        signed16(34, 8)?.map(|value| value / 100.0)
+    };
     snapshot.bus_v = signed16(26, 4)?.map(|value| value / 100.0);
     snapshot.bus_a = signed16(28, 5)?.map(|value| value / 1000.0);
     snapshot.motor_state = data[43];
@@ -895,7 +953,9 @@ impl<T: Transport> Session<T> {
                 || self
                     .snapshot
                     .speed_rad_s
-                    .is_none_or(|speed| speed.abs() > MAX_SPEED_RAD_S))
+                    .map_or(self.snapshot.measurement_warnings() & 1 == 0, |speed| {
+                        speed.abs() > MAX_SPEED_RAD_S
+                    }))
         {
             self.send
                 .send(Event::Status(
@@ -1012,7 +1072,9 @@ impl<T: Transport> Session<T> {
                     acknowledged
                         && self.snapshot.stop_confirmed
                         && self.snapshot.safe_idle(&self.target, &self.bound_uid)
-                        && self.snapshot.features & motor_configuration::FEATURE != 0,
+                        && self.snapshot.features & motor_configuration::FEATURE != 0
+                        && feedback_v2_2(self.snapshot.hardware, self.snapshot.app_version)
+                        && payload[12..].iter().all(|value| *value == 0),
                     SessionIssue::Rejected("型号保存门禁未满足".into())
                 );
                 let info = self
@@ -1493,7 +1555,6 @@ mod tests {
                 flags,
                 revision: 1,
                 speed_rad_s: 1.0,
-                thermal: [0.0; 7],
             });
             assert_eq!(
                 view.can_start_mode(&target, "A", ControlMode::Speed),
@@ -1590,6 +1651,120 @@ mod tests {
         assert_eq!(view.speed_reference_rad_s, Some(4.0));
         assert!(apply_feedback(&mut view, &data[..44], 1).is_err());
         assert!(apply_feedback(&mut view, &data, 2).is_err());
+    }
+
+    #[test]
+    fn current_feedback_hides_retired_mcu_slot_and_checks_version() {
+        for (hardware, old, new) in [(1, 0x00010701, 0x00010800), (2, 0x00010b01, 0x00010c00)] {
+            let mut view = Snapshot { hardware, app_version: old, ..Default::default() };
+            apply_feedback(&mut view, &valid_feedback(), 1).unwrap();
+            assert_eq!(view.temperature_c, Some(31.5));
+            assert!(!feedback_v2_2(hardware, old));
+            view.app_version = new;
+            apply_feedback(&mut view, &valid_feedback(), 1).unwrap();
+            assert_eq!(view.temperature_c, None);
+            assert!(feedback_v2_2(hardware, new));
+            view.warnings = 2;
+            view.bus_v = None;
+            assert!(!view.running_limits_ok());
+        }
+        assert!(!feedback_v2_2(0, 0x00010c00));
+        assert!(!feedback_v2_2(2, 0x01000000));
+    }
+
+    #[test]
+    fn v23_fast_warning_can_no_longer_explain_missing_electrical_or_motion_data() {
+        for (hardware, old, new) in [(1, 0x00010800, 0x00010801), (2, 0x00010c00, 0x00010c01)] {
+            assert_eq!(feedback_warning_mask(hardware, old - 1), 0xF);
+            assert_eq!(feedback_warning_mask(hardware, old), 0xD);
+            assert_eq!(feedback_warning_mask(hardware, new), 0xC);
+            assert!(feedback_v2_2(hardware, old));
+            let mut view = Snapshot {
+                hardware,
+                app_version: old,
+                ..Default::default()
+            };
+            let mut data = valid_feedback();
+            data[25] |= 0x10;
+            apply_feedback(&mut view, &data, 1).unwrap();
+            view.mode = 3;
+            view.bus_v = None;
+            view.position_rad = None;
+            assert_eq!(view.warnings, 1);
+            assert!(view.running_limits_ok());
+            view.app_version = new;
+            assert_eq!(view.measurement_warnings(), 0);
+            assert!(!view.running_limits_ok());
+            view.bus_v = Some(24.0);
+            assert!(!view.running_limits_ok());
+            view.position_rad = Some(0.5);
+            assert!(view.running_limits_ok());
+        }
+    }
+
+    #[test]
+    fn v24_only_accepts_outer_warning_and_reads_valid_ntc_values() {
+        for (hardware, old, new) in [(1, 0x00010801, 0x00010802), (2, 0x00010c01, 0x00010c02)] {
+            assert!(!feedback_v2_4(hardware, old));
+            assert!(feedback_v2_4(hardware, new));
+            assert!(feedback_v2_2(hardware, new));
+            assert!(feedback_v2_3(hardware, new));
+            assert_eq!(feedback_warning_mask(hardware, old), 0xC);
+            assert_eq!(feedback_warning_mask(hardware, new), 0x8);
+            let mut view = Snapshot {
+                hardware,
+                app_version: new,
+                ..Default::default()
+            };
+            let mut data = valid_feedback();
+            data[25] |= 0xF2;
+            data[36..38].copy_from_slice(&3625i16.to_le_bytes());
+            apply_feedback(&mut view, &data, 1).unwrap();
+            assert_eq!(view.motor_temperature_c, Some(36.25));
+            assert_eq!(view.warnings, 15);
+            assert_eq!(view.measurement_warnings(), 8);
+            assert!(view.running_limits_ok());
+            view.bus_v = None;
+            assert!(!view.running_limits_ok());
+        }
+        assert!(!feedback_v2_4(0, 0x00010c02));
+        assert!(!feedback_v2_4(2, 0x01000000));
+    }
+
+    #[test]
+    fn warning_feedback_preserves_session_and_limits() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/protocol/at32_warning_feedback_v1.json"
+        ))
+        .unwrap();
+        let mut view = Snapshot::default();
+        for vector in vectors["vectors"].as_array().unwrap() {
+            let data = hex::decode(vector["payload_hex"].as_str().unwrap()).unwrap();
+            apply_feedback(&mut view, &data, 1).unwrap();
+            assert_eq!(view.warnings, vector["warnings"].as_u64().unwrap() as u16);
+            assert_eq!(view.faults, 0);
+            assert!(view.motion_may_run);
+            assert!(view.running_limits_ok());
+        }
+        view.warnings = 15;
+        view.bus_v = Some(34.0);
+        assert!(!view.running_limits_ok());
+        view.bus_v = None;
+        view.warnings = 4;
+        assert!(!view.running_limits_ok());
+        view.warnings = 1;
+        assert!(view.running_limits_ok());
+        view.mode = 3;
+        view.position_rad = None;
+        assert!(view.running_limits_ok());
+        view.position_rad = Some(f64::NAN);
+        assert!(!view.running_limits_ok());
+        view.position_rad = None;
+        view.warnings = 2;
+        assert!(!view.running_limits_ok());
+        view.warnings = 1;
+        view.faults = 1;
+        assert!(!view.running_limits_ok());
     }
 
     #[test]
@@ -1736,6 +1911,11 @@ mod tests {
         view.motion_may_run = true;
         view.vq_v = None;
         assert!(!view.running_limits_ok());
+        assert!(!view.can_set_target(&target, "A", ControlMode::Voltage));
+        view.warnings = 1;
+        view.app_version = if view.hardware == 2 { 0x00010c00 } else { 0x00010800 };
+        assert!(view.can_set_target(&target, "A", ControlMode::Voltage));
+        view.app_version += 1;
         assert!(!view.can_set_target(&target, "A", ControlMode::Voltage));
     }
 

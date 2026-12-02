@@ -51,6 +51,9 @@ void MotorAxis_Init(MotorAxis *axis)
     axis->calibration.write_record = axis->hardware->write_record;
     axis->foc.bus_voltage_filter_alpha = 0.05f;
     axis->foc.bus_current_filter_alpha = 0.05f;
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    axis->foc.bus_voltage_filtered_v = NAN;
+#endif
     /* 固定启动暂存区与停机保存共用；装载失败沿用默认值。 */
     if (axis->hardware->read_record(&axis->calibration.storage.record,
                                     sizeof(axis->calibration.storage.record)) == BSP_OK)
@@ -121,7 +124,6 @@ void MotorAxis_Init(MotorAxis *axis)
                                                 .sensorless_startup = &axis->startup,
                                                 .outer = &axis->outer,
                                                 .calibration = &axis->calibration.session,
-                                                .temperature = &axis->temperature,
                                                 .motor_temperature = &axis->motor_temperature,
                                                 .output = &axis->output_feedback,
                                                 .power = &axis->hardware->power};
@@ -159,19 +161,39 @@ void MotorAxis_Init(MotorAxis *axis)
 
 void MotorAxis_SupervisorTick(MotorAxis *axis)
 {
-#if BSP_ENABLED_MCU_TEMPERATURE
-    McuTemperature_Update(&axis->temperature, &axis->foc, &axis->motor);
-#endif
 #if BSP_ENABLED_MOTOR_TEMPERATURE
     if (axis->state_machine.supervisor_ticks % 20U == 0U)
     {
-        float celsius;
-        if (BspAdc_ReadMotorTemperature(&celsius))
+        float celsius = NAN;
+        bool measured = BspAdc_ReadMotorTemperature(&celsius);
+        uint32_t now_ms = BspSystem_TimeMs();
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+        /* 转换在临界区外完成；遥测、首因与清错事务串行提交。 */
+        uint32_t mask = BspSystem_EnterCritical();
+#endif
+        if (measured)
         {
             axis->motor_temperature.celsius = celsius;
-            axis->motor_temperature.sample_ms = BspSystem_TimeMs();
+            axis->motor_temperature.sample_ms = now_ms;
             axis->motor_temperature.valid = isfinite(celsius);
         }
+        else
+        {
+            celsius = NAN;
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+            axis->motor_temperature.valid = false;
+#endif
+        }
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+        const MotorProtectionSample sample = {
+            .kind = MOTOR_PROTECTION_SAMPLE_TEMPERATURE,
+            .value.temperature = {.celsius = celsius, .time_ms = now_ms}};
+        if (MotorFault_Update(&axis->state_machine.recovery, &axis->motor, &sample))
+        {
+            axis->hardware->power.disable();
+        }
+        BspSystem_ExitCritical(mask);
+#endif
     }
 #endif
     MotorStateMachine_SupervisorTick(&axis->state_machine);
@@ -298,19 +320,29 @@ void MotorAxis_OuterTick(MotorAxis *axis)
 
 void MotorAxis_OuterOverrun(MotorAxis *axis)
 {
-    MotorFault_Report(&axis->motor, MOTOR_FAULT_CONTROL_OVERRUN);
-    axis->hardware->power.disable();
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    axis->state_machine.outer_warnings |= MOTOR_WARNING_OUTER_DELAY;
+#else
+    (void)axis;
+#endif
 }
 
 void MotorAxis_SampleFast(MotorAxis *axis)
 {
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    uint32_t sample_cycles = BspSystem_CycleCount();
+#endif
     /* 编码器传输与采样和观测器计算重叠。 */
     BspEncoder_Begin();
 
     MotorVoltage_Update(&axis->foc);
+#if !MOTOR_FIVE_PROTECTIONS_ENABLED
     Foc_UpdateCurrentLimits(&axis->foc);
+#endif
     /* 自检暂未实现；上电零偏采样在空闲且输出关闭时继续完成。 */
-    if (axis->state_machine.state == MOTOR_STATE_IDLE)
+    if (axis->state_machine.state == MOTOR_STATE_IDLE ||
+        (MOTOR_FIVE_PROTECTIONS_ENABLED && axis->state_machine.state == MOTOR_STATE_FAULT &&
+         axis->motor.control_mode == MOTOR_CONTROL_NONE && axis->hardware->power.phases_disabled()))
     {
         (void)MotorCurrentOffsets_Calibrate(
             &axis->current_offsets, &axis->configuration, &axis->motor);
@@ -320,10 +352,30 @@ void MotorAxis_SampleFast(MotorAxis *axis)
         MotorCurrent_Update(&axis->foc);
     }
 
-    Clarke_Transform(&axis->foc.phase_current_a, &axis->foc.current_ab_a);
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    const MotorProtectionSample sample = {
+        .kind = MOTOR_PROTECTION_SAMPLE_ELECTRICAL,
+        .value.electrical = {.foc = &axis->foc, .cycles = sample_cycles}};
+    if (MotorFault_Update(&axis->state_machine.recovery, &axis->motor, &sample))
+    {
+        axis->hardware->power.disable();
+    }
+#endif
+    bool control_sample_valid =
+        !MOTOR_FIVE_PROTECTIONS_ENABLED ||
+        (isfinite(axis->foc.bus_voltage_filtered_v) && isfinite(axis->foc.phase_current_a.a) &&
+         isfinite(axis->foc.phase_current_a.b) && isfinite(axis->foc.phase_current_a.c));
+    if (control_sample_valid)
+    {
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+        Foc_UpdateCurrentLimits(&axis->foc);
+#endif
+        Clarke_Transform(&axis->foc.phase_current_a, &axis->foc.current_ab_a);
+    }
 
     /* 编码器闭环使用实测角；标定及无感控制仍更新磁链观测器。 */
-    if (axis->current_offsets.complete && axis->motor.control_mode != MOTOR_CONTROL_POSITION &&
+    if (control_sample_valid && axis->current_offsets.complete &&
+        axis->motor.control_mode != MOTOR_CONTROL_POSITION &&
         axis->motor.control_mode != MOTOR_CONTROL_SPEED)
     {
         float modulation_to_voltage_v = axis->foc.bus_voltage_filtered_v / 1.5f;
@@ -338,6 +390,16 @@ void MotorAxis_SampleFast(MotorAxis *axis)
         MotorCalibration_PublishLutFast(&axis->calibration);
     }
     Encoder_Update(&axis->rotor_encoder);
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    /* 本拍角度不可信时不允许继续闭环或标定；空闲保留故障排查和恢复采样。 */
+    if (!Encoder_IsOnline(&axis->rotor_encoder) &&
+        (axis->state_machine.state == MOTOR_STATE_RUNNING ||
+         axis->state_machine.state == MOTOR_STATE_CALIBRATION || axis->state_machine.start_pending))
+    {
+        MotorFault_Report(&axis->motor, MOTOR_FAULT_ENCODER);
+        axis->hardware->power.disable();
+    }
+#endif
 #if BSP_ENABLED_LINEAR_HALL
     if (MotorAxisPreset_HasLinearHall(axis->configuration.preset))
     {
@@ -360,7 +422,16 @@ void MotorAxis_ControlFast(MotorAxis *axis)
     /* 捕获本拍代际；标定和正常控制互斥执行。 */
     uint32_t work_epoch = axis->state_machine.epoch;
     MotorTaskResult outcome = {MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE};
-    if (axis->current_offsets.complete && axis->motor.fault_code == MOTOR_FAULT_NONE)
+    bool control_sample_valid =
+        !MOTOR_FIVE_PROTECTIONS_ENABLED ||
+        (isfinite(axis->foc.bus_voltage_filtered_v) && isfinite(axis->foc.phase_current_a.a) &&
+         isfinite(axis->foc.phase_current_a.b) && isfinite(axis->foc.phase_current_a.c));
+    /* 测阻有独立无效输入中止，须继续把本拍原始测量交给辨识器。 */
+    bool resistance_test = MOTOR_FIVE_PROTECTIONS_ENABLED &&
+                           MotorStateMachine_GetCalibrationType(&axis->state_machine) ==
+                               MOTOR_CALIBRATION_PHASE_RESISTANCE;
+    if (axis->current_offsets.complete && axis->motor.fault_code == MOTOR_FAULT_NONE &&
+        (control_sample_valid || resistance_test))
     {
         if (axis->state_machine.state == MOTOR_STATE_RUNNING)
         {
@@ -418,7 +489,7 @@ static bool begin_parameter_update(MotorAxis *axis)
 {
     MotorStateMachine *machine = &axis->state_machine;
     if (machine->state != MOTOR_STATE_IDLE || !MotorStateMachine_IsStopped(machine) ||
-        machine->starts_locked || machine->maintenance_capture ||
+        machine->starts_locked || machine->epoch_exhausted || machine->maintenance_capture ||
         machine->drive.motor->fault_code != MOTOR_FAULT_NONE ||
         machine->calibration_type != MOTOR_CALIBRATION_NONE)
     {
@@ -663,7 +734,6 @@ ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *axis, uint32_t expec
                               profile->minimum_position_rad,
                               profile->maximum_position_rad,
                               profile->maximum_speed_rad_s,
-                              &axis->configuration.model.thermal,
                               defaults))
         {
             axis->state_machine.parameters_updating = false;
@@ -680,7 +750,7 @@ ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *axis, uint32_t expec
     app->speed_limit_rad_s = fminf(base->speed_limit_rad_s, app->speed_ceiling_rad_s);
     app->position_maximum_speed_rad_s =
         fminf(base->position_maximum_speed_rad_s, app->speed_limit_rad_s);
-    app->current_limit_a = fminf(base->current_limit_a, axis->configuration.model.thermal.peak_a);
+    app->current_limit_a = base->current_limit_a;
     app->speed_acceleration_rad_s2 = base->speed_acceleration_rad_s2;
     app->speed_deceleration_rad_s2 = base->speed_deceleration_rad_s2;
     app->speed_kp = base->speed_kp;

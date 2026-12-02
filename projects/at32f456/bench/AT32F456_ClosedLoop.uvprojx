@@ -425,11 +425,6 @@
               <FilePath>..\..\..\firmware\motor\control\speed_feedforward.c</FilePath>
             </File>
             <File>
-              <FileName>motor_thermal.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\motor\protection\motor_thermal.c</FilePath>
-            </File>
-            <File>
               <FileName>motor_fault.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\firmware\motor\protection\motor_fault.c</FilePath>
@@ -458,11 +453,6 @@
               <FileName>motor_voltage.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\firmware\motor\sensing\motor_voltage.c</FilePath>
-            </File>
-            <File>
-              <FileName>mcu_temperature_sensing.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\motor\sensing\mcu_temperature_sensing.c</FilePath>
             </File>
           </Files>
         </Group>

@@ -24,8 +24,8 @@ from motor_calibration_can import idle, run_job
 from ports.controlcanfd import ControlCanFd
 from upgrade_client import UpgradeClient
 
-VERSION = "1.4.3"
-PARAMETER_VERSION = "1.2.0"
+VERSION = "1.5.0"
+PARAMETER_VERSION = "1.3.0"
 TOOL_NAME = f"YG-Motor-Commission-v{VERSION}"
 GENERATOR_NAME = f"axis-record-v{PARAMETER_VERSION}.exe"
 GEARED = (6, 7, 8)
@@ -49,9 +49,9 @@ def default_speed(axis):
     return 0.1 if axis.name == "YAW" else axis.speed
 
 
-def new_record(kit, axis, speed, thermal):
-    if not all(math.isfinite(v) for v in [speed, *thermal]) or speed <= 0:
-        raise ValueError("限速须为正值，热参数须为有限值")
+def new_record(kit, axis, speed):
+    if not math.isfinite(speed) or speed <= 0:
+        raise ValueError("限速须为有限正值")
     with TemporaryDirectory() as temp:
         path = Path(temp) / "axis.bin"
         command = [
@@ -64,7 +64,6 @@ def new_record(kit, axis, speed, thermal):
             path.name,
             "1",
             axis.model,
-            *map(str, thermal),
         ]
         subprocess.run(command, cwd=temp, check=True)
         raw = path.read_bytes()
@@ -236,8 +235,6 @@ def configure(args, kit, axis, interactive):
         or saved_parameters(preset.ljust(16384, b"\xff"), axis)["calibration_flag"]
     ):
         raise ValueError("初装预设无效")
-    # schema14 的七个连续 float 与记录生成器的物理单位和顺序相同。
-    thermal = struct.unpack_from("<7f", preset, 2240)
     speed = args.speed
     if interactive and speed is None:
         while True:
@@ -255,9 +252,9 @@ def configure(args, kit, axis, interactive):
         speed = default_speed(axis)
     if not 0 < speed <= axis.speed:
         raise ValueError(f"{axis.name} 的输出轴限速须大于 0 且不超过 {axis.speed:g} rad/s")
-    if speed == default_speed(axis) and not args.thermal:
+    if speed == default_speed(axis):
         return preset
-    return new_record(kit, axis, speed, args.thermal or thermal)
+    return new_record(kit, axis, speed)
 
 
 def export_saved_curves(result_path):
@@ -272,7 +269,7 @@ def export_saved_curves(result_path):
     if (
         len(uid) != 12
         or report["model"] != axis.model
-        or report["parameter_version"] not in ("1.0.0", "1.1.0", PARAMETER_VERSION)
+        or report["parameter_version"] not in ("1.0.0", "1.1.0", "1.2.0", PARAMETER_VERSION)
     ):
         raise ValueError("标定记录的设备或参数版本不匹配")
     run = result_path.resolve().parent
@@ -303,9 +300,6 @@ def main():
     parser.add_argument("--axis", help="left/right/roll/pitch/yaw 或节点地址")
     parser.add_argument("--direction", choices=("same",), help=argparse.SUPPRESS)
     parser.add_argument("--speed", type=float, help="输出轴速度上限 rad/s")
-    heat = parser.add_mutually_exclusive_group()
-    heat.add_argument("--thermal", type=float, nargs=7, help=argparse.SUPPRESS)
-    heat.add_argument("--bench-thermal", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--channel", type=int, choices=(1, 2), default=1)
     parser.add_argument("--dll", type=Path, help="覆盖 USB-CAN FD SDK")
     parser.add_argument("--probe", type=int)
@@ -332,9 +326,7 @@ def main():
             for symbol in ("ZCAN_OpenDevice", "ZCAN_TransmitFD", "ZCAN_ReceiveFD"):
                 getattr(sdk, symbol)
         for axis in board.AXES:
-            expected = new_record(
-                kit, axis, default_speed(axis), board.BENCH_THERMAL if axis.node in GEARED else ()
-            )
+            expected = new_record(kit, axis, default_speed(axis))
             if (kit / "parameters" / parameter_filename(axis)).read_bytes() != expected:
                 raise ValueError(f"{axis.name} 随包参数与生成结果不符")
         print(f"离线自检通过：FULL、配套 AXF 和六轴同向参数 v{PARAMETER_VERSION}。")
@@ -359,9 +351,7 @@ def main():
             )
             print(f"{axis.name}  节点 0x{axis.node:02X}  型号 {axis.model}", flush=True)
             record = None if operation == "calibrate" else configure(args, kit, axis, interactive)
-            if operation == "calibrate" and (
-                args.speed is not None or args.thermal or args.bench_thermal
-            ):
+            if operation == "calibrate" and args.speed is not None:
                 raise ValueError("重新标定沿用本机参数，请移除初装参数选项")
             if operation != "install" and not (args.dll or kit / "bin/ControlCANFD.dll").is_file():
                 raise FileNotFoundError("缺少 ControlCANFD.dll")

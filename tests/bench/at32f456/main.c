@@ -51,15 +51,19 @@ void ADC1_2_IRQHandler(void)
     {
         ++s_fast_samples;
         BspEncoder_Begin();
-        s_encoder_angle = (uint16_t)BspEncoder_ReadAngle(BSP_ENCODER_16BIT);
-        ++s_encoder_samples;
-        if (s_encoder_angle < s_angle_min)
+        uint32_t angle = BspEncoder_ReadAngle(BSP_ENCODER_16BIT);
+        if (angle != BSP_ENCODER_ANGLE_INVALID)
         {
-            s_angle_min = s_encoder_angle;
-        }
-        if (s_encoder_angle > s_angle_max)
-        {
-            s_angle_max = s_encoder_angle;
+            s_encoder_angle = (uint16_t)angle;
+            ++s_encoder_samples;
+            if (s_encoder_angle < s_angle_min)
+            {
+                s_angle_min = s_encoder_angle;
+            }
+            if (s_encoder_angle > s_angle_max)
+            {
+                s_angle_max = s_encoder_angle;
+            }
         }
     }
     uint32_t elapsed = DWT->CYCCNT - begin;

@@ -44,7 +44,6 @@ typedef struct
     /* 硬件母线电流的一阶低通系数，无量纲[0,1]。 */
     float bus_current_filter_alpha;
     ABCVect phase_current_a;
-    float temperature_c;
 } FocState;
 
 /**

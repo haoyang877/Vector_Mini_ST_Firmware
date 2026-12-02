@@ -15,12 +15,16 @@ def main() -> None:
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     source = (ROOT / "firmware/app/motor_state_machine.c").read_text(encoding="utf-8")
-    functions = "\n".join(
+    feedback = (ROOT / "firmware/motor/feedback/encoder_feedback.c").read_text(encoding="utf-8")
+    functions = function_source(feedback, "Encoder_IsOnline") + "\n"
+    functions += "\n".join(
         function_source(source, name)
         for name in (
             "output_feedback_age_ms",
             "MotorStateMachine_ReadOutputCoordinates",
+            "motor_temperature_is_fresh",
             "read_slow_feedback",
+            "read_status_metadata",
             "MotorStateMachine_ReadStatusMetadata",
             "MotorStateMachine_ReadStatus",
         )

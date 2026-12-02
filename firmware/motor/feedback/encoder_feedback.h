@@ -35,7 +35,8 @@ typedef struct
     uint16_t raw_q15;
     uint16_t directed_q15;
     uint16_t linearized_q15;
-    bool has_valid_sample;
+    bool has_valid_sample; /* 已建立首帧角度基准。 */
+    bool sample_failed;    /* 最近一次采集失败，保留可信角度和多圈基准。 */
     float electrical_angle_rad;
     /* 快路径每产生一帧有效样本递增；慢估计据此判断是否有新样本。 */
     volatile uint32_t sample_epoch;
@@ -84,7 +85,8 @@ void Encoder_InitFeedback(EncoderCalibration *calibration,
  * @brief 读取本拍角度并更新电角度、方向校正和速度估计。
  * @param encoder 编码器状态指针。
  * @note 须先通过 Encoder_InitFeedback 绑定校准与极对数；每拍读取绑定对象的最新值。
- *       两板调用前均须先BspEncoder_Begin；固定选择16位计数，直接消费传输，不返回采集状态。
+ *       两板调用前均须先 BspEncoder_Begin。无效角度保留上次可信数据，不增加样本代际，
+ *       由 Encoder_IsOnline 读出本拍有效性。
  */
 void Encoder_Update(EncoderState *encoder);
 
@@ -98,10 +100,10 @@ void Encoder_Update(EncoderState *encoder);
 void Encoder_UpdateSlowEstimate(EncoderState *encoder);
 
 /**
- * @brief 判断编码器是否已有角度样本。
+ * @brief 判断编码器是否已有角度基准且最近一次读取有效。
  * @param encoder 编码器状态指针。
- * @return 首次角度采样完成后返回 true。
- * @note 仅表示已取得样本，不诊断传感器连接或帧错误。
+ * @return 已取得有效角度且最近一次读取未失败时返回 true。
+ * @note 采集错误由该板的角度读取接口判断。
  */
 bool Encoder_IsOnline(const EncoderState *encoder);
 

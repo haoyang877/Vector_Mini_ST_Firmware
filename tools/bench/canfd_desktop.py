@@ -25,6 +25,7 @@ from can_calibration_curves import (
 from can_motor_operations import (
     TraceBus,
     describe_faults,
+    describe_warnings,
     run_angle_calibration,
     run_clear_fault,
     run_speed_control,
@@ -151,7 +152,10 @@ def upgrade_motor_status(motor):
         return "APP · 已确认"
     states = {3: "自检", 4: "标定", 5: "空闲", 6: "运行", 8: "故障"}
     state = states.get(motor["state"], f"未知状态 {motor['state']}")
-    return f"APP · {state}　{describe_faults(motor['faults'])}（0x{motor['faults']:08X}）"
+    fault_text = describe_faults(
+        motor["faults"], app_version=motor.get("app_version", 0), hardware=motor.get("hardware", 0)
+    )
+    return f"APP · {state}　{fault_text}（0x{motor['faults']:08X}）"
 
 
 def parse_raw(identifier: str, payload: str) -> tuple[int, bool, bytes]:
@@ -1526,14 +1530,31 @@ class CanTestWindow:
             state = "读取失败；请刷新状态"
         elif stale:
             state = (
-                "数据已过期；历史故障：" + describe_faults(motor.get("faults", 0)) + "（非实时）"
+                "数据已过期；历史故障："
+                + describe_faults(
+                    motor.get("faults", 0),
+                    app_version=motor.get("app_version", 0),
+                    hardware=motor.get("hardware", 0),
+                )
+                + "（非实时）"
             )
         elif motor.get("role") == 2:
             state = "Loader · 等待升级"
         elif motor.get("state") is not None:
             names = {3: "自检", 4: "标定", 5: "空闲", 6: "运行", 8: "故障"}
             state = names.get(motor["state"], f"未知状态{motor['state']}")
-            state += f" · 模式{motor.get('mode', '—')} · {describe_faults(motor.get('faults', 0))}"
+            fault_text = describe_faults(
+                motor.get("faults", 0),
+                app_version=motor.get("app_version", 0),
+                hardware=motor.get("hardware", 0),
+            )
+            state += f" · 模式{motor.get('mode', '—')} · {fault_text}"
+            if motor.get("warnings"):
+                state += " · 告警 " + describe_warnings(
+                    motor["warnings"],
+                    app_version=motor.get("app_version", 0),
+                    hardware=motor.get("hardware", 0),
+                )
         else:
             state = "未读取"
         current_values = not stale and not motor.get("status_error") and motor.get("role") == 1
@@ -2333,8 +2354,9 @@ class CanTestWindow:
                 node, status = msg
                 self.upgrade_results[node].configure(text=status)
             elif tag == "motor_feedback":
+                actual = f"{msg['actual_rad_s']:+.3f}" if msg["actual_rad_s"] is not None else "—"
                 self.motor_feedback.set(
-                    f"电机轴：目标{msg['target_rad_s']:+.3f} rad/s，实际{msg['actual_rad_s']:+.3f} rad/s"
+                    f"电机轴：目标{msg['target_rad_s']:+.3f} rad/s，实际{actual} rad/s"
                 )
                 self.speed_plot.append(msg)
                 if self.current_motor:
@@ -2345,6 +2367,7 @@ class CanTestWindow:
                         state=msg["state"],
                         mode=msg["mode"],
                         faults=msg["faults"],
+                        warnings=msg.get("warnings", 0),
                         checked_at=time.time(),
                         status_error=None,
                     )
@@ -2573,8 +2596,13 @@ class CanTestWindow:
             for key, name in (("before", "清除前"), ("after", "清除后")):
                 if key in r:
                     snap = r[key]
+                    fault_text = snap.get("fault_text") or describe_faults(
+                        snap["faults"],
+                        app_version=r.get("app_version", 0),
+                        hardware=r.get("hardware", 0),
+                    )
                     lines.append(
-                        f"{name}：{describe_faults(snap['faults'])}（0x{snap['faults']:08X}）"
+                        f"{name}：{fault_text}（0x{snap['faults']:08X}）"
                         f"　state={snap['state']} mode={snap['mode']}"
                     )
             if r.get("result") is not None:
@@ -2593,6 +2621,9 @@ class CanTestWindow:
                 motor.update(
                     state=r["after"]["state"],
                     faults=r["after"]["faults"],
+                    warnings=r["after"].get("warnings", 0),
+                    app_version=r.get("app_version", 0),
+                    hardware=r.get("hardware", 0),
                     mode=r["after"]["mode"],
                     checked_at=time.time(),
                     status_error=None,
@@ -2609,7 +2640,11 @@ class CanTestWindow:
         if r["profile"] in ("motor_calibration", "motor_speed"):
             if self.current_motor and self.current_motor["uid"] == r.get("uid"):
                 self.current_motor.update(
-                    {key: r[key] for key in ("app_version", "loader_version", "role") if key in r}
+                    {
+                        key: r[key]
+                        for key in ("app_version", "loader_version", "role", "hardware")
+                        if key in r
+                    }
                 )
                 if r.get("final_status"):
                     self.current_motor.update(

@@ -21,8 +21,6 @@ class MotorConfigurationCanTest(unittest.TestCase):
             "firmware/parameters/parameter_record.c",
             "firmware/parameters/motor_axis_profile.c",
             "shared/checksum/crc32.c",
-            "firmware/motor/protection/motor_thermal.c",
-            "firmware/motor/protection/motor_thermal_config.c",
             "firmware/motor/math/control_math.c",
             "firmware/motor/control/speed_feedforward.c",
             "firmware/parameters/parameter_values.c",

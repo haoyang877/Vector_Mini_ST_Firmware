@@ -19,8 +19,6 @@ def build_generator(executable: Path, cc: Path) -> None:
         "firmware/parameters/parameter_record.c",
         "firmware/parameters/motor_axis_profile.c",
         "shared/checksum/crc32.c",
-        "firmware/motor/protection/motor_thermal.c",
-        "firmware/motor/protection/motor_thermal_config.c",
         "firmware/motor/math/control_math.c",
         "firmware/motor/control/speed_feedforward.c",
         "firmware/parameters/parameter_values.c",
@@ -55,9 +53,6 @@ def main() -> None:
     )
     parser.add_argument("--speed", type=float, required=True, help="电机轴 rad/s")
     parser.add_argument(
-        "--thermal", type=float, nargs=7, help="持续A、峰值A、时间常数s、进入/退出/跳闸/清除比"
-    )
-    parser.add_argument(
         "--output-shaft", action="store_true", help="输入行程和速度按输出轴，按角色减速比转换"
     )
     parser.add_argument(
@@ -68,7 +63,7 @@ def main() -> None:
     if not 1 <= args.node <= 254:
         parser.error("节点地址须在 1..254 内")
     travel = args.travel or []
-    values = [*travel, args.speed, *(args.thermal or [])]
+    values = [*travel, args.speed]
     if not all(math.isfinite(v) for v in values):
         parser.error("参数必须为有限值")
     if args.output.exists():
@@ -91,7 +86,6 @@ def main() -> None:
                 str(record),
                 str(int(args.output_shaft)),
                 args.model if args.model is not None else "",
-                *map(str, args.thermal or []),
             ],
             check=False,
         )

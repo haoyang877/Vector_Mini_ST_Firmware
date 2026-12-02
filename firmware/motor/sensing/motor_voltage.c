@@ -8,9 +8,9 @@
 void MotorVoltage_Update(FocState *foc)
 {
     foc->bus_voltage_v = BspAdc_ReadChannel(BSP_ADC_BUS_VOLTAGE);
-    if (isfinite(foc->bus_voltage_v) && !isfinite(foc->bus_voltage_filtered_v))
+    if (!isfinite(foc->bus_voltage_v) || !isfinite(foc->bus_voltage_filtered_v))
     {
-        /* 缺失采样使反馈失效；新有效样本恢复后重新建立滤波，避免 NAN 永久传播。 */
+        /* 缺失值打断滤波基线，下一有效样本直接重建。 */
         foc->bus_voltage_filtered_v = foc->bus_voltage_v;
     }
     else

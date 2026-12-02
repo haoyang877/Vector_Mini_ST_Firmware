@@ -97,16 +97,23 @@ typedef struct
     int8_t direction;
 } MotorOutputCoordinates;
 
-/** @brief 一次性读取的状态值；模式和故障使用电机内部编号，不是线路编号。 */
+enum
+{
+    MOTOR_WARNING_OUTER_DELAY = 1U << 3U
+};
+
+/** @brief 一次性读取的状态值；模式使用内部编号，故障值与通信相同。 */
 typedef struct
 {
     MotorState state;
-    uint16_t mode, fault;
+    uint16_t mode, warnings;
+    uint32_t fault;
+    uint32_t latched_faults; /* 各已锁存保护的故障值直接按位或，与通信同值。 */
     bool measurements_valid;
     float position_reference_rad, position_rad;
     float speed_reference_rad_s, speed_rad_s;
     float bus_voltage_v, bus_current_a;
-    float iq_reference_a, iq_a, temperature_c, vq_v, vd_v;
+    float iq_reference_a, iq_a, vq_v, vd_v;
     float motor_temperature_c;
     bool motor_temperature_valid;
     MotorOutputTelemetry output;
@@ -142,7 +149,6 @@ typedef struct
     SensorlessStartupState *sensorless_startup;
     MotorOuterLoop *outer;
     EncoderCalibrationSession *calibration;
-    volatile McuTemperatureTelemetry *temperature;
     const MotorTemperatureTelemetry *motor_temperature;
     const MotorOutputTelemetry *output;
     const MotorPowerOutput *power;
@@ -185,7 +191,9 @@ struct MotorStateMachine
         maintenance_capture;          /* 检测独占维护存储；仅内部相电阻任务可并行，禁止记录编码。 */
     bool start_pending;               /* 普通启动已受理，尚未确认三相输出开启。 */
     volatile bool fast_samples_fresh; /* 监督发布的快采样有效性。 */
-    bool fault_locked, starts_locked;
+    volatile uint16_t outer_warnings; /* ADC 派发单写。 */
+    bool epoch_exhausted;             /* 会话号耗尽后禁止分配新会话，直到重启。 */
+    bool starts_locked;
 };
 
 /**
@@ -226,7 +234,7 @@ void MotorStateMachine_RequestStop(MotorStateMachine *machine);
  * @brief 请求以零目标或当前位置启动明确控制模式。
  * @param mode 业务模式，不接受线上或历史编号。
  * @return 受理、参数错误、忙、故障或守卫拒绝；受理不代表已启相。
- * @note 前台调用。启动受理后保持 IDLE，外环发布启相意图，ADC 确认三相开启后进入 RUNNING。
+ * @note 前台调用。启动受理后保持 IDLE，外环发布启相意图，ADC 执行该动作后推进状态。
  * @param machine 调用方持有的实例状态。
  */
 MotorControlResult MotorStateMachine_RequestStart(MotorStateMachine *machine,
@@ -400,10 +408,10 @@ bool MotorStateMachine_IsStopped(const MotorStateMachine *machine);
 bool MotorStateMachine_ReadStatus(const MotorStateMachine *machine, MotorStatus *status);
 
 /**
- * @brief 直接读取状态、模式和锁存故障，用于测量快照争用时的反馈。
+ * @brief 直接读取状态、模式、锁存故障和告警，用于测量快照争用时的反馈。
  * @param machine 已初始化的状态机。
- * @param status 非空接收对象，仅填写state、mode、fault。
- * @note 仅前台调用。读取期间允许中断，三个字段可以来自相邻控制周期。
+ * @param status 非空接收对象，仅填写 state、mode、fault、latched_faults、warnings。
+ * @note 仅前台调用。AT32 在短全中断临界区内复制故障来源与当前告警。
  */
 void MotorStateMachine_ReadStatusMetadata(const MotorStateMachine *machine, MotorStatus *status);
 

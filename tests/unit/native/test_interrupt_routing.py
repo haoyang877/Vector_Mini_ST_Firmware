@@ -13,11 +13,15 @@ void RTT_Sampling(uint32_t tick) {
 
 
 OUTER_STUB = r"""
-#include "config.h"
+#include "application_config.h"
 #if BSP_BOARD == BSP_BOARD_AT32F456
 #include "status_lights.h"
 static StatusLights s_lights;
-static unsigned light_calls;
+static unsigned light_calls, electrical_breaks;
+void MotorFault_BreakElectricalContinuity(MotorFaultRecovery *recovery) {
+ assert(recovery == &g_app.axis.state_machine.recovery);
+ ++electrical_breaks;
+}
 bool StatusLights_Step(StatusLights *lights, MotorState state, bool fault, bool checking) {
  assert(lights==&s_lights && state==g_app.axis.state_machine.state && !fault && !checking);
  assert(g_app.axis.state_machine.supervisor_ticks==1U);
@@ -35,7 +39,11 @@ static volatile bool s_outer_outstanding;
 static unsigned requests, outer_calls, overruns;
 void BspSystem_PendOuterTick(void) { ++requests; }
 void MotorAxis_OuterTick(MotorAxis *axis) { assert(axis==&g_app.axis); ++outer_calls; }
-void MotorAxis_OuterOverrun(MotorAxis *axis) { assert(axis==&g_app.axis); ++overruns; }
+void MotorAxis_OuterOverrun(MotorAxis *axis) {
+ assert(axis==&g_app.axis);
+ axis->state_machine.outer_warnings = MOTOR_WARNING_OUTER_DELAY;
+ ++overruns;
+}
 #endif
 """
 
@@ -144,7 +152,7 @@ int main(void) {
  MCU_SYSTICK_IRQ_HANDLER();
  assert(ticks == 1U && count == 5U && g_app.axis.state_machine.fast_sample_ticks == 1U && g_app.axis.state_machine.supervisor_ticks == 1U);
 #if BSP_BOARD == BSP_BOARD_AT32F456
- assert(light_calls==1U);
+ assert(light_calls==1U && electrical_breaks==1U);
 #endif
  puts("PASS main IRQ routing: hardware confirmation, one task/count per event, independent SysTick");
  return 0;
@@ -237,8 +245,14 @@ int main(void) {
    if(valid_samples==5) { assert(s_outer_outstanding); PendSV_Handler(); }
  }
  assert(outer_calls==1U && overruns==1U && s_outer_outstanding);
- assert(captures==8U && rtt_writes==fast_calls);
+ assert(g_app.axis.state_machine.outer_warnings == MOTOR_WARNING_OUTER_DELAY);
+ assert(electrical_breaks==3U && captures==8U && rtt_writes==fast_calls);
  PendSV_Handler(); assert(outer_calls==2U && !s_outer_outstanding);
+ for (unsigned tick=0;tick<OUTER_LOOP_DIVIDER;++tick) {
+   count=0U; fast_adc.flags=aux_adc.flags=ADC_PCCE_FLAG;
+   MCU_ADC_IRQ_HANDLER();
+ }
+ assert(g_app.axis.state_machine.outer_warnings == 0U && requests==3U && s_outer_outstanding);
  puts("PASS AT32 hardware IRQ: missing/paired events, clear-before-callback, SysTick wrap");
  return 0;
 }

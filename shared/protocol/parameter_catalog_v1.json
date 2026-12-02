@@ -294,62 +294,6 @@
       "access": 1
     },
     {
-      "id": 96,
-      "value_type": 1,
-      "scale": 1000,
-      "unit": "A",
-      "access": 3,
-      "range_rule": "complete_winding_thermal_config"
-    },
-    {
-      "id": 97,
-      "value_type": 1,
-      "scale": 1000,
-      "unit": "A",
-      "access": 3,
-      "range_rule": "complete_winding_thermal_config"
-    },
-    {
-      "id": 98,
-      "value_type": 1,
-      "scale": 1000,
-      "unit": "s",
-      "access": 3,
-      "range_rule": "complete_winding_thermal_config"
-    },
-    {
-      "id": 99,
-      "value_type": 1,
-      "scale": 1000000,
-      "unit": "1",
-      "access": 3,
-      "range_rule": "complete_winding_thermal_config"
-    },
-    {
-      "id": 100,
-      "value_type": 1,
-      "scale": 1000000,
-      "unit": "1",
-      "access": 3,
-      "range_rule": "complete_winding_thermal_config"
-    },
-    {
-      "id": 101,
-      "value_type": 1,
-      "scale": 1000000,
-      "unit": "1",
-      "access": 3,
-      "range_rule": "complete_winding_thermal_config"
-    },
-    {
-      "id": 102,
-      "value_type": 1,
-      "scale": 1000000,
-      "unit": "1",
-      "access": 3,
-      "range_rule": "complete_winding_thermal_config"
-    },
-    {
       "id": 104,
       "value_type": 2,
       "scale": 1,

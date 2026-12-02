@@ -214,21 +214,40 @@ bool Foc_Prepare(const MotorConfiguration *configuration,
                  float d_reference,
                  float q_reference)
 {
+    float limit_a = configuration->application.current_limit_a;
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    if ((unsigned)law > FOC_CONTROL_VOLTAGE || !isfinite(d_reference) || !isfinite(q_reference) ||
+        !isfinite(phase) || !isfinite(phase_vel) ||
+        !(limit_a > 0.0f && limit_a <= CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A))
+#else
     if ((unsigned)law > FOC_CONTROL_VOLTAGE ||
         (law == FOC_CONTROL_VOLTAGE && (!isfinite(d_reference) || !isfinite(q_reference))))
+#endif
     {
         MotorFault_Report(motor, MOTOR_FAULT_INVALID_PARAMETERS);
         return false;
     }
     bool current_loop = law == FOC_CONTROL_CURRENT;
-    float limit_a = configuration->application.current_limit_a;
     /* 标定保持 NONE 控制模式，启动、交接和制动均执行同一矢量预算。 */
     if (configuration->preset != NULL && motor->control_mode == MOTOR_CONTROL_NONE)
     {
-        limit_a = fminf(limit_a, configuration->model.calibration_current_a);
+        float calibration_limit_a = configuration->model.calibration_current_a;
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+        if (!(calibration_limit_a > 0.0f &&
+              calibration_limit_a <= CURRENT_SENSE_PROFILE_CALIB_LIMIT_MAX_A))
+        {
+            MotorFault_Report(motor, MOTOR_FAULT_INVALID_PARAMETERS);
+            return false;
+        }
+#endif
+        limit_a = fminf(limit_a, calibration_limit_a);
     }
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    if (current_loop && !(fabsf(d_reference) <= 100.0f && fabsf(q_reference) <= 100.0f))
+#else
     if (!(limit_a > 0.0f && limit_a <= 100.0f) ||
         (current_loop && !(fabsf(d_reference) <= 100.0f && fabsf(q_reference) <= 100.0f)))
+#endif
     {
         MotorFault_Report(motor, MOTOR_FAULT_INVALID_PARAMETERS);
         return false;
@@ -244,9 +263,16 @@ bool Foc_Prepare(const MotorConfiguration *configuration,
         }
     }
 
-    /* 实测abc转到控制角度下的d/q，供电流控制和电压模式电流检查使用。 */
+    /* 各控制律共用实测电流变换。 */
     Clarke_Transform(&foc->phase_current_a, &foc->current_ab_a);
     Park_Transform(&foc->current_ab_a, phase, &foc->current_dq_a);
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    if (!isfinite(foc->current_dq_a.d) || !isfinite(foc->current_dq_a.q))
+    {
+        MotorFault_Report(motor, MOTOR_FAULT_INVALID_PARAMETERS);
+        return false;
+    }
+#else
     if (!current_loop &&
         !(foc->current_dq_a.d * foc->current_dq_a.d + foc->current_dq_a.q * foc->current_dq_a.q <=
           limit_a * limit_a))
@@ -254,6 +280,7 @@ bool Foc_Prepare(const MotorConfiguration *configuration,
         MotorFault_Report(motor, MOTOR_FAULT_OVERCURRENT);
         return false;
     }
+#endif
 
     /* 控制律只产生Vd/Vq，共用后续电压限幅、SVPWM和唯一PWM提交。 */
     if (foc->bus_voltage_filtered_v > 0.0f)

@@ -56,13 +56,11 @@ def main() -> int:
         )
         print(result.stdout, end="")
         vectors = json.loads(
-            (ROOT / "tests/fixtures/protocol/yg_protocol_motor_live_v1_9_vectors.json").read_text(
-                encoding="utf-8"
-            )
+            (ROOT / "tests/fixtures/protocol/fault_feedback_v2_4.json").read_text(encoding="utf-8")
         )
         expected = next(
             item["payload_hex"]
-            for item in vectors["vectors"]
+            for item in vectors["telemetry_vectors"]
             if item["name"] == "live_current_feedback"
         )
         if "VECTOR live_current_feedback " + expected not in result.stdout.splitlines():
@@ -76,9 +74,15 @@ def main() -> int:
                 not in result.stdout.splitlines()
             ):
                 raise RuntimeError(f"旧主控缺测黄金向量不匹配，选择字节 {request!r}")
-        for index, vector in enumerate(metadata["vectors"]):
+        faults = json.loads(
+            (ROOT / "tests/fixtures/protocol/fault_codes_unified_v1.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        for index, vector in enumerate(faults["metadata_vectors"]):
+            expected_metadata = vector["payload_hex"]
             if (
-                f"VECTOR status_metadata_{index} " + vector["payload_hex"]
+                f"VECTOR status_metadata_{index} " + expected_metadata
                 not in result.stdout.splitlines()
             ):
                 raise RuntimeError(f"状态元数据黄金向量不匹配 {vector['name']}")
@@ -182,7 +186,6 @@ def main() -> int:
                 motor / "control/speed_control.c",
                 motor / "control/speed_feedforward.c",
                 motor / "feedback/encoder_feedback.c",
-                motor / "protection/motor_thermal.c",
                 native / "at32f456_closedloop_test.c",
             )
         ]

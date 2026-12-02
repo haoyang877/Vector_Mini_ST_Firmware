@@ -8,52 +8,44 @@
     -1,
     1
   ],
-  "thermal_fixture": [
-    3,
-    7,
-    66,
-    0.8,
-    0.7,
-    1,
-    0.5
-  ],
+  "reserved_slot_zero": true,
   "confirmed": false,
   "vectors": [
     {
       "node": 3,
       "role": 5,
       "axis_crc": "0xf518917c",
-      "record_crc": "0x4e6dee92"
+      "record_crc": "0x23d7e182"
     },
     {
       "node": 4,
       "role": 4,
       "axis_crc": "0x907faa3a",
-      "record_crc": "0x348577cb"
+      "record_crc": "0x593f78db"
     },
     {
       "node": 5,
       "role": 1,
       "axis_crc": "0xbbf57a25",
-      "record_crc": "0x17790bab"
+      "record_crc": "0x7ac304bb"
     },
     {
       "node": 6,
       "role": 2,
       "axis_crc": "0x145c37ef",
-      "record_crc": "0xa316f65c"
+      "record_crc": "0xceacf94c"
     },
     {
       "node": 7,
       "role": 3,
       "axis_crc": "0x713b0ca9",
-      "record_crc": "0xecad4cd8"
+      "record_crc": "0x811743c8"
     },
     {
       "node": 8,
       "role": 6,
       "axis_crc": "0x16a8e174",
-      "record_crc": "0xc9b0b1e6"
+      "record_crc": "0xa40abef6"
     }
   ]
 }

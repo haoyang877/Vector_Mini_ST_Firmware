@@ -37,8 +37,7 @@ int main(void)
                             .bus_current_a = NAN,
                             .bus_current_filtered_a = NAN,
                             .bus_current_filter_alpha = 0.05f,
-                            .phase_current_a = {1.0f, 2.0f, 3.0f},
-                            .temperature_c = 25.0f};
+                            .phase_current_a = {1.0f, 2.0f, 3.0f}};
 
     /* 默认电压响应保持原值，运行时更换系数立即生效。 */
     voltage_sample_v = 30.0f;
@@ -102,7 +101,7 @@ int main(void)
     assert(measurement.bus_current_a == 0.0f && measurement.bus_current_filtered_a == 0.0f);
     assert(measurement.bus_voltage_filtered_v == voltage_filtered_v);
     assert(measurement.phase_current_a.a == 1.0f && measurement.phase_current_a.b == 2.0f &&
-           measurement.phase_current_a.c == 3.0f && measurement.temperature_c == 25.0f);
+           measurement.phase_current_a.c == 3.0f);
 
     FocState other = {.bus_current_filtered_a = 10.0f, .bus_current_filter_alpha = 0.5f};
     current_sample_a = 2.0f;

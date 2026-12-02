@@ -49,26 +49,7 @@ static bool describe(const MotorConfiguration *config,
                    ((calibration & ENC_CALIB_LINEARIZED) != 0U ? 2U : 0U) |
                    ((calibration & ENC_CALIB_ELECTRICAL_ZERO) != 0U ? 4U : 0U) | (saved ? 8U : 0U);
     reply->revision = revision;
-    if (!encode_value(config->application.speed_limit_rad_s, 1000U, &reply->speed_mrad_s))
-    {
-        return false;
-    }
-    const MotorWindingThermalConfig *heat = &config->model.thermal;
-    const float values[] = {heat->continuous_vector_a,
-                            heat->peak_a,
-                            heat->heating_tau_s,
-                            heat->derating_enter_heat,
-                            heat->derating_exit_heat,
-                            heat->trip_heat,
-                            heat->clear_heat};
-    for (unsigned i = 0; i < 7U; ++i)
-    {
-        if (!encode_value(values[i], i < 3U ? 1000U : 1000000U, &reply->thermal[i]))
-        {
-            return false;
-        }
-    }
-    return true;
+    return encode_value(config->application.speed_limit_rad_s, 1000U, &reply->speed_mrad_s);
 }
 
 /* preset来自已校验的节点，工作区只在关相前台借用。 */
@@ -76,27 +57,9 @@ static bool build_candidate(const ProtocolMotorConfigurationRequest *request,
                             const MotorAxisPreset *preset,
                             MotorConfiguration *candidate)
 {
-    bool default_heat = true;
-    float heat_values[7];
-    for (unsigned i = 0; i < 7U; ++i)
-    {
-        default_heat = default_heat && request->thermal[i] == 0;
-        heat_values[i] = request->thermal[i] * (i < 3U ? 0.001f : 0.000001f);
-    }
-    MotorWindingThermalConfig heat = {heat_values[0],
-                                      heat_values[1],
-                                      heat_values[2],
-                                      heat_values[3],
-                                      heat_values[4],
-                                      heat_values[5],
-                                      heat_values[6]};
     float travel = preset->output_travel_limit_rad * preset->gear_ratio;
-    if (!Param_CreateAxis(request->node,
-                          -travel,
-                          travel,
-                          request->speed_mrad_s * 0.001f,
-                          default_heat ? NULL : &heat,
-                          candidate))
+    if (!Param_CreateAxis(
+            request->node, -travel, travel, request->speed_mrad_s * 0.001f, candidate))
     {
         return false;
     }
@@ -119,8 +82,7 @@ static bool same_request(const ProtocolMotorConfigurationRequest *left,
                          const ProtocolMotorConfigurationRequest *right)
 {
     return left->revision == right->revision && left->model == right->model &&
-           left->node == right->node && left->speed_mrad_s == right->speed_mrad_s &&
-           memcmp(left->thermal, right->thermal, sizeof(left->thermal)) == 0;
+           left->node == right->node && left->speed_mrad_s == right->speed_mrad_s;
 }
 
 static bool stopped(MotorAxis *axis)

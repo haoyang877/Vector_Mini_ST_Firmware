@@ -43,7 +43,7 @@ void AT32Cl_Init(AT32ClBench *bench);
  * @brief 消费已完成的DMA角度并更新方向校正和速度PLL。
  * @param bench 台架配置和编码器运行对象。
  * @return 原始单圈角度，0..65535。
- * @note 调用前由台架执行BspEncoder_Begin，不提供采集错误状态。
+ * @note 调用前由台架执行 BspEncoder_Begin，随后用 Encoder_IsOnline 检查本拍资格。
  */
 uint16_t AT32Cl_ReadEncoder(AT32ClBench *bench);
 /** @brief 按顺序请求定向电流、整圈角度校准、Vq开环加Id闭环、速度四个独立阶段。

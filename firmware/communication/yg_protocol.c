@@ -725,9 +725,14 @@ static yg_protocol_result_t handle_configuration_command(ProtocolEndpoint *endpo
         request.flags = data[3];
         request.revision = YgProtocol_ReadU32Le(data + 4U);
         request.speed_mrad_s = (int32_t)YgProtocol_ReadU32Le(data + 8U);
-        for (unsigned i = 0; i < 7U; ++i)
+        /* 保留原 TYPE191 长度，已退役的尾部字段必须为零。 */
+        for (unsigned offset = 12U; offset < 40U; ++offset)
         {
-            request.thermal[i] = (int32_t)YgProtocol_ReadU32Le(data + 12U + i * 4U);
+            if (data[offset] != 0U)
+            {
+                Protocol_WriteResult(response, PROTOCOL_RESULT_BAD_FIELD, 0U);
+                return YG_PROTOCOL_OK;
+            }
         }
         if (request.version != 1U || request.model < 1U || request.model > 3U ||
             request.flags != 1U)
@@ -784,10 +789,7 @@ static yg_protocol_result_t handle_configuration_command(ProtocolEndpoint *endpo
         response->data[7] = reply.flags;
         YgProtocol_WriteU32Le(response->data + 8U, reply.revision);
         YgProtocol_WriteU32Le(response->data + 12U, (uint32_t)reply.speed_mrad_s);
-        for (unsigned i = 0; i < 7U; ++i)
-        {
-            YgProtocol_WriteU32Le(response->data + 16U + i * 4U, (uint32_t)reply.thermal[i]);
-        }
+        memset(response->data + 16U, 0, 28U);
     }
     return YG_PROTOCOL_OK;
 }
@@ -1141,7 +1143,6 @@ static const ProtocolFeedback s_empty_feedback = {
     .bus_current_mA = INT16_MIN,
     .reference_iq_mA = INT16_MIN,
     .actual_iq_mA = INT16_MIN,
-    .mcu_temperature_centi_c = INT16_MIN,
     .motor_temperature_centi_c = INT16_MIN,
     .v_q_mV = INT16_MIN,
     .v_d_mV = INT16_MIN,
@@ -1179,7 +1180,8 @@ static yg_protocol_result_t encode_feedback_reply(const ProtocolEndpoint *endpoi
             }
         }
     }
-    if (feedback.motor_state > 9U || feedback.control_mode > 10U || feedback.fault_code > 0x3FFFFU)
+    if (feedback.motor_state > 9U || feedback.control_mode > 10U ||
+        (feedback.fault_code & ~PROTOCOL_FAULT_WIRE_MASK) != 0U)
     {
         return YG_PROTOCOL_INVALID_FIELD;
     }
@@ -1245,8 +1247,7 @@ static yg_protocol_result_t encode_motor_feedback(const ProtocolFeedback *feedba
         return YG_PROTOCOL_INVALID_ARGUMENT;
     }
     uint8_t *payload = response->data;
-    if ((feedback->valid_bits & ~PROTOCOL_FEEDBACK_VALID_MASK) != 0U || feedback->node_id == 0U ||
-        feedback->node_id == YG_PROTOCOL_BROADCAST_NODE_ID)
+    if (feedback->node_id == 0U || feedback->node_id == YG_PROTOCOL_BROADCAST_NODE_ID)
     {
         return YG_PROTOCOL_INVALID_FIELD;
     }
@@ -1257,12 +1258,14 @@ static yg_protocol_result_t encode_motor_feedback(const ProtocolFeedback *feedba
     YgProtocol_WriteU32Le(payload + 12U, (uint32_t)feedback->actual_position_mrad);
     YgProtocol_WriteU32Le(payload + 16U, (uint32_t)feedback->reference_speed_mrad_s);
     YgProtocol_WriteU32Le(payload + 20U, (uint32_t)feedback->actual_speed_mrad_s);
-    YgProtocol_WriteU16Le(payload + 24U, feedback->valid_bits);
+    /* 有效位8和告警位12、13、14已退役，所有反馈入口均清零。 */
+    YgProtocol_WriteU16Le(payload + 24U, feedback->valid_bits & (uint16_t)~0x7100U);
     YgProtocol_WriteU16Le(payload + 26U, (uint16_t)feedback->bus_voltage_cV);
     YgProtocol_WriteU16Le(payload + 28U, (uint16_t)feedback->bus_current_mA);
     YgProtocol_WriteU16Le(payload + 30U, (uint16_t)feedback->reference_iq_mA);
     YgProtocol_WriteU16Le(payload + 32U, (uint16_t)feedback->actual_iq_mA);
-    YgProtocol_WriteU16Le(payload + 34U, (uint16_t)feedback->mcu_temperature_centi_c);
+    /* 已退役遥测槽保留布局，不再发布测量值。 */
+    YgProtocol_WriteU16Le(payload + 34U, (uint16_t)INT16_MIN);
     YgProtocol_WriteU16Le(payload + 36U, (uint16_t)feedback->motor_temperature_centi_c);
     YgProtocol_WriteU16Le(payload + 38U, (uint16_t)feedback->v_q_mV);
     YgProtocol_WriteU16Le(payload + 40U, (uint16_t)feedback->v_d_mV);

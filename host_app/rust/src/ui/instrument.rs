@@ -468,7 +468,7 @@ impl HostApp {
                 ("速度", self.snapshot.speed_rad_s, "rad/s"),
                 ("Iq", self.snapshot.iq_a, "A"),
                 ("母线", self.snapshot.bus_v, "V"),
-                ("温度", self.snapshot.temperature_c, "°C"),
+                ("电机温度", self.snapshot.motor_temperature_c, "°C"),
             ] {
                 ui.label(RichText::new(name).small().color(c.muted));
                 let text = value.map_or_else(

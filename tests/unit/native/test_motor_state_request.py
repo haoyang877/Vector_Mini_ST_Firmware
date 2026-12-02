@@ -55,8 +55,9 @@ def main() -> None:
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     compiler = [args.cc] + (["cc"] if Path(args.cc).stem.lower() == "zig" else [])
-    for name, implementation in (("core_protocol", "firmware/app/app_protocol.c"),):
-        executable = args.out / f"{name}.exe"
+    for board in (1, 2):
+        name, implementation = "core_protocol", "firmware/app/app_protocol.c"
+        executable = args.out / f"{name}_{board}.exe"
         command = (
             compiler
             + NATIVE_INCLUDE_FLAGS
@@ -67,7 +68,7 @@ def main() -> None:
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-DBSP_BOARD=1",
+                f"-DBSP_BOARD={board}",
                 str(ROOT / f"tests/unit/native/{name}_test.c"),
                 str(ROOT / implementation),
                 "-o",
@@ -83,11 +84,13 @@ def main() -> None:
                 str(ROOT / "tests/unit/yg_protocol_bsp_stubs.c"),
                 str(ROOT / "tests/unit/bsp_preemption_stubs.c"),
             ]
+            if board == 2:
+                command.append(str(ROOT / "firmware/motor/protection/motor_fault.c"))
         logs = []
         for invocation in (command, [str(executable)]):
             result = subprocess.run(invocation, capture_output=True, text=True, check=False)
             logs.append(result.stdout + result.stderr)
-            (args.out / f"{name}.log").write_text("\n".join(logs), encoding="utf-8")
+            (args.out / f"{name}_{board}.log").write_text("\n".join(logs), encoding="utf-8")
             print(logs[-1], end="")
             result.check_returncode()
         if name == "core_protocol":
@@ -100,6 +103,32 @@ def main() -> None:
                 expected = f"VECTOR {vector['name']} {vector['payload_hex']}"
                 if expected not in logs[-1].splitlines():
                     raise RuntimeError(f"协议向量不匹配: {expected}")
+
+        warnings = json.loads(
+            (ROOT / "tests/fixtures/protocol/fault_feedback_v2_4.json").read_text(encoding="utf-8")
+        )
+        for vector in warnings["warning_vectors"]:
+            expected = f"VECTOR {vector['name']} {vector['payload_hex']}"
+            if expected not in logs[-1].splitlines():
+                raise RuntimeError(f"告警向量不匹配: {expected}")
+
+        fault_vectors = json.loads(
+            (ROOT / "tests/fixtures/protocol/fault_codes_unified_v1.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        legacy_wire = {vector["name"]: vector for vector in warnings["vectors"]}
+        for vector in fault_vectors["vectors"]:
+            if vector["name"] in legacy_wire:
+                for field in ("payload_hex", "motion_payload_hex"):
+                    if vector[field] != legacy_wire[vector["name"]][field]:
+                        raise RuntimeError(f"内部码统一改变既有线路字节: {vector['name']}")
+            if vector.get("at32_only", False) and board != 2:
+                continue
+            for suffix, field in (("", "payload_hex"), ("_motion", "motion_payload_hex")):
+                expected = f"VECTOR fault_{vector['name']}{suffix} {vector[field]}"
+                if expected not in logs[-1].splitlines():
+                    raise RuntimeError(f"故障向量不匹配: {expected}")
 
 
 if __name__ == "__main__":

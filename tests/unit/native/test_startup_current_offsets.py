@@ -22,7 +22,14 @@ def main() -> None:
     sensing = (ROOT / "firmware/motor/sensing/motor_current.c").read_text(encoding="utf-8")
     algorithm = (ROOT / "firmware/motor/control/foc.c").read_text(encoding="utf-8")
     calibration = (ROOT / "firmware/app/motor_calibration.c").read_text(encoding="utf-8")
+    feedback = (ROOT / "firmware/motor/feedback/encoder_feedback.c").read_text(encoding="utf-8")
     production = "#define FOC_MAX_MODULATION (0.95f * 0.866025403f)\n"
+    production += function_source(feedback, "Encoder_IsOnline")
+    production += (
+        "\n#if MOTOR_FIVE_PROTECTIONS_ENABLED\n"
+        + function_source(sensing, "startup_offset_sum_in_range")
+        + "\n#endif\n"
+    )
     production += function_source(sensing, "MotorCurrentOffsets_IsValid")
     production += function_source(sensing, "MotorCurrent_Update")
     for name in (
@@ -89,9 +96,6 @@ def main() -> None:
                 str(ROOT / "firmware/motor/math/control_math.c"),
                 str(ROOT / "firmware/motor/feedback/linear_hall.c"),
                 str(ROOT / "firmware/motor/feedback/output_encoder.c"),
-                str(ROOT / "firmware/motor/protection/motor_thermal.c"),
-                str(ROOT / "firmware/motor/protection/motor_thermal_config.c"),
-                str(ROOT / "firmware/motor/protection/motor_thermal_control.c"),
                 "-lm",
                 "-o",
                 str(executable),

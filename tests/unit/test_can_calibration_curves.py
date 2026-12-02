@@ -42,6 +42,7 @@ class Link:
         self.node, self.timeouts, self.crc = 6, {}, crc
         self.saved_reads = 0
         self.wrong_uid = self.changed = False
+        self.app_version, self.hardware = 0x10A03, 2
 
     def status(self):
         data = bytearray(45)
@@ -52,7 +53,10 @@ class Link:
         if kind == 2:
             return bytes(16)
         if kind == 1:
-            return bytes([2 if self.wrong_uid else 1]) * 12 + bytes(20)
+            data = bytearray(bytes([2 if self.wrong_uid else 1]) * 12 + bytes(20))
+            struct.pack_into("<H", data, 16, self.hardware)
+            struct.pack_into("<I", data, 20, self.app_version)
+            return bytes(data)
         if kind == 123:
             self.saved_reads += 1
             revision = 3 if self.changed and self.saved_reads > 1 else 2
@@ -74,6 +78,8 @@ class CalibrationCurvesTests(unittest.TestCase):
             stop_confirmed=True,
             node=6,
             uid="01" * 12,
+            app_version=self.link.app_version,
+            hardware=self.link.hardware,
             kind=1,
             saved_revision={"saved_revision": 2},
         )
@@ -109,6 +115,7 @@ class CalibrationCurvesTests(unittest.TestCase):
         self.assertTrue(result["table_updated"])
         self.assertEqual((self.out / "calibration-parameters.bin").read_bytes(), self.record)
         config = json.loads((self.out / "motor-configuration.json").read_text(encoding="utf-8"))
+        self.assertNotIn("thermal", config["parameters"])
         self.assertEqual(config["parameters"]["limits"]["speed_limit_rad_s"], 30)
         self.assertEqual(config["parameters"]["control"]["iq_ki"], 3300)
         self.assertEqual(config["firmware_model"], "YQ-5740")
@@ -215,7 +222,7 @@ class CalibrationCurvesTests(unittest.TestCase):
         struct.pack_into("<I", failed, 2204, 0x48410106)
         crc = zlib.crc32(failed[2144:2288], zlib.crc32(failed[:2140]))
         struct.pack_into("<I", failed, 2140, crc)
-        report = dict(self.report, before_revision=dict(saved_revision=1))
+        report = dict(self.report, before_revision=dict(saved_revision=1), stop_faults=0x4000)
         with (
             patch.object(curves, "Link", return_value=self.link),
             patch.object(curves, "_read_record_can", return_value=bytes(failed)) as read,
@@ -261,12 +268,16 @@ class CalibrationCurvesTests(unittest.TestCase):
         struct.pack_into("<II", failed, 2312, 2, 3)
         struct.pack_into("<I", failed, 4368, zlib.crc32(failed[2288:4368]))
         report = dict(self.report, before_revision=dict(saved_revision=1), stop_faults=0x4000)
-        with (
-            patch.object(curves, "Link", return_value=self.link),
-            patch.object(curves, "_read_record_can", return_value=bytes(failed)),
-        ):
-            result = curves.read_committed_calibration_fault(None, report, self.out)
-        self.assertTrue(result["hall_diagnostic_curve"])
+        for fault, version in ((0x4000, 0x10A03), (0x804000, 0x10A03), (0x800000, 0x10B00)):
+            report["stop_faults"] = fault
+            report["app_version"] = self.link.app_version = version
+            with (
+                self.subTest(fault=fault),
+                patch.object(curves, "Link", return_value=self.link),
+                patch.object(curves, "_read_record_can", return_value=bytes(failed)),
+            ):
+                result = curves.read_committed_calibration_fault(None, report, self.out)
+            self.assertTrue(result["hall_diagnostic_curve"])
         self.assertEqual(result["hall_fault_mask"], 6)
         csv_path = self.out / result["encoder_curves"]["csv"]
         self.assertIn("hall_raw_minus_corrected_deg", csv_path.read_text(encoding="utf-8"))
@@ -279,6 +290,30 @@ class CalibrationCurvesTests(unittest.TestCase):
         self.assertNotIn("hall_diagnostic_curve", result)
         self.assertIn("CRC", result["hall_diagnostic_error"])
         self.assertNotIn("hall_raw_minus_corrected_deg", csv_path.read_text(encoding="utf-8"))
+
+    def test_fault_diagnostic_rejects_unknown_or_changed_version_and_v2_winding_heat(self):
+        cases = (
+            (0x10B00, 2, 0x4000, "单一 Hall/编码器故障"),
+            (0x10B00, 2, 0x800000, "版本或硬件改变"),
+            (0, 2, 0x4000, "已知固件版本"),
+            (0x10A03, 0, 0x4000, "已知固件版本"),
+        )
+        for version, hardware, faults, reason in cases:
+            report = dict(
+                self.report,
+                app_version=version,
+                hardware=hardware,
+                stop_faults=faults,
+                before_revision=dict(saved_revision=1),
+            )
+            with (
+                self.subTest(version=version, hardware=hardware, faults=faults),
+                patch.object(curves, "Link", return_value=self.link),
+                patch.object(curves, "_read_record_can") as read,
+                self.assertRaisesRegex(ValueError, reason),
+            ):
+                curves.read_committed_calibration_fault(None, report, self.out)
+            read.assert_not_called()
 
     def test_can_only_saved_readback_exports_without_opening_jlink(self):
         original_request = self.link.request

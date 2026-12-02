@@ -1,8 +1,6 @@
 ﻿param([Parameter(Mandatory = $true)][string]$Dll, [string]$FirmwareHex,
       [Parameter(Mandatory = $true)][string]$CanPackage,
-      [string]$BatchFile,
-      [string[]]$PitchThermal = @('3','7','3600','0.8','0.7','1','0.5'),
-      [string[]]$YawThermal = @('3','7','3600','0.8','0.7','1','0.5'))
+      [string]$BatchFile)
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "../..")).Path
 $sdk = (Resolve-Path -LiteralPath $Dll).Path
@@ -35,20 +33,13 @@ try {
     }
     $firmware = New-Item -ItemType Directory -Path "$output/resources" -Force
     Copy-Item -LiteralPath $FirmwareHex -Destination (Join-Path $firmware.FullName "five-axis.hex")
-    if ($PitchThermal.Count -ne 7 -or $YawThermal.Count -ne 7) {
-        throw "请为 PITCH 和 YAW 分别提供七项已核实的热参数"
-    }
     $records = New-Item -ItemType Directory -Path (Join-Path $firmware.FullName 'first-fit') -Force
     foreach ($node in 3..8) {
         $speed = @('31.41592653589793', '31.41592653589793', '31.41592653589793',
                    '6.283185307179586', '6.283185307179586', '2.0943951')[$node - 3]
         $model = @('HT8115-4','HT8115-4','HT8115-4','YQ-5740','YQ-5708','YQ-5740')[$node - 3]
-        $thermal = @()
-        if ($node -eq 6) { $thermal = @('--thermal') + $PitchThermal }
-        if ($node -eq 7) { $thermal = @('--thermal') + $YawThermal }
-        if ($node -eq 8) { $thermal = @('--thermal','3','3','3600','0.8','0.7','1','0.5') }
         $temp = Join-Path $records.FullName ("$node-" + [Guid]::NewGuid().ToString('N') + '.tmp')
-        uv run --no-sync --extra dev python tools/build/make_axis_record.py --node $node --model $model --speed $speed --output-shaft --confirm-model @thermal --output $temp
+        uv run --no-sync --extra dev python tools/build/make_axis_record.py --node $node --model $model --speed $speed --output-shaft --confirm-model --output $temp
         if ($LASTEXITCODE -ne 0) { throw "节点 $node 参数生成失败" }
         Move-Item -LiteralPath $temp -Destination (Join-Path $records.FullName "$node.bin") -Force
     }

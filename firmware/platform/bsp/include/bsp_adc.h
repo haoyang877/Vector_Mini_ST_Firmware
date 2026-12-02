@@ -21,7 +21,6 @@ extern "C"
         BSP_ADC_BUS_VOLTAGE,
         BSP_ADC_BUS_CURRENT,
         BSP_ADC_MOTOR_TEMPERATURE,
-        BSP_ADC_MCU_TEMPERATURE,
         BSP_ADC_ANALOG_SUPPLY_VOLTAGE,
         BSP_ADC_LINEAR_HALL_SIN,
         BSP_ADC_LINEAR_HALL_COS
@@ -62,7 +61,7 @@ extern "C"
      * @brief 读取一份新完成的电机NTC采样并确认完成标志。
      * @param celsius 非空输出，单位摄氏度；坏采样返回NAN。
      * @return 有新完成采样返回true；未安装或尚无新采样返回false并保持输出。
-     * @note 监督单读者调用，不等待、不屏蔽中断；与MCU温度独立。
+     * @note 监督单读者调用，不等待、不屏蔽中断。
      */
     bool BspAdc_ReadMotorTemperature(float *celsius);
 

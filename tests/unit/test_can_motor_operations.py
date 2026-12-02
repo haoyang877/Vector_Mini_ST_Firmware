@@ -34,6 +34,7 @@ class Endpoint:
         self.position_after_target = None
         self.status_coordinates = []
         self.invalid_output = False
+        self.app_version, self.hardware = 0, 0
 
     def status(self, *, motor_axis=False):
         self.status_coordinates.append(motor_axis)
@@ -80,6 +81,8 @@ class Endpoint:
             data = bytearray(32)
             if page == 0:
                 data[:12] = b"\x01" * 12
+                struct.pack_into("<H", data, 16, self.hardware)
+                struct.pack_into("<I", data, 20, self.app_version)
             else:
                 data[21:24] = bytes((6, 1, 1))
             return bytes(data)
@@ -525,6 +528,9 @@ class MotorOperationsTests(unittest.TestCase):
             (0x4000, 0, 1, 2, "", "输出轴限速", 0),
             (0x4000, 0, 1, 1, "clear_denied", "拒绝清除", 1),
             (0x4000, 0, 1, 1, "", None, 1),
+            (0x804000, 3 << 26, 1, 1, "", None, 1),
+            (0x805000, 3 << 26, 1, 1, "", "零故障", 0),
+            (0x844000, 3 << 26, 1, 1, "", "零故障", 0),
         )
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)
@@ -539,6 +545,8 @@ class MotorOperationsTests(unittest.TestCase):
                     self.endpoint.invalid_output = bool(features & (1 << 27))
                     self.endpoint.fault = fault
                     self.endpoint.speed_limit = 50000
+                    self.endpoint.app_version, self.endpoint.hardware = 0x10A03, 2
+                    hall_fault = 0x804000 if faults & (1 << 23) else 0x4000
                     samples = []
                     result = ops.run_speed_control(
                         None,
@@ -548,7 +556,7 @@ class MotorOperationsTests(unittest.TestCase):
                         queue.Queue(),
                         out,
                         expected_uid="01" * 12,
-                        output_test=ops.OutputSpeedTest(12, 80, revision, hall_fault=0x4000),
+                        output_test=ops.OutputSpeedTest(12, 80, revision, hall_fault=hall_fault),
                         counter_db=out / "counter.db",
                         stopped=lambda samples=samples: len(samples) >= 2,
                         feedback=samples.append,
@@ -561,7 +569,7 @@ class MotorOperationsTests(unittest.TestCase):
                         self.assertFalse(result["enable_attempted"])
                     else:
                         self.assertTrue(result["passed"] and result["stop_confirmed"], result)
-                        self.assertEqual(result["hall_fault_clear"]["before"]["faults"], 0x4000)
+                        self.assertEqual(result["hall_fault_clear"]["before"]["faults"], hall_fault)
                         self.assertEqual(result["motion_coordinate"], "motor_shaft")
                         self.assertEqual(len(samples), 2)
                         payload = next(
@@ -570,6 +578,43 @@ class MotorOperationsTests(unittest.TestCase):
                         self.assertEqual(payload[1], bool(features & (1 << 27)))
                         self.assertEqual(struct.unpack_from("<i", payload, 8)[0], 40000)
                         self.assertEqual(any(self.endpoint.status_coordinates), bool(payload[1]))
+
+    def test_hall_recovery_identifies_bitmap_before_clear_or_enable(self):
+        for board, version in ((2, 0x10B00), (1, 0x10700), (2, 0), (0, 0x10B00)):
+            for bits in (0x4000, 0x804000, 0x800000, 0x800001, 0x20):
+                with (
+                    self.subTest(hardware=board, version=version, bits=bits),
+                    tempfile.TemporaryDirectory() as directory,
+                ):
+                    self.endpoint.__init__()
+                    self.endpoint.app_version, self.endpoint.hardware = version, board
+                    self.endpoint.fault_bits, self.endpoint.state = bits, 8
+                    self.endpoint.features = 3 << 26
+                    self.endpoint.speed_limit = 50000
+                    samples = []
+                    result = ops.run_speed_control(
+                        None,
+                        6,
+                        1,
+                        None,
+                        queue.Queue(),
+                        Path(directory),
+                        expected_uid="01" * 12,
+                        output_test=ops.OutputSpeedTest(12, 80, 1, hall_fault=bits),
+                        counter_db=Path(directory) / "counter.db",
+                        stopped=lambda samples=samples: len(samples) >= 2,
+                        feedback=samples.append,
+                    )
+                    allowed = board in (1, 2) and version != 0 and bits in (0x20, 0x800000)
+                    self.assertEqual(
+                        sum(kind == 107 for kind, *_ in self.endpoint.requests), int(allowed)
+                    )
+                    self.assertEqual(result["enable_attempted"], allowed)
+                    if allowed:
+                        self.assertTrue(result["passed"], result)
+                    else:
+                        self.assertIn("版本", result["fatal"])
+                        self.assertFalse(any(kind == 117 for kind, *_ in self.endpoint.commands))
 
     def test_adaptive_window_waits_through_ramp_and_does_not_restart_after_lock(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -637,6 +682,102 @@ class MotorOperationsTests(unittest.TestCase):
                         self.assertNotIn("steady_window_s", result)
                         self.assertLess(clock[0], 10.1)
 
+    def test_warnings_allow_missing_samples_during_speed_session(self):
+        self.endpoint.hardware, self.endpoint.app_version = 2, 0x10C00
+        original = self.endpoint.status
+        samples = []
+
+        def status(*, motor_axis=False):
+            data = bytearray(original(motor_axis=motor_axis))
+            if self.endpoint.state == 6 and not samples:
+                struct.pack_into("<H", data, 24, 0xF000)
+                for offset in (8, 12, 16, 20):
+                    struct.pack_into("<i", data, offset, -2147483648)
+                for offset in (26, 28, 30, 32, 34, 36, 38, 40):
+                    struct.pack_into("<h", data, offset, -32768)
+            return bytes(data)
+
+        self.endpoint.status = status
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            report = ops.run_speed_control(
+                None,
+                6,
+                3,
+                None,
+                queue.Queue(),
+                out,
+                counter_db=out / "counter.db",
+                stopped=lambda: len(samples) == 2,
+                feedback=samples.append,
+            )
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(samples[0]["warnings"], 15)
+        self.assertIsNone(samples[0]["actual_rad_s"])
+        self.assertEqual(samples[1]["warnings"], 0)
+        self.assertEqual(sum(kind == 110 for kind, _, _ in self.endpoint.commands), 1)
+        self.assertEqual(
+            ops.describe_warnings(15, hardware=2, app_version=0x10B01),
+            "快采样停更、电气测量无效、电机NTC无效或过期、外环延迟",
+        )
+        self.assertEqual(ops.describe_faults(0x10000, app_version=0x10A01, hardware=2), "母线过流")
+        self.assertEqual(
+            ops.describe_faults(0x20000, app_version=0x10A01, hardware=2), "电机NTC过温"
+        )
+
+    def test_warning_keeps_independent_motion_and_communication_checks(self):
+        for scenario, expected in (
+            ("travel", "行程"),
+            ("unrelated_missing", "无效位置或速度"),
+            ("retired_fast_warning", "无效位置或速度"),
+            ("retired_ntc_warning", "无效位置或速度"),
+            ("timeout", "feedback timed out"),
+        ):
+            with self.subTest(scenario=scenario):
+                self.endpoint.__init__()
+                if scenario == "retired_fast_warning":
+                    self.endpoint.hardware, self.endpoint.app_version = 2, 0x10C01
+                if scenario == "retired_ntc_warning":
+                    self.endpoint.hardware, self.endpoint.app_version = 2, 0x10C02
+
+                def status(*, motor_axis=False, scenario=scenario):
+                    data = bytearray(Endpoint.status(self.endpoint, motor_axis=motor_axis))
+                    if self.endpoint.state == 6:
+                        if scenario == "timeout":
+                            raise TimeoutError("feedback timed out")
+                        flags = int.from_bytes(data[24:26], "little")
+                        if scenario == "travel":
+                            # 有快采样告警也必须检查仍然有效的位置。
+                            struct.pack_into("<H", data, 24, flags | 0x1000)
+                            struct.pack_into("<i", data, 12, 100000)
+                        else:
+                            # 电气告警或退役位均不能解释位置和速度缺失。
+                            warning = {
+                                "retired_fast_warning": 0x1000,
+                                "retired_ntc_warning": 0x4000,
+                                "unrelated_missing": 0x2000,
+                            }[scenario]
+                            struct.pack_into("<H", data, 24, (flags & ~8) | warning)
+                            struct.pack_into("<i", data, 20, -2147483648)
+                    return bytes(data)
+
+                self.endpoint.status = status
+                with tempfile.TemporaryDirectory() as directory:
+                    out = Path(directory)
+                    result = ops.run_speed_control(
+                        None,
+                        6,
+                        3,
+                        1,
+                        queue.Queue(),
+                        out,
+                        counter_db=out / "counter.db",
+                    )
+                self.assertFalse(result["passed"])
+                self.assertIn(expected, result["fatal"])
+                self.assertTrue(result["stop_confirmed"])
+                self.assertEqual(self.endpoint.commands[-1][0], 110)
+
     def test_status_measurements_use_correct_fields_and_valid_bits(self):
         original = self.endpoint.status
 
@@ -694,7 +835,9 @@ class MotorOperationsTests(unittest.TestCase):
             with (out / "speed.csv").open(newline="", encoding="utf-8") as stream:
                 rows = list(csv.DictReader(stream))
         self.assertTrue(report["stop_confirmed"])
-        self.assertEqual(report["final_status"], dict(state=5, mode=0, faults=0))
+        self.assertEqual(
+            report["final_status"], dict(state=5, mode=0, faults=0, app_version=0, hardware=0)
+        )
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["reference_position_rad"], "")
         self.assertEqual(float(rows[0]["actual_rad_s"]), 3)

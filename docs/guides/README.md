@@ -10,5 +10,6 @@
 | 镜像命名、版本和交付契约 | [发布标准](firmware_release_standard.md) |
 | 文档维护 | [维护规则](documentation.md) |
 | 随包工装使用契约 | [电机工装](motor_commission.md) |
+| 单轴手动位置台架与故障记录 | [位置控制台](position_console.md) |
 
 调试流水、测试过程、阶段计划和旧操作稿不在文档树保留。

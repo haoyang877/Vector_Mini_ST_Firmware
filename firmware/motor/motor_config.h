@@ -5,7 +5,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "axis_config.h"
-#include "motor_thermal_config.h"
 #include "speed_feedforward.h"
 #include "encoder_config.h"
 
@@ -19,7 +18,6 @@ typedef struct
     float motor_flux_wb;
     float calibration_current_a;
     float id_kp, id_ki, iq_kp, iq_ki;
-    MotorWindingThermalConfig thermal;
 } MotorModelConfig;
 
 typedef struct
@@ -53,7 +51,6 @@ typedef struct
     float id_kp, id_ki, observer_gamma;
     float speed_pll_hz;
     /* 无已核实的型号热参数时，由工装提供本机数据。 */
-    const MotorWindingThermalConfig *default_thermal;
 } MotorElectricalPreset;
 
 typedef struct

@@ -1,4 +1,5 @@
 #include "app_loader.h"
+#include "application_config.h"
 #include "boot_hw.h"
 #include "bsp_system.h"
 
@@ -155,8 +156,8 @@ void AppLoader_Init(AppLoader *loader)
  * @brief 推进Loader停机事务，分别检查运行期喂狗与镜像确认所需健康。
  * @param loader 本实例的事务。
  * @param now_ms 通信服务执行之后读取的当前毫秒计数，允许32位自然回绕。
- * @note 前台每100 ms确认快环、外环和监督均有进展、运行安全且通信就绪。
- *       未确认镜像还要求采样有效且无故障；连续11次严格健康才满足确认门槛。
+ * @note 每100 ms确认监督进展、通信就绪及运行健康；AT32已确认镜像允许采样与外环告警。
+ *       试运行继续检查快环和外环进展、有效采样及无故障，连续11次健康才满足确认门槛。
  */
 void AppLoader_Process(AppLoader *loader, uint32_t now_ms)
 {
@@ -168,15 +169,16 @@ void AppLoader_Process(AppLoader *loader, uint32_t now_ms)
     loader->health_checked_ms = now_ms;
     MotorRuntimeProgress progress;
     bool runtime_healthy = MotorStateMachine_ReadRuntimeHealth(loader->state_machine, &progress);
+    bool fast_and_outer_advanced = progress.fast_ticks != loader->observed_progress.fast_ticks &&
+                                   progress.outer_ticks != loader->observed_progress.outer_ticks;
     runtime_healthy = runtime_healthy &&
-                      progress.fast_ticks != loader->observed_progress.fast_ticks &&
+                      (MOTOR_FIVE_PROTECTIONS_ENABLED || fast_and_outer_advanced) &&
                       progress.supervisor_ticks != loader->observed_progress.supervisor_ticks &&
-                      progress.outer_ticks != loader->observed_progress.outer_ticks &&
                       *loader->communication_ready && Protocol_IsReady(loader->endpoint);
     loader->observed_progress = progress;
     uint32_t supervisor_ticks;
     bool boot_healthy = MotorStateMachine_ReadBootHealth(loader->state_machine, &supervisor_ticks);
-    boot_healthy = boot_healthy && runtime_healthy;
+    boot_healthy = boot_healthy && runtime_healthy && fast_and_outer_advanced;
     if (!boot_healthy)
     {
         loader->healthy_intervals = 0U;

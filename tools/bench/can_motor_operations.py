@@ -40,6 +40,7 @@ def read_device_status(bus, node: int, expected_uid: str) -> dict:
         uid=expected_uid,
         app_version=int.from_bytes(info[20:24], "little"),
         loader_version=int.from_bytes(info[24:28], "little"),
+        hardware=int.from_bytes(info[16:18], "little"),
         role=identity[22],
         boot_state=identity[23],
         checked_at=time.time(),
@@ -47,6 +48,7 @@ def read_device_status(bus, node: int, expected_uid: str) -> dict:
     if identity[22] == 1:
         status = link.status()
         result.update(
+            warnings=int.from_bytes(status[24:26], "little") >> 12,
             state=status[43],
             mode=status[44],
             faults=int.from_bytes(status[4:8], "little"),
@@ -75,7 +77,8 @@ def speed_feedback(status: bytes, target: float, elapsed_s: float) -> dict:
     row = dict(
         elapsed_s=elapsed_s,
         target_rad_s=target,
-        valid_bits=flags,
+        valid_bits=flags & 0x0FFF,
+        warnings=flags >> 12,
         state=status[43],
         mode=status[44],
         faults=int.from_bytes(status[4:8], "little"),
@@ -95,11 +98,63 @@ def speed_feedback(status: bytes, target: float, elapsed_s: float) -> dict:
     return row
 
 
-def describe_faults(bits: int, *, include_codes: bool = True) -> str:
-    """按APP线路位解析类别；共享位不推断唯一内部故障，保留未知位。"""
+def fault_bitmap_version(*, app_version: int, hardware: int) -> int | None:
+    """由已识别硬件和APP版本选择位图；未知身份不能用于诊断放行。"""
+    if hardware not in (1, 2) or not app_version or not 0 < app_version <= 0xFFFFFF:
+        return None
+    threshold = 0x10B00 if hardware == 2 else 0x10700
+    return 2 if app_version >= threshold else 1
+
+
+def uses_feedback_v2_2(*, app_version: int, hardware: int) -> bool:
+    """型号协议v2.2退役热功能、MCU温度槽和电气测量无效告警。"""
+    return fault_bitmap_version(app_version=app_version, hardware=hardware) == 2 and (
+        app_version >= (0x10C00 if hardware == 2 else 0x10800)
+    )
+
+
+def uses_feedback_v2_3(*, app_version: int, hardware: int) -> bool:
+    """识别快采样故障与告警位已退役的 APP。"""
+    return fault_bitmap_version(app_version=app_version, hardware=hardware) == 2 and (
+        app_version >= (0x10C01 if hardware == 2 else 0x10801)
+    )
+
+
+def uses_feedback_v2_4(*, app_version: int, hardware: int) -> bool:
+    """识别 NTC 无效告警及两项故障位已退役的 APP。"""
+    return fault_bitmap_version(app_version=app_version, hardware=hardware) == 2 and (
+        app_version >= (0x10C02 if hardware == 2 else 0x10802)
+    )
+
+
+def feedback_warning_mask(*, app_version: int, hardware: int) -> int:
+    """返回该版本有定义的归一化告警位掩码。"""
+    context = dict(app_version=app_version, hardware=hardware)
+    if uses_feedback_v2_4(**context):
+        return 0x8
+    if uses_feedback_v2_3(**context):
+        return 0xC
+    if uses_feedback_v2_2(**context) or fault_bitmap_version(**context) is None:
+        return 0xD
+    return 0xF
+
+
+def describe_faults(
+    bits: int, *, include_codes: bool = True, app_version: int = 0, hardware: int = 0
+) -> str:
+    """按硬件和APP版本解释故障；v2一位一故障，旧版保留类别兼容。"""
+    version = fault_bitmap_version(app_version=app_version, hardware=hardware)
+    if bits and version is None:
+        return f"0x{bits:08X}（故障编码版本未知）"
     names = []
     known = 0
-    for bit, name in (
+    retired = 0
+    group_details = {
+        9: (1 << 10) | (1 << 13),
+        14: (1 << 18) | (1 << 22) | (1 << 23) | (1 << 24) | (1 << 25),
+        15: (1 << 19) | (1 << 20) | (1 << 21),
+    }
+    faults = (
         (0, "过流"),
         (1, "过压"),
         (2, "欠压"),
@@ -108,24 +163,91 @@ def describe_faults(bits: int, *, include_codes: bool = True) -> str:
         (6, "CAN断连"),
         (9, "配置/标定错误"),
         (10, "参数非法"),
-        (13, "编码器未完成标定"),
+        (13, "编码器未标定"),
         (12, "温度传感器或其他未分类故障"),
         (14, "电流校零/角度标定故障"),
         (15, "电气辨识故障"),
-        (16, "电机绕组热保护"),
-    ):
+        (16, "母线过流" if hardware == 2 and app_version >= 0x10A00 else "电机绕组热保护"),
+        (17, "电机NTC过温"),
+        (18, "电流零偏校准故障"),
+        (19, "相电阻辨识故障"),
+        (20, "相电感辨识故障"),
+        (21, "摩擦辨识故障"),
+        (22, "齿槽补偿标定故障"),
+        (23, "线性Hall标定故障"),
+        (24, "标定结果保存故障"),
+        (25, "标定超速"),
+    )
+    if version == 2:
+        group_details = {}
+        if app_version >= (0x10B01 if hardware == 2 else 0x10701):
+            retired = (1 << 4) | (1 << 7) | (1 << 11) | (1 << 14) | (1 << 28)
+        if uses_feedback_v2_2(app_version=app_version, hardware=hardware):
+            retired |= (1 << 3) | (1 << 12) | (1 << 26)
+        if uses_feedback_v2_3(app_version=app_version, hardware=hardware):
+            retired |= 1 << 15
+        if uses_feedback_v2_4(app_version=app_version, hardware=hardware):
+            retired |= (1 << 9) | (1 << 27)
+        names_by_bit = dict(faults)
+        names_by_bit.update(
+            {
+                3: "电压模式电流超限",
+                7: "极对数非法",
+                8: "无感控制故障",
+                9: "控制执行异常",
+                11: "温度传感器故障",
+                12: "自检超时",
+                14: "电机绕组热保护",
+                15: "快采样持续停滞",
+                16: "母线过流",
+                26: "电气测量持续无效",
+                27: "电机NTC持续无效或过期",
+                28: "外环持续延迟",
+                31: "未知内部故障",
+            }
+        )
+        faults = sorted(names_by_bit.items())
+    for bit, name in faults:
+        if retired & (1 << bit):
+            continue
         known |= 1 << bit
-        if bits & (1 << bit) and (bit != 9 or not bits & 0x2400):
+        if bits & (1 << bit) and not bits & group_details.get(bit, 0):
             names.append(name)
     if bits & ~known:
         names.append(f"未知故障位0x{bits & ~known:08X}" if include_codes else "未识别故障")
     return "、".join(names) if names else "无故障"
 
 
-def fault_snapshot(data: bytes) -> dict:
+def is_hall_calibration_fault_candidate(bits: int, *, app_version: int, hardware: int) -> bool:
+    """按已知版本匹配纯Hall候选故障；放行仍须核验本轮保存记录。"""
+    version = fault_bitmap_version(app_version=app_version, hardware=hardware)
+    if version == 2:
+        return bits == 1 << 23
+    return version == 1 and bits in (1 << 14, (1 << 14) | (1 << 23))
+
+
+def describe_warnings(bits: int, *, app_version: int = 0, hardware: int = 0) -> str:
+    """当前告警按各自来源显示，自动解除后返回无告警。"""
+    known = feedback_warning_mask(app_version=app_version, hardware=hardware)
+    names = ("快采样停更", "电气测量无效", "电机NTC无效或过期", "外环延迟")
+    labels = [name for bit, name in enumerate(names) if bits & known & (1 << bit)]
+    unknown = bits & ~known
+    if unknown:
+        labels.append(f"未知告警位0x{unknown:X}")
+    return "、".join(labels) or "无告警"
+
+
+def fault_snapshot(data: bytes, *, app_version: int = 0, hardware: int = 0) -> dict:
     bits = int.from_bytes(data[4:8], "little")
     return dict(
-        state=data[43], mode=data[44], faults=bits, fault_text=describe_faults(bits), raw=data.hex()
+        state=data[43],
+        mode=data[44],
+        faults=bits,
+        app_version=app_version,
+        hardware=hardware,
+        warnings=int.from_bytes(data[24:26], "little") >> 12,
+        fault_text=describe_faults(bits, app_version=app_version, hardware=hardware),
+        raw=data.hex(),
     )
 
 
@@ -141,16 +263,29 @@ def run_clear_fault(
             report["identity_changed"] = True
             raise ValueError("当前节点UID已改变，请重新扫描识别；未发送清除命令")
         report["uid"] = info[:12].hex()
+        fault_version = dict(
+            app_version=int.from_bytes(info[20:24], "little"),
+            hardware=int.from_bytes(info[16:18], "little"),
+        )
+        report.update(fault_version)
         identity = link.request(1, page=1)
         if len(identity) != 32 or identity[21:23] != bytes((node, 1)):
             raise ValueError("所选节点未运行APP；未发送清除命令")
-        before = report["before"] = fault_snapshot(link.status())
+        before = report["before"] = fault_snapshot(link.status(), **fault_version)
         if before["state"] not in (5, 8) or before["mode"] != 0:
             raise ValueError("请先停止电机并结束标定，再清除故障；未发送清除命令")
         if expected_faults is not None and (
             before["state"] != 8 or before["faults"] != expected_faults
         ):
             raise ValueError("当前故障与本轮已归档的 Hall 标定故障不一致；未发送清除命令")
+        if expected_faults is not None and (
+            fault_bitmap_version(**fault_version) is None
+            or (
+                expected_faults != 0x20
+                and not is_hall_calibration_fault_candidate(expected_faults, **fault_version)
+            )
+        ):
+            raise ValueError("当前版本不能将该故障确认为 Hall 诊断候选；未发送清除命令")
         if stopped():
             report["cancelled"] = True
             return report
@@ -172,7 +307,7 @@ def run_clear_fault(
         deadline = time.monotonic() + 2
         while not stopped() and time.monotonic() < deadline:
             try:
-                after = report["after"] = fault_snapshot(link.status())
+                after = report["after"] = fault_snapshot(link.status(), **fault_version)
                 report["cleared"] = (
                     after["faults"] == 0 and after["state"] == 5 and after["mode"] == 0
                 )
@@ -300,6 +435,7 @@ def _identify(link, report, feature, *, allowed_fault: int = 0):
         uid=info[:12].hex(),
         app_version=int.from_bytes(info[20:24], "little"),
         loader_version=int.from_bytes(info[24:28], "little"),
+        hardware=int.from_bytes(info[16:18], "little"),
         role=1,
         boot_state=identity[23],
         capabilities=int.from_bytes(caps[:4], "little"),
@@ -312,10 +448,13 @@ def _identify(link, report, feature, *, allowed_fault: int = 0):
         and status[43:] == bytes((8, 0))
     )
     if not idle and not expected_fault:
-        report["initial_status"] = fault_snapshot(status)
+        report["initial_status"] = fault_snapshot(
+            status, app_version=report["app_version"], hardware=report["hardware"]
+        )
+
         bits = report["initial_status"]["faults"]
         raise Rejected(
-            f"操作需要IDLE、模式NONE及零故障；当前{describe_faults(bits)}（0x{bits:08X}）"
+            f"操作需要IDLE、模式NONE及零故障；当前{report['initial_status']['fault_text']}（0x{bits:08X}）"
         )
     return caps, status
 
@@ -331,13 +470,19 @@ def _stop(link, report):
             if faults:
                 report["observed_stop_faults"] = report.get("observed_stop_faults", 0) | faults
             if code == 0 and status[43] in (5, 8) and status[44] == 0:
-                report["final_status"] = dict(state=status[43], mode=status[44], faults=faults)
+                report["final_status"] = dict(
+                    state=status[43],
+                    mode=status[44],
+                    faults=faults,
+                    app_version=report.get("app_version", 0),
+                    hardware=report.get("hardware", 0),
+                )
                 report["stop_confirmed"] = True
                 report["stop_faults"] = faults
                 if report["stop_faults"]:
                     report.update(
                         passed=False,
-                        fatal=f"已关相，{describe_faults(report['stop_faults'])}"
+                        fatal=f"已关相，{describe_faults(faults, app_version=report.get('app_version', 0), hardware=report.get('hardware', 0))}"
                         f"（0x{report['stop_faults']:08X}）",
                     )
                 return
@@ -541,13 +686,21 @@ def run_speed_control(
         ):
             raise ValueError("稳速窗口配置或目标转速无效")
         hall_fault = output_test.hall_fault if output_test is not None else 0
-        if hall_fault and (
-            hall_fault not in (0x20, 0x4000) or not output_test.calibration_revision
-        ):
+        if hall_fault and not output_test.calibration_revision:
             raise ValueError("Hall 故障后测速需要本轮编码器保存修订和明确的故障码")
         caps, status = _identify(link, report, 13, allowed_fault=hall_fault)
         if expected_uid is not None and report["uid"] != expected_uid:
             raise Rejected("速度测试前设备 UID 改变，请重新识别")
+        fault_version = dict(app_version=report["app_version"], hardware=report["hardware"])
+        warning_mask = feedback_warning_mask(**fault_version)
+        if hall_fault and (
+            fault_bitmap_version(**fault_version) is None
+            or (
+                hall_fault != 0x20
+                and not is_hall_calibration_fault_candidate(hall_fault, **fault_version)
+            )
+        ):
+            raise Rejected("当前版本不能将该故障确认为 Hall 诊断候选；未清错或使能")
         if output_test is not None and output_test.calibration_revision is not None:
             saved = _scalar(link, 0, saved=True)
             revision = output_test.calibration_revision
@@ -704,6 +857,7 @@ def run_speed_control(
                 "reference_iq_a",
                 "iq_a",
                 "valid_bits",
+                "warnings",
                 "state",
                 "mode",
                 "faults",
@@ -729,23 +883,27 @@ def run_speed_control(
                         raise Rejected("稳速检测期间目标转速须保持固定")
                     set_target(value)
                 status = read_status()
-                flags = int.from_bytes(status[24:26], "little")
-                if status[4:8] != bytes(4) or status[43:] != bytes((6, 2)) or flags & 10 != 10:
-                    raise Rejected("速度反馈失效、故障或运行模式改变")
-                position = struct.unpack_from("<i", status, 12)[0] / 1000
-                if travel_deg is not None and abs(
-                    position - origin
-                ) / feedback_ratio > math.radians(travel_deg):
-                    raise Rejected("速度运动到达本次可用输出行程")
+                if status[4:8] != bytes(4) or status[43:] != bytes((6, 2)):
+                    raise Rejected("速度反馈故障或运行模式改变")
                 now = time.monotonic()
                 row = speed_feedback(status, target, now - collection_started)
-                if row["actual_rad_s"] is None or row["position_rad"] is None:
+                missing_motion = row["actual_rad_s"] is None or row["position_rad"] is None
+                if missing_motion and not row["warnings"] & warning_mask & 1:
                     raise Rejected("速度反馈含无效位置或速度")
+                if (
+                    travel_deg is not None
+                    and row["position_rad"] is not None
+                    and abs(row["position_rad"] - origin) / feedback_ratio
+                    > math.radians(travel_deg)
+                ):
+                    raise Rejected("速度运动到达本次可用输出行程")
                 if output_test is not None:
                     voltage, current = row["bus_voltage_v"], row["bus_current_a"]
                     row.update(
                         motion_coordinate=report["motion_coordinate"],
-                        output_rpm=row["actual_rad_s"] / feedback_ratio * 60 / math.tau,
+                        output_rpm=row["actual_rad_s"] / feedback_ratio * 60 / math.tau
+                        if row["actual_rad_s"] is not None
+                        else None,
                         bus_input_power_w=voltage * current
                         if voltage is not None and current is not None
                         else None,
@@ -753,7 +911,11 @@ def run_speed_control(
                 writer.writerow(dict(host_s=now, **row))
                 if settling and "steady_window_s" not in report:
                     elapsed = row["elapsed_s"]
-                    relative_error = abs(row["actual_rad_s"] - target) / abs(target)
+                    relative_error = (
+                        abs(row["actual_rad_s"] - target) / abs(target)
+                        if row["actual_rad_s"] is not None
+                        else math.inf
+                    )
                     inside = relative_error <= settling.tolerance or math.isclose(
                         relative_error, settling.tolerance, rel_tol=0, abs_tol=1e-12
                     )

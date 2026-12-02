@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -12,6 +13,96 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 
 from harness.common import zig_path
 from project_paths import NATIVE_INCLUDE_FLAGS, ROOT
+
+
+def feedback_vector_checks() -> str:
+    """核对现行载荷字节；旧向量中的退役/保留位必须被真实编码器拒绝。"""
+    fields = (
+        ("result", 0, "H"),
+        ("correlated_seq", 2, "H"),
+        ("fault_code", 4, "I"),
+        ("reference_position_mrad", 8, "i"),
+        ("actual_position_mrad", 12, "i"),
+        ("reference_speed_mrad_s", 16, "i"),
+        ("actual_speed_mrad_s", 20, "i"),
+        ("valid_bits", 24, "H"),
+        ("bus_voltage_cV", 26, "h"),
+        ("bus_current_mA", 28, "h"),
+        ("reference_iq_mA", 30, "h"),
+        ("actual_iq_mA", 32, "h"),
+        ("motor_temperature_centi_c", 36, "h"),
+        ("v_q_mV", 38, "h"),
+        ("v_d_mV", 40, "h"),
+        ("node_id", 42, "B"),
+        ("motor_state", 43, "B"),
+        ("control_mode", 44, "B"),
+    )
+    cases = ["static void test_feedback_vectors(void) {"]
+    for name in (
+        "at32_protection_feedback_v1",
+        "at32_warning_feedback_v1",
+        "at32_runtime_feedback_v1",
+        "calibration_fault_feedback_v1",
+        "fault_feedback_v2",
+        "fault_feedback_v2_1",
+        "fault_feedback_v2_2",
+        "fault_feedback_v2_3",
+        "fault_feedback_v2_4",
+        "fault_codes_unified_v1",
+    ):
+        vectors = json.loads((ROOT / "tests/fixtures/protocol" / (name + ".json")).read_text())
+        for vector in (
+            vectors["vectors"]
+            + vectors.get("legacy_vectors", [])
+            + vectors.get("metadata_vectors", [])
+            + vectors.get("retired_wire_vectors", [])
+            + vectors.get("warning_vectors", [])
+            + vectors.get("telemetry_vectors", [])
+        ):
+            for key in ("payload_hex", "motion_payload_hex"):
+                if key not in vector:
+                    continue
+                payload = bytes.fromhex(vector[key])
+                initializers = [
+                    f".{field}={struct.unpack_from('<' + fmt, payload, offset)[0]}"
+                    for field, offset, fmt in fields
+                ]
+                faults = struct.unpack_from("<I", payload, 4)[0]
+                if faults & ~0x83FF2567:
+                    cases += [
+                        "{ CHECK(test_reset_protocol(1U));",
+                        "s_test_motor_status=(TestMotorStatus){.faults="
+                        + str(faults)
+                        + ",.state=8U,.mode=1U,.sample_available=true};",
+                        "yg_protocol_message_t request={.destination_node=1U,.message_type="
+                        + ("108U" if key == "payload_hex" else "116U")
+                        + "};",
+                        "ProtocolResponse result={.length=2U,.data={0x34U,0x12U}};",
+                        "CHECK(encode_feedback_reply(&endpoint,&request,PROTOCOL_RESULT_OK,&result)"
+                        "==YG_PROTOCOL_INVALID_FIELD);",
+                        "CHECK(result.length==2U && result.data[0]==0x34U && result.data[1]==0x12U); }",
+                    ]
+                    continue
+                # 历史JSON保留，现行编码器必须清除退役的MCU槽/快采样、电气与NTC告警。
+                payload = bytearray(payload)
+                struct.pack_into(
+                    "<H", payload, 24, struct.unpack_from("<H", payload, 24)[0] & ~0x7100
+                )
+                struct.pack_into("<h", payload, 34, -32768)
+                cases += [
+                    "{ ProtocolFeedback feedback={" + ",".join(initializers) + "};",
+                    "const uint8_t expected[]={" + ",".join(map(str, payload)) + "};",
+                    "ProtocolResponse result={0};",
+                    "CHECK(encode_motor_feedback(&feedback,&result)==YG_PROTOCOL_OK);",
+                    "CHECK(result.length==sizeof(expected));",
+                    "CHECK(memcmp(result.data,expected,sizeof(expected))==0); }",
+                ]
+    cases += [
+        'puts("PASS current feedback golden vectors and rejection of retired historical bits");}',
+        "int main(void) { int result=original_motor_wire_main();",
+        "if(result==0) { test_feedback_vectors(); } return result; }",
+    ]
+    return "\n".join(cases)
 
 
 def main() -> None:
@@ -53,10 +144,12 @@ def main() -> None:
     )
     fixture = output_dir / "motor_wire_fixture.c"
     fixture.write_text(
-        '#include "'
+        '#define main original_motor_wire_main\n#include "'
         + (ROOT / "tests/unit/yg_protocol_motor_wire_test.c").as_posix()
         + '"\n'
-        + caps_source.read_text(encoding="utf-8"),
+        + "#undef main\n"
+        + caps_source.read_text(encoding="utf-8")
+        + feedback_vector_checks(),
         encoding="utf-8",
     )
     command = [str(compiler)]

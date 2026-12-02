@@ -38,25 +38,49 @@ class CommissionTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(tool.time, "sleep"))
 
-    def test_custom_speed_uses_packaged_heat_without_prompt(self):
+    def test_custom_speed_requires_no_retired_thermal_configuration(self):
         axis = tool.board.parse_axis("pitch")
         with TemporaryDirectory() as tmp:
             kit = Path(tmp)
             (kit / "parameters").mkdir()
             preset = bytearray(2288)
-            struct.pack_into("<7f", preset, 2240, *tool.board.BENCH_THERMAL)
             (kit / "parameters" / tool.parameter_filename(axis)).write_bytes(preset)
             with (
                 patch.object(tool, "saved_parameters", return_value={"calibration_flag": 0}),
                 patch.object(tool, "new_record") as generate,
                 patch("builtins.input", side_effect=["30.1", "0.5"]) as prompt,
             ):
-                tool.configure(Mock(speed=None, thermal=None), kit, axis, True)
+                tool.configure(Mock(speed=None), kit, axis, True)
             self.assertEqual(prompt.call_count, 2)
             self.assertTrue(all("限速" in call.args[0] for call in prompt.call_args_list))
-            generate.assert_called_once_with(
-                kit, axis, 0.5, struct.unpack_from("<7f", preset, 2240)
+            generate.assert_called_once_with(kit, axis, 0.5)
+
+    def test_generator_uses_new_abi_without_retired_thermal_arguments(self):
+        axis = tool.board.parse_axis("pitch")
+        raw = bytes(2288)
+
+        def generate(command, *, cwd, check):
+            self.assertTrue(check)
+            self.assertEqual(
+                command[1:], ["6", "default", "default", "0.5", "1", "axis.bin", "1", axis.model]
             )
+            (Path(cwd) / "axis.bin").write_bytes(raw)
+
+        with (
+            patch.object(tool.subprocess, "run", side_effect=generate),
+            patch.object(
+                tool.board.maintenance,
+                "decode_parameters",
+                return_value={
+                    "node": 6,
+                    "configuration_flags": 1,
+                    "encoder_reverse": 0,
+                    "calibration_flag": 0,
+                },
+            ),
+        ):
+            self.assertEqual(tool.new_record(Path("kit"), axis, 0.5), raw)
+        self.assertEqual(tool.PARAMETER_VERSION, "1.3.0")
 
     def test_curve_exports_match_saved_firmware_signs(self):
         for name in ("pitch", "roll"):

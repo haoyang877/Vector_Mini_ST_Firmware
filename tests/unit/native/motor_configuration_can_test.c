@@ -91,7 +91,7 @@ static void setup(void)
     memset(&endpoint, 0, sizeof(endpoint));
     memset(&service, 0, sizeof(service));
     axis.hardware = &hardware;
-    assert(Param_CreateAxis(5U, 0.0f, 0.0f, 1.0f, NULL, &axis.configuration));
+    assert(Param_CreateAxis(5U, 0.0f, 0.0f, 1.0f, &axis.configuration));
     axis.configuration.configuration_confirmed = true;
     axis.configuration.device.encoder.calib_flag = ENC_CALIB_ALL;
     Param_Upload(&axis.calibration.storage.record.motor, &axis.configuration);
@@ -121,15 +121,13 @@ static ProtocolMotorConfigurationRequest uid_request(uint8_t operation, uint32_t
 }
 static ProtocolMotorConfigurationRequest yq_request(void)
 {
-    return (ProtocolMotorConfigurationRequest){
-        .operation = 1U,
-        .version = 1U,
-        .model = 3U,
-        .node = 6U,
-        .flags = 1U,
-        .revision = axis.parameters.stored_record_crc,
-        .speed_mrad_s = 1000,
-        .thermal = {3000, 7000, 65000, 800000, 700000, 1000000, 500000}};
+    return (ProtocolMotorConfigurationRequest){.operation = 1U,
+                                               .version = 1U,
+                                               .model = 3U,
+                                               .node = 6U,
+                                               .flags = 1U,
+                                               .revision = axis.parameters.stored_record_crc,
+                                               .speed_mrad_s = 1000};
 }
 
 static void reconstructed_candidates(void)
@@ -141,14 +139,13 @@ static void reconstructed_candidates(void)
         request.node = node;
         request.model = node <= 5U ? 1U : (node == 7U ? 2U : 3U);
         request.speed_mrad_s = 1001 + node;
-        request.thermal[2] = 65001 + node;
         ProtocolMotorConfigurationReply prepared = call(request);
         assert(prepared.status == PROTOCOL_OK && writes == 0U);
         /* 其他维护任务可覆盖工作区，不能改变候选票据或提交数据。 */
         memset(&axis.calibration.workspace, 0xa5, sizeof(axis.calibration.workspace));
         ProtocolMotorConfigurationReply repeated = call(request);
         assert(repeated.status == PROTOCOL_OK && repeated.revision == prepared.revision);
-        assert(!memcmp(repeated.thermal, prepared.thermal, sizeof(repeated.thermal)));
+        assert(repeated.speed_mrad_s == prepared.speed_mrad_s);
         axis.configuration.device.can_bitrate_profile = node;
         ProtocolMotorConfigurationReply saved = call(uid_request(2U, prepared.revision));
         assert(saved.status == PROTOCOL_OK && saved.node == node && writes == 1U);
@@ -166,7 +163,10 @@ static void reconstructed_candidates(void)
             call((ProtocolMotorConfigurationRequest){.page = 1U});
         assert(page.status == PROTOCOL_OK && page.node == node && page.revision == saved.revision);
         assert(page.flags == 9U && page.speed_mrad_s == prepared.speed_mrad_s);
-        assert(!memcmp(page.thermal, prepared.thermal, sizeof(page.thermal)));
+        for (unsigned i = 0U; i < 7U; ++i)
+        {
+            assert(flash_record.motor.reserved[i] == 0U);
+        }
         assert(call(uid_request(2U, prepared.revision)).status == PROTOCOL_OK && writes == 1U);
     }
 }
@@ -193,7 +193,7 @@ int main(void)
     request.model = 1U;
     assert(call(request).status == PROTOCOL_INVALID_ARGUMENT && writes == 0);
     request = yq_request();
-    memset(request.thermal, 0, sizeof(request.thermal));
+    request.speed_mrad_s = 0;
     assert(call(request).status == PROTOCOL_OUT_OF_RANGE && writes == 0);
     request = yq_request();
     axis.state_machine.state = MOTOR_STATE_RUNNING;
@@ -211,7 +211,7 @@ int main(void)
     ProtocolMotorConfigurationReply first = call(request);
     assert(first.status == PROTOCOL_OK && writes == 0U);
     ProtocolMotorConfigurationRequest invalid = request;
-    invalid.thermal[0] = -1;
+    invalid.speed_mrad_s = -1;
     assert(call(invalid).status == PROTOCOL_OUT_OF_RANGE);
     assert(call(uid_request(2U, first.revision)).status == PROTOCOL_DENIED && writes == 0U);
     ProtocolMotorConfigurationReply second = call(request);

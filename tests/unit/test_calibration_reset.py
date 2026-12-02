@@ -21,7 +21,6 @@ from prepare_calibration_reset import (  # noqa: E402
     LEGACY13_BYTES,
     PARAM_BYTES,
     RECORD_BYTES,
-    THERMAL_DEFAULT,
     prepare,
     record_crc,
 )
@@ -113,26 +112,13 @@ class CalibrationResetTests(unittest.TestCase):
                 self.assertEqual(report["source_base_has_crc"], schema != 10)
                 self.assertFalse(report["configuration_confirmed"])
                 self.assertFalse(report["hardware_actions"])
+                self.assertEqual(result[EXTENSION_OFFSET : EXTENSION_OFFSET + 28], bytes(28))
                 if schema == 12:
-                    self.assertEqual(
-                        result[EXTENSION_OFFSET : EXTENSION_OFFSET + 28],
-                        struct.pack("<7f", *THERMAL_DEFAULT),
-                    )
                     self.assertEqual(
                         result[EXTENSION_OFFSET + 28 : RECORD_BYTES],
                         struct.pack("<I4f", *FEEDFORWARD_DEFAULT),
                     )
                 else:
-                    self.assertEqual(
-                        result[EXTENSION_OFFSET : EXTENSION_OFFSET + 28],
-                        before[2352:2380]
-                        if schema == 10
-                        else before[
-                            (4304 if schema == 13 else EXTENSION_OFFSET) : (
-                                4332 if schema == 13 else EXTENSION_OFFSET + 28
-                            )
-                        ],
-                    )
                     self.assertEqual(
                         result[EXTENSION_OFFSET + 28 : RECORD_BYTES],
                         before[2320:2340]
@@ -183,45 +169,41 @@ class CalibrationResetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prepare_page(raw, 255)
 
-    def test_legacy_extensions_must_be_valid_or_explicitly_blank(self) -> None:
-        for offset, size in ((2312, 32), (2344, 40)):
-            for fill in (0, 255):
-                raw = source_page(10)
-                raw[offset : offset + size] = bytes([fill]) * size
-                prepare_page(raw)
+    def test_legacy_feedforward_must_be_valid_or_explicitly_blank(self) -> None:
+        for fill in (0, 255):
             raw = source_page(10)
-            raw[offset + size - 1] ^= 1
+            raw[2312:2344] = bytes([fill]) * 32
+            prepare_page(raw)
+        raw = source_page(10)
+        raw[2343] ^= 1
+        with self.assertRaises(ValueError):
+            prepare_page(raw)
+        for schema in (10, 13):
+            raw = source_page(schema)
+            if schema == 10:
+                put_extension(raw, 2312, b"SFF1", struct.pack("<I4f", 1, float("nan"), 20, 200, 2))
+            else:
+                struct.pack_into("<f", raw, 4336, float("nan"))
+                refresh_crc(raw)
             with self.assertRaises(ValueError):
                 prepare_page(raw)
-        for schema in (10, 13):
-            for thermal in (False, True):
+
+    def test_retired_fields_are_ignored(self) -> None:
+        for schema, offset in ((10, 2344), (13, 4304), (14, EXTENSION_OFFSET)):
+            with self.subTest(schema=schema):
                 raw = source_page(schema)
-                if schema == 10:
-                    if thermal:
-                        put_extension(
-                            raw,
-                            2344,
-                            b"MTH1",
-                            struct.pack("<7f", float("nan"), 7, 70, 0.8, 0.7, 1, 0.5),
-                        )
-                    else:
-                        put_extension(
-                            raw, 2312, b"SFF1", struct.pack("<I4f", 1, float("nan"), 20, 200, 2)
-                        )
-                else:
-                    struct.pack_into("<f", raw, 4304 if thermal else 4336, float("nan"))
-                    refresh_crc(raw)
-                with self.assertRaises(ValueError):
-                    prepare_page(raw)
+                raw[offset : offset + 28] = b"\xff" * 28
+                refresh_crc(raw)
+                result, _ = prepare_page(raw)
+                self.assertEqual(result[EXTENSION_OFFSET : EXTENSION_OFFSET + 28], bytes(28))
 
     def test_float32_valid_endpoints_are_not_rejected(self) -> None:
         raw = source_page(13)
-        struct.pack_into("<f", raw, 4304, 0.01)
         struct.pack_into("<f", raw, 4336, 0.2)
         struct.pack_into("<f", raw, 4340, 0.1)
         refresh_crc(raw)
         result, _ = prepare_page(raw)
-        self.assertEqual(result[EXTENSION_OFFSET:RECORD_BYTES], raw[4304:4352])
+        self.assertEqual(result[EXTENSION_OFFSET + 28 : RECORD_BYTES], raw[4332:4352])
 
     def test_schema14_outputs_load_in_real_app_without_fallback(self) -> None:
         compiler = zig_path()
@@ -264,7 +246,8 @@ int main(int argc, char **argv) {
     CHECK(configuration.application.speed_kp == param.speed_kp && configuration.application.speed_ki == param.speed_ki);
     CHECK(configuration.application.axis_profile_valid);
     CHECK(memcmp(&configuration.application.axis_profile, &param.axis_profile, sizeof(param.axis_profile)) == 0);
-    CHECK(memcmp(&configuration.model.thermal, &param.thermal, sizeof(param.thermal)) == 0);
+    const uint32_t reserved_zero[7] = {0};
+    CHECK(memcmp(param.reserved, reserved_zero, sizeof(param.reserved)) == 0);
     CHECK(configuration.application.speed_feedforward.enabled == (param.speed_feedforward_enabled == 1));
     CHECK(configuration.application.speed_feedforward.gain_a_per_rad_s2 == param.speed_feedforward_gain_a_per_rad_s2);
     CHECK(configuration.application.speed_feedforward.acceleration_limit_rad_s2 == param.speed_feedforward_acceleration_rad_s2);
@@ -295,8 +278,6 @@ int main(int argc, char **argv) {
                 "firmware/motor/math/scaled_integer.c",
                 "firmware/parameters/motor_axis_profile.c",
                 "firmware/motor/math/control_math.c",
-                "firmware/motor/protection/motor_thermal.c",
-                "firmware/motor/protection/motor_thermal_config.c",
                 "firmware/motor/control/speed_feedforward.c",
                 "shared/checksum/crc32.c",
             )

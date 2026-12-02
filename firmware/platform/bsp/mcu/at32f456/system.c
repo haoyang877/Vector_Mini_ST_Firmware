@@ -140,6 +140,18 @@ BspResult BspSystem_ReadIdentity(uint8_t record[64])
     return BSP_OK;
 }
 
+/* 周期计数属于硬件端口；正式 APP 和不装配状态机的底层台架共用。 */
+void BspSystem_StartCycleCounter(void)
+{
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+}
+
+uint32_t BspSystem_CycleCount(void)
+{
+    return DWT->CYCCNT;
+}
+
 #if defined(BSP_APP_STATE_MACHINE) && BSP_APP_STATE_MACHINE
 static void halt_disabled(void)
 {
@@ -171,17 +183,6 @@ BspResult Bsp_Start(void)
     McuSystem_Start();
 
     return BSP_OK;
-}
-
-void BspSystem_StartCycleCounter(void)
-{
-    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-}
-
-uint32_t BspSystem_CycleCount(void)
-{
-    return DWT->CYCCNT;
 }
 
 void BspSystem_PendOuterTick(void)

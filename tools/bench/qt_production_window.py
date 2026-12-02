@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from can_calibration_curves import ARCHIVE_TYPES, calibration_archive, model_directory_name
-from can_motor_operations import describe_faults, speed_value
+from can_motor_operations import describe_faults, describe_warnings, speed_value
 from can_parameters import CATALOG, GROUPS, value_text
 from five_axis_can_stability import PER_NODE, encode_frames, version_text
 from five_axis_jlink import FIRST_FIT_AXES, firmware_versions
@@ -983,17 +983,27 @@ class ProductionWindow(QMainWindow):
         historical = "（上次读取）" if stale or error else ""
         self.mode_label.setText("控制模式：" + mode + historical)
         faults = motor.get("faults")
+        fault_options = dict(
+            app_version=motor.get("app_version", 0), hardware=motor.get("hardware", 0)
+        )
         self.fault_label.setText(
             "故障信息："
             + (
                 "未读取"
                 if faults is None
-                else describe_faults(faults, include_codes=False) + historical
+                else describe_faults(faults, include_codes=False, **fault_options) + historical
             )
         )
+        if motor.get("warnings"):
+            self.fault_label.setText(
+                self.fault_label.text()
+                + " · 告警 "
+                + describe_warnings(motor["warnings"], **fault_options)
+                + historical
+            )
         self.fault_label.setStyleSheet("color:#b42336;" if faults else "")
         self.fault_label.setToolTip(
-            f"{describe_faults(faults)}（0x{faults:08X}）{historical}"
+            f"{describe_faults(faults, **fault_options)}（0x{faults:08X}）{historical}"
             if faults
             else self.fault_label.text()
         )
@@ -1676,8 +1686,9 @@ class ProductionWindow(QMainWindow):
         elif tag == "motor_feedback":
             self.plot.append(value)
             self.show_motion_limit(value.get("output_speed_limit_rad_s"))
+            actual = f"{value['actual_rad_s']:+.3f}" if value["actual_rad_s"] is not None else "—"
             self.speed_label.setText(
-                f"目标 {value['target_rad_s']:+.3f} rad/s    实际 {value['actual_rad_s']:+.3f} rad/s"
+                f"目标 {value['target_rad_s']:+.3f} rad/s    实际 {actual} rad/s"
             )
             if self.current_motor:
                 self.current_motor.update(
@@ -1690,6 +1701,7 @@ class ProductionWindow(QMainWindow):
                             "state",
                             "mode",
                             "faults",
+                            "warnings",
                         )
                     },
                     checked_at=time.time(),

@@ -21,7 +21,6 @@
 
 /* 六个产品节点共用两种电气模型。角速度和行程均以电机轴表示。
  * YQ 电流 PI 来自 AT32 台架；HT 按额定 R/L 与 1.2 kHz 带宽派生。 */
-static const MotorWindingThermalConfig s_ht_thermal = HT8115_HEAT_INITIALIZER;
 static const MotorElectricalPreset s_ht = {
     HT8115_POLE_PAIRS,
     HT8115_PHASE_RESISTANCE_OHM,
@@ -30,8 +29,7 @@ static const MotorElectricalPreset s_ht = {
     HT8115_INDUCTANCE_H *CURRENT_LOOP_BANDWIDTH_RAD_S,
     HT8115_PHASE_RESISTANCE_OHM *CURRENT_LOOP_BANDWIDTH_RAD_S,
     800000.0f,
-    ENCODER_SPEED_PLL_HZ,
-    &s_ht_thermal};
+    ENCODER_SPEED_PLL_HZ};
 static const MotorElectricalPreset s_yq = {YQ5708_POLE_PAIRS,
                                            YQ5708_PHASE_RESISTANCE_OHM,
                                            YQ5708_INDUCTANCE_H,
@@ -39,8 +37,7 @@ static const MotorElectricalPreset s_yq = {YQ5708_POLE_PAIRS,
                                            AT32_YQ5708_CURRENT_KP,
                                            AT32_YQ5708_CURRENT_KI,
                                            800000.0f,
-                                           ENCODER_SPEED_PLL_HZ,
-                                           NULL};
+                                           ENCODER_SPEED_PLL_HZ};
 
 /* ROLL 带摩擦轴标定；4.9 A 的 q 轴目标为 0.5 A 的 d 轴电流留出余量。 */
 #define ROLL_CALIB_CURRENT_A 5.0f

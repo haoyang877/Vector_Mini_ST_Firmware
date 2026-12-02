@@ -375,49 +375,6 @@ static void request_encoder_calibration(void *context,
     }
 }
 
-static uint32_t encode_fault_bits(MotorFaultCode error)
-{
-    switch (error)
-    {
-    case MOTOR_FAULT_OVERCURRENT:
-    case MOTOR_FAULT_VOLTAGE_MODE_CURRENT_LIMIT:
-        return 1U << 0U;
-    case MOTOR_FAULT_OVERVOLTAGE:
-        return 1U << 1U;
-    case MOTOR_FAULT_UNDERVOLTAGE:
-        return 1U << 2U;
-    case MOTOR_FAULT_OVERTEMPERATURE:
-        /* 现有温度来自 MCU，而非电机绕组。 */
-        return 1U << 4U;
-    case MOTOR_FAULT_TEMPERATURE_SENSOR:
-        return 1U << 12U;
-    case MOTOR_FAULT_WINDING_THERMAL:
-        return PROTOCOL_FAULT_WINDING_THERMAL;
-    case MOTOR_FAULT_ENCODER:
-        return 1U << 5U;
-    case MOTOR_FAULT_CAN_DISCONNECTED:
-        return 1U << 6U;
-    case MOTOR_FAULT_INVALID_PARAMETERS:
-    case MOTOR_FAULT_POLE_PAIRS:
-        return PROTOCOL_FAULT_CONFIGURATION_GROUP | PROTOCOL_FAULT_INVALID_PARAMETERS;
-    case MOTOR_FAULT_ENCODER_NOT_CALIBRATED:
-        return PROTOCOL_FAULT_CONFIGURATION_GROUP | PROTOCOL_FAULT_ENCODER_NOT_CALIBRATED;
-    case MOTOR_FAULT_CURRENT_OFFSET:
-    case MOTOR_FAULT_COGGING_CALIBRATION:
-    case MOTOR_FAULT_CALIBRATION_OVERSPEED:
-    case MOTOR_FAULT_LINEAR_HALL_CALIBRATION:
-        return 1U << 14U;
-    case MOTOR_FAULT_PHASE_RESISTANCE:
-    case MOTOR_FAULT_PHASE_INDUCTANCE:
-    case MOTOR_FAULT_FRICTION_IDENTIFICATION:
-        return 1U << 15U;
-    case MOTOR_FAULT_NONE:
-        return 0U;
-    default:
-        return 1U << 12U;
-    }
-}
-
 static uint8_t encode_control_mode(MotorControlMode mode)
 {
     return (unsigned)mode < sizeof(s_wire_modes) ? s_wire_modes[mode] : 0U;
@@ -457,10 +414,16 @@ static int32_t encode_feedback_measurement(
 
 static void encode_status_metadata(const MotorStatus *status, ProtocolFeedback *values)
 {
-    values->fault_code = encode_fault_bits((MotorFaultCode)status->fault);
+    uint32_t fault = status->fault;
+    /* 首因必须是零或单个已分配位；未知值不能伪装为多个已知故障。 */
+    if ((fault & ~PROTOCOL_FAULT_WIRE_MASK) != 0U || (fault & (fault - 1U)) != 0U)
+    {
+        fault = MOTOR_FAULT_UNKNOWN;
+    }
+    values->fault_code = fault | status->latched_faults;
+    values->valid_bits = (uint16_t)((status->warnings << 12U) & PROTOCOL_FEEDBACK_WARNING_MASK);
     values->control_mode = encode_control_mode((MotorControlMode)status->mode);
-    values->motor_state =
-        status->fault != MOTOR_FAULT_NONE ? 8U : encode_motor_state(status->state);
+    values->motor_state = values->fault_code != 0U ? 8U : encode_motor_state(status->state);
 }
 
 static void read_status_metadata(void *context, ProtocolFeedback *values)
@@ -518,8 +481,6 @@ static bool read_feedback(void *context, ProtocolFeedback *values, bool motor_ax
         status.iq_reference_a, 1000, INT16_MAX, 1U << 6, valid);
     values->actual_iq_mA =
         (int16_t)encode_feedback_measurement(status.iq_a, 1000, INT16_MAX, 1U << 7, valid);
-    values->mcu_temperature_centi_c =
-        (int16_t)encode_feedback_measurement(status.temperature_c, 100, INT16_MAX, 1U << 8, valid);
     values->motor_temperature_centi_c = (int16_t)encode_feedback_measurement(
         status.motor_temperature_valid ? status.motor_temperature_c : NAN,
         100,

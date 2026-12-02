@@ -51,7 +51,6 @@ void AT32Cl_Init(AT32ClBench *bench)
     bench->configuration.application.speed_ki = 10.0f;
     bench->configuration.application.speed_acceleration_rad_s2 = 2.5f;
     bench->configuration.application.speed_deceleration_rad_s2 = 2.5f;
-    bench->motor.thermal_current_limit_a = 0.8f;
     Foc_ConfigureControllers(&bench->configuration, &bench->foc, &bench->speed_pi);
     Encoder_InitFeedback(&bench->configuration.device.encoder,
                          &bench->configuration.model.motor_pole_pairs,
@@ -107,7 +106,6 @@ bool AT32Cl_Begin(AT32ClBench *bench, AT32OlModel *guard, uint32_t mode, uint32_
     bench->motor.iq_target_a = 0.0f;
     bench->configuration.application.current_limit_a =
         mode == 2U ? 1.6f : (mode == 3U ? 1.5f : 0.8f);
-    bench->motor.thermal_current_limit_a = bench->configuration.application.current_limit_a;
     return true;
 }
 

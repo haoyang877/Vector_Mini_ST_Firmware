@@ -117,7 +117,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *timer)
     }
     BspApp_OnControlTick();
 #if BSP_ENABLED_INTERNAL_ANALOG_SAMPLING
-    /* 监督任务读完上一对TS/VREF后，再触发下一次转换。 */
+    /* 控制拍结束后触发下一次VREF转换。 */
     if (!LL_ADC_INJ_IsConversionOngoing(MCU_ADC_INTERNAL))
     {
         MCU_ADC_INTERNAL->ISR = ADC_ISR_JEOS | ADC_ISR_JEOC;

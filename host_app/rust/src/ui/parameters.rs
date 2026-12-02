@@ -80,7 +80,7 @@ impl State {
         } else if name.contains("motor") {
             ("motor", "electrical")
         } else if name.contains("threshold") {
-            ("threshold", "thermal")
+            ("threshold", "motion")
         } else if name.contains("all") {
             ("all", "")
         } else {

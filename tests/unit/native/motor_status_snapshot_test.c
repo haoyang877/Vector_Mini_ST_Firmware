@@ -11,13 +11,7 @@ static EncoderState encoder;
 static MotorOutputTelemetry s_output;
 static uint32_t s_now_ms;
 static unsigned s_fast_on_clock_read, s_outer_on_clock_read, s_supervisor_on_clock_read;
-static bool s_mcu_fresh;
 static MotorTemperatureTelemetry s_ntc;
-bool McuTemperature_IsFresh(const volatile McuTemperatureTelemetry *temperature)
-{
-    (void)temperature;
-    return s_mcu_fresh;
-}
 static MotorStateMachine machine = {.drive = {.motor = &motor,
                                               .foc = &foc,
                                               .rotor_encoder = &encoder,
@@ -34,7 +28,7 @@ void BspSystem_MemoryBarrier(void)
         ++machine.fast_sample_ticks;
         machine.state = MOTOR_STATE_FAULT;
         motor.control_mode = MOTOR_CONTROL_NONE;
-        motor.fault_code = MOTOR_FAULT_OVERCURRENT;
+        motor.fault_code = MOTOR_FAULT_CALIBRATION_OVERSPEED;
         foc.bus_voltage_filtered_v = 35.0f;
     }
 }
@@ -100,7 +94,7 @@ int main(void)
     interrupts = 2U;
     assert(MotorStateMachine_ReadStatus(&machine, &sample));
     assert(sample.state == MOTOR_STATE_FAULT && sample.mode == MOTOR_CONTROL_NONE &&
-           sample.fault == MOTOR_FAULT_OVERCURRENT && sample.bus_voltage_v == 35.0f &&
+           sample.fault == MOTOR_FAULT_CALIBRATION_OVERSPEED && sample.bus_voltage_v == 35.0f &&
            isnan(sample.iq_a) && isnan(sample.position_reference_rad));
     memset(&sample, 0x45, sizeof(sample));
     unsigned char saved[sizeof(sample)];
@@ -119,7 +113,7 @@ int main(void)
     unsigned metadata_barriers = barriers;
     MotorStateMachine_ReadStatusMetadata(&machine, &sample);
     assert(sample.state == MOTOR_STATE_FAULT && sample.mode == MOTOR_CONTROL_NONE &&
-           sample.fault == MOTOR_FAULT_OVERCURRENT && barriers == metadata_barriers);
+           sample.fault == MOTOR_FAULT_CALIBRATION_OVERSPEED && barriers == metadata_barriers);
     MotorOutputCoordinates coordinates;
     assert(!MotorStateMachine_ReadOutputCoordinates(&machine, &coordinates));
     encoder.has_valid_sample = true;
@@ -147,18 +141,13 @@ int main(void)
     s_ntc =
         (MotorTemperatureTelemetry){.celsius = 28.0f, .sample_ms = UINT32_MAX - 20U, .valid = true};
     s_now_ms = 9U;
-    s_mcu_fresh = true;
-    foc.temperature_c = 31.0f;
     assert(MotorStateMachine_ReadStatus(&machine, &sample));
     assert(sample.output_age_ms == 10U && (sample.output.flags & 2U) != 0U &&
-           sample.motor_temperature_valid && sample.motor_temperature_c == 28.0f &&
-           sample.temperature_c == 31.0f);
+           sample.motor_temperature_valid && sample.motor_temperature_c == 28.0f);
     ++s_now_ms;
-    s_mcu_fresh = false;
     assert(MotorStateMachine_ReadStatus(&machine, &sample));
     assert(sample.output_age_ms == 11U && (sample.output.flags & 2U) == 0U &&
-           !sample.motor_temperature_valid && isnan(sample.motor_temperature_c) &&
-           isnan(sample.temperature_c));
+           !sample.motor_temperature_valid && isnan(sample.motor_temperature_c));
     s_output.sample_counter = 0U;
     machine.fast_samples_fresh = false;
     assert(MotorStateMachine_ReadStatus(&machine, &sample));

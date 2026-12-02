@@ -269,12 +269,21 @@ void ADC1_2_IRQHandler(void)
     }
     BspEncoder_Begin();
 #if defined(AT32_CLOSEDLOOP_TEST) && AT32_CLOSEDLOOP_TEST
-    AT32Ol_Step(&s_model, raw, adc_ok, true, BspSystem_TimeMs());
     s_angle = AT32Cl_ReadEncoder(&s_closedloop);
+    bool encoder_ok = Encoder_IsOnline(&s_closedloop.encoder);
+    AT32Ol_Step(&s_model, raw, adc_ok, encoder_ok, BspSystem_TimeMs());
 #else
-    s_angle = (uint16_t)BspEncoder_ReadAngle(BSP_ENCODER_16BIT);
+    uint32_t angle = BspEncoder_ReadAngle(BSP_ENCODER_16BIT);
+    bool encoder_ok = angle != BSP_ENCODER_ANGLE_INVALID;
+    if (encoder_ok)
+    {
+        s_angle = (uint16_t)angle;
+    }
 #endif
-    ++s_encoder_samples;
+    if (encoder_ok)
+    {
+        ++s_encoder_samples;
+    }
     bool gate_ok = s_output_on ? ((TMR1->cctrl & 0x5550U) == 0x5550U && (TMR1->brk & 0x8000U) != 0U)
                                : (BspPwm_ArePhasesDisabled() && (TMR1->brk & 0x8000U) == 0U);
     if (!gate_ok || (DEBUGMCU->apb1_frz & DEBUG_WDT_PAUSE) != 0U)
@@ -285,7 +294,7 @@ void ADC1_2_IRQHandler(void)
     AT32Cl_Step(&s_closedloop, &s_model, s_angle);
     record_fault_stage(3U);
 #else
-    AT32Ol_Step(&s_model, raw, adc_ok, true, BspSystem_TimeMs());
+    AT32Ol_Step(&s_model, raw, adc_ok, encoder_ok, BspSystem_TimeMs());
 #endif
 #if defined(AT32_OPENLOOP_CAPTURE) && AT32_OPENLOOP_CAPTURE
     capture_openloop(raw);

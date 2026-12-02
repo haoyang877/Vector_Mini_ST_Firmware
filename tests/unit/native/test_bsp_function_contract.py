@@ -42,6 +42,12 @@ int main(void) {
 #else
     assert(isnan(BspAdc_ReadRawChannel(BSP_ADC_BUS_CURRENT)));
     assert(isnan(BspAdc_ReadChannel(BSP_ADC_MOTOR_TEMPERATURE)));
+    /* VREF独立保留，单通道结果取rank1，旧rank2不参与换算。 */
+    adc1.JDR1=1500; adc1.JDR2=1234;
+    assert(BspAdc_ReadRawChannel(BSP_ADC_ANALOG_SUPPLY_VOLTAGE)==1500.0f);
+    assert(BspAdc_ReadChannel(BSP_ADC_ANALOG_SUPPLY_VOLTAGE)==3.0f);
+    adc1.JDR1=0;
+    assert(isnan(BspAdc_ReadChannel(BSP_ADC_ANALOG_SUPPLY_VOLTAGE)));
 #endif
     assert(isnan(BspAdc_ReadRawChannel((BspAdcChannel)99)));
     assert(isnan(BspAdc_ReadChannel((BspAdcChannel)99)));

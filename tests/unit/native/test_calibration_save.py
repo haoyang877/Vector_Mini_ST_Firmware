@@ -56,9 +56,12 @@ static MotorCalibrationType kind;
 static bool encoder_publish_ok;
 static unsigned saved_publications, publication_failures, lut_installs;
 static unsigned writes, uploads;
+static void disable_output(void) { stopped = true; }
 static BspResult write_result;
 bool MotorStateMachine_IsStopped(const MotorStateMachine *instance) {
     (void)instance; return stopped; }
+bool MotorStateMachine_ArePhasesDisabled(const MotorStateMachine *instance) {
+    assert(instance == &machine); return stopped; }
 bool EncoderCalibration_IsIdle(const EncoderCalibrationSession *instance) {
     (void)instance; return released; }
 uint32_t BspSystem_EnterCritical(void) { return critical++; }
@@ -67,7 +70,8 @@ uint32_t BspSystem_EnterControlCritical(void) { return control_depth++; }
 void BspSystem_ExitControlCritical(uint32_t previous) { assert(control_depth==previous+1); control_depth=previous; }
 bool MotorStateMachine_ReadPendingCalibrationPublication(const MotorStateMachine *instance, uint32_t *epoch) {
     (void)instance;
- if (machine.calibration_handoff!=MOTOR_CALIBRATION_AWAITING_PUBLICATION || state!=MOTOR_STATE_CALIBRATION || !stopped || s_motor_state.fault_code!=MOTOR_FAULT_NONE) return false;
+ if (machine.calibration_handoff!=MOTOR_CALIBRATION_AWAITING_PUBLICATION || state!=MOTOR_STATE_CALIBRATION ||
+     (!MOTOR_FIVE_PROTECTIONS_ENABLED && !stopped) || s_motor_state.fault_code!=MOTOR_FAULT_NONE) return false;
  *epoch=session_epoch; return true;
 }
 MotorCalibrationType MotorStateMachine_GetCalibrationType(const MotorStateMachine *instance) {
@@ -126,17 +130,18 @@ void observed_upload(InterfaceParam *record, const MotorConfiguration *configura
         + r"""
 #undef Param_Upload
 static void reset(void) {
+ static const MotorPowerOutput power = {.disable = disable_output};
+ machine.drive.power = &power;
  calibration = (MotorCalibration){.write_record=BspFlash_Write,.state_machine=&machine, .drive={.configuration=&s_motor_configuration,.encoder=&s_rotor_encoder,.motor=&s_motor_state}, .record=&s_axis_record, .output=&s_output_encoder};
 #if BSP_ENABLED_LINEAR_HALL
  calibration.hall=&s_linear_hall;
 #endif
 
 #if BSP_BOARD == BSP_BOARD_AT32F456
- assert(Param_CreateAxis(3, 0, 0, 2, NULL, &s_motor_configuration));
+ assert(Param_CreateAxis(3, 0, 0, 2, &s_motor_configuration));
 #else
  Param_Return_Default(&s_motor_configuration);
 #endif
- s_motor_configuration.model.thermal = (MotorWindingThermalConfig){3.0f,7.0f,65.98486785f,.8f,.7f,1.0f,.5f};
  s_motor_configuration.device.phase_a_offset_counts = 2048.0f;
  s_motor_configuration.device.phase_b_offset_counts = 2048.0f;
  s_motor_configuration.device.phase_c_offset_counts = 2048.0f;
@@ -274,11 +279,10 @@ int main(void) {
   assert(hall.sin_off_counts==810 && hall.cos_off_counts==3286 && hall.sin_amp==800 && hall.cos_amp==800);
  }
  /* 正反边界和非有限速度都不能判停，6 s 超时不写入。 */
- MotorWindingThermalConfig heat=s_motor_configuration.model.thermal;
  const float moving_speeds[] = {1.0f,-1.0f,NAN,INFINITY};
  for(unsigned i=0;i<sizeof(moving_speeds)/sizeof(moving_speeds[0]);++i) {
   reset();
-  assert(Param_CreateAxis(6,0,0,0.5f,&heat,&s_motor_configuration));
+  assert(Param_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
   kind=MOTOR_CALIBRATION_ENCODER_LINEARIZATION;
   machine.calibration_handoff=MOTOR_CALIBRATION_AWAITING_PUBLICATION; released=false;
   s_rotor_encoder.mechanical_velocity_continuous_rad_s=moving_speeds[i];
@@ -291,7 +295,7 @@ int main(void) {
   assert(publication_failures==1 && !writes);
  }
  /* 任一超速拍重新计时；200 ms 恰好允许请求。 */
- reset(); assert(Param_CreateAxis(6,0,0,0.5f,&heat,&s_motor_configuration));
+ reset(); assert(Param_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
  kind=MOTOR_CALIBRATION_ENCODER_LINEARIZATION;
  machine.calibration_handoff=MOTOR_CALIBRATION_AWAITING_PUBLICATION; released=false;
  MotorCalibration_ProcessPublication(&calibration);
@@ -303,7 +307,7 @@ int main(void) {
  now_ms=399; MotorCalibration_ProcessPublication(&calibration);
  assert(calibration.lut_request_epoch==session_epoch && !writes);
  /* 无符号差值跨毫秒计数回绕仍维持同一稳定窗口。 */
- reset(); assert(Param_CreateAxis(6,0,0,0.5f,&heat,&s_motor_configuration));
+ reset(); assert(Param_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
  kind=MOTOR_CALIBRATION_ENCODER_LINEARIZATION;
  machine.calibration_handoff=MOTOR_CALIBRATION_AWAITING_PUBLICATION; released=false;
  now_ms=UINT32_MAX-100U; MotorCalibration_ProcessPublication(&calibration);
@@ -314,7 +318,7 @@ int main(void) {
 
  /* 同一条 Flash 记录同时保存编码器和四个 Hall 系数；模拟重启及后续零位标定。 */
  reset();
- assert(Param_CreateAxis(6,0,0,0.5f,&heat,&s_motor_configuration));
+ assert(Param_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
  s_motor_configuration.configuration_confirmed=true;
  LinearHall_Init(&s_linear_hall);
  const float ratio = s_motor_configuration.preset->gear_ratio;
@@ -393,6 +397,8 @@ int main(void) {
   unsigned before=writes, completed=saved_publications;
   MotorCalibration_ProcessPublication(&calibration);
   assert(writes==before && saved_publications==completed);
+  if (MOTOR_FIVE_PROTECTIONS_ENABLED && inject_start)
+   assert(s_motor_state.fault_code==MOTOR_FAULT_CALIBRATION_STORAGE && stopped);
  }
  cancel_during_upload=replace_during_upload=change_kind_during_upload=inject_fault=inject_start=false;
  const BspResult failures[] = {BSP_NOT_SUPPORTED, BSP_NOT_READY, BSP_INVALID_ARGUMENT, BSP_IO_ERROR, BSP_REJECTED};
@@ -405,7 +411,7 @@ int main(void) {
  }
  /* 限幅相位可分辨时保存诊断表；两路同拍平台仍拒绝。 */
  for(unsigned plateau=0;plateau<2U;++plateau) {
-  reset(); assert(Param_CreateAxis(6,0,0,0.5f,&heat,&s_motor_configuration));
+  reset(); assert(Param_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
   s_motor_configuration.device.encoder.calib_flag=ENC_CALIB_ALL;
   LinearHall_Init(&s_linear_hall);
   OutputEncoder_Init(&s_output_encoder,ratio);
@@ -462,8 +468,6 @@ def main() -> None:
             "firmware/parameters/parameter_values.c",
             "firmware/motor/math/scaled_integer.c",
             "firmware/parameters/motor_axis_profile.c",
-            "firmware/motor/protection/motor_thermal.c",
-            "firmware/motor/protection/motor_thermal_config.c",
             "firmware/motor/control/speed_feedforward.c",
             "firmware/motor/math/control_math.c",
             "shared/checksum/crc32.c",

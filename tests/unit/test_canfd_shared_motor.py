@@ -250,6 +250,7 @@ class SharedMotorTests(unittest.TestCase):
                     uid=self.uid,
                     role=1,
                     app_version=0x010806,
+                    hardware=2,
                     loader_version=0x020304,
                     state=8,
                     mode=0,
@@ -274,7 +275,9 @@ class SharedMotorTests(unittest.TestCase):
 
     def test_fault_names_display_and_clear_readback_update_identity(self):
         w = self.window
-        w.set_current_motor(6, self.uid, "扫描", role=1, state=8, faults=32)
+        w.set_current_motor(
+            6, self.uid, "扫描", role=1, state=8, faults=32, app_version=0x10A03, hardware=2
+        )
         self.assertIn("编码器故障", w.device_state.get())
         w.display_report(
             dict(
@@ -283,6 +286,8 @@ class SharedMotorTests(unittest.TestCase):
                 uid=self.uid,
                 passed=True,
                 cleared=True,
+                app_version=0x10A03,
+                hardware=2,
                 before=dict(state=8, mode=0, faults=32),
                 after=dict(state=5, mode=0, faults=0),
                 result=0,
@@ -292,6 +297,30 @@ class SharedMotorTests(unittest.TestCase):
         self.assertIn("无故障", w.device_state.get())
         self.assertIn("清除前：编码器故障", w.output.get("1.0", "end"))
         self.assertEqual(w.current_motor["faults"], 0)
+
+    def test_clear_readback_refreshes_fault_encoding_identity(self):
+        w = self.window
+        w.set_current_motor(
+            6, self.uid, "扫描", role=1, state=8, faults=0x4000, app_version=0x10A03, hardware=2
+        )
+        w.display_report(
+            dict(
+                profile="clear_fault",
+                node=6,
+                uid=self.uid,
+                passed=False,
+                cleared=False,
+                app_version=0x10B00,
+                hardware=2,
+                before=dict(state=8, mode=0, faults=0x4000),
+                after=dict(state=8, mode=0, faults=0x4000),
+                result=7,
+                detail=0,
+            )
+        )
+        self.assertEqual(w.current_motor["app_version"], 0x10B00)
+        self.assertIn("电机绕组热保护", w.device_state.get())
+        self.assertNotIn("角度标定", w.device_state.get())
 
     def test_hardware_summary_exposes_reverse_direction(self):
         report = desktop.empty_report(6)

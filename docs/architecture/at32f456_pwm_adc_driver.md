@@ -50,7 +50,7 @@ ADC2 同一触发后依次单采母线电流、Hall A、Hall B，均47.5周期�
 
 ## 快环执行与占空比装载
 
-1. **接收完成事件。** 仅 ADC1 开抢占序列完成中断（优先级 0）。`BspAdc_CompleteFast` 检查两只 ADC 的 PCCE 标志；两者都置位才清标志并执行本拍。只有 ADC1 完成时，软件清 ADC1 标志并跳过本拍。完成标志没有序号，异常迟到时无法据此证明两个结果属于同一触发。
+1. **接收完成事件。** 仅 ADC1 开抢占序列完成中断（优先级 0）。`BspAdc_CompleteFast` 检查两只 ADC 的 PCCE 标志；两者都置位才清标志并执行本拍。只有 ADC1 完成时，软件清 ADC1 标志并跳过本拍，APP 中断电气保护驻留。PCCE 和 PCCS 都是软件清除的状态位，ADC_CSTS 只汇集各 ADC 的状态。TCF 表示触发失败时结果无效。要证明两个结果属于同一触发，需要另行验证硬件同步采集或绑定触发代次的方案，覆盖当前两组采用不同长度和过采样配置、ADC2 同时执行 NTC 转换的情形。[AT32F456 参考手册 §19.4.5、§19.5.2、§19.6.1](https://www.arterytek.com/cn/product/AT32F456.jsp)
 2. **取反馈并计算。** `MotorAxis_SampleFast` 先启动编码器 SPI 传输，使它与母线和相电流处理重叠，再更新编码器反馈。`MotorAxis_ControlFast` 按状态执行控制；运行态 FOC 由 `Foc_Prepare` 计算三相占空比，`BspPwm_SetDuty` 顺序写 CH2/3/4，随后 `Foc_Complete` 更新诊断和积分跟踪。入口在快环返回后才递增 `g_app_fast_samples`。[中断入口](../../projects/at32f456/application/main.c) · [轴快环](../../firmware/app/motor_axis.c) · [FOC 写入顺序](../../firmware/motor/control/foc_output.c)
 3. **硬件装载。** 三个比较通道启用缓冲，TMR1 的重复计数器保持复位值 0。峰值和谷底都可发生装载。28.50 µs 收齐本拍后，最近的一次装载是 **50.00 µs 谷底**。要让三相在此一起生效，最后一个比较值也要在谷底前写完。从 ADC1 标称完成算起，上限为 **21.50 µs（3870 个内核周期）**，其中还要容纳中断响应、反馈处理和 FOC 计算。
 

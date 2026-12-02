@@ -100,7 +100,6 @@ static void configuration_confirmation(void)
     ParameterWriteRequest request = {
         .parameter_id = 0x4DU, .value_type = PARAMETER_VALUE_U32, .raw_value = 1U};
     ParameterValue value;
-    MotorWindingThermal_Default(&motor.model.thermal);
     motor.application.speed_feedforward = (SpeedFeedforwardConfig)PARAM_APP_FEEDFORWARD_INITIALIZER;
     assert(ParameterValue_ConfigurationValid(&motor));
     assert(ParameterValue_Read(&motor, 1U, 0x4DU, &value) == PARAMETER_OK);
@@ -155,25 +154,17 @@ static void device_address_does_not_select_application(void)
 }
 
 /* 整个候选配置通过校验后才能写入，拒绝不得部分改变其他字段或确认状态。 */
-static void thermal_and_feedforward_values(void)
+static void feedforward_values(void)
 {
     const struct
     {
         uint8_t id;
         uint32_t raw, invalid_raw;
-    } values[] = {{0x60U, 2500U, 10000U},
-                  {0x61U, 6500U, 2000U},
-                  {0x62U, 70000U, 0U},
-                  {0x63U, 850000U, 600000U},
-                  {0x64U, 650000U, 900000U},
-                  {0x65U, 950000U, 800000U},
-                  {0x66U, 450000U, 700000U},
-                  {0x69U, 50000U, 200001U},
+    } values[] = {{0x69U, 50000U, 200001U},
                   {0x6AU, 15000U, 0U},
                   {0x6BU, 150000U, 2000001U},
                   {0x6CU, 1000U, 10001U}};
     MotorConfiguration motor = {.configuration_confirmed = true, .device.node_id = 7U};
-    MotorWindingThermal_Default(&motor.model.thermal);
     motor.application.speed_feedforward = (SpeedFeedforwardConfig)PARAM_APP_FEEDFORWARD_INITIALIZER;
     for (unsigned index = 0U; index < sizeof(values) / sizeof(values[0]); ++index)
     {
@@ -197,8 +188,6 @@ static void thermal_and_feedforward_values(void)
         assert(ParameterValue_Apply(&motor, &request) == PARAMETER_BAD_TYPE);
         assert(memcmp(&before, &motor, sizeof(motor)) == 0);
     }
-    assert(motor.model.thermal.continuous_vector_a == 2.5f && motor.model.thermal.peak_a == 6.5f);
-    assert(motor.model.thermal.heating_tau_s == 70.0f);
     assert(motor.application.speed_feedforward.gain_a_per_rad_s2 == 0.05f);
     assert(motor.application.speed_feedforward.acceleration_limit_rad_s2 == 15.0f);
     assert(motor.application.speed_feedforward.jerk_limit_rad_s3 == 150.0f);
@@ -220,14 +209,18 @@ static void thermal_and_feedforward_values(void)
     assert(ParameterValue_Apply(&motor, &enable) == PARAMETER_BAD_TYPE);
     assert(memcmp(&before, &motor, sizeof(motor)) == 0);
 
-    /* 合法单字段也不能绕过其他字段损坏、热阈值顺序和前馈完整性校验。 */
-    motor.model.thermal.derating_exit_heat = 0.99f;
-    before = motor;
-    ParameterWriteRequest request = {
-        .parameter_id = 0x60U, .value_type = PARAMETER_VALUE_I32, .raw_value = 3000U};
-    assert(ParameterValue_Apply(&motor, &request) == PARAMETER_OUT_OF_RANGE);
-    assert(memcmp(&before, &motor, sizeof(motor)) == 0);
-    for (unsigned index = 7U; index < sizeof(values) / sizeof(values[0]); ++index)
+    for (uint8_t id = 0x60U; id <= 0x66U; ++id)
+    {
+        ParameterWriteRequest retired = {
+            .parameter_id = id, .value_type = PARAMETER_VALUE_I32, .raw_value = 3000U};
+        assert(ParameterValue_Read(&motor, 10U, id, &readback) == PARAMETER_UNSUPPORTED);
+        assert(ParameterValue_Apply(&motor, &retired) == PARAMETER_UNSUPPORTED);
+        assert(memcmp(&before, &motor, sizeof(motor)) == 0);
+    }
+
+    /* 合法单字段也不能绕过前馈完整性校验。 */
+    ParameterWriteRequest request = {.value_type = PARAMETER_VALUE_I32};
+    for (unsigned index = 0U; index < sizeof(values) / sizeof(values[0]); ++index)
     {
         motor.application.speed_feedforward =
             (SpeedFeedforwardConfig)PARAM_APP_FEEDFORWARD_INITIALIZER;
@@ -283,7 +276,7 @@ int main(void)
     read_units_and_identity();
     read_errors_clear_output();
     write_rejection_preserves_configuration();
-    thermal_and_feedforward_values();
+    feedforward_values();
     puts("PASS parameter value service");
     return 0;
 }

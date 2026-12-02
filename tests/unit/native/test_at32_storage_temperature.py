@@ -52,9 +52,18 @@ int main(void) {
     adc2.odt=372;
     assert(BspAdc_ReadRawChannel(BSP_ADC_MOTOR_TEMPERATURE)==372);
     assert(fabsf(BspAdc_ReadChannel(BSP_ADC_MOTOR_TEMPERATURE)-25.0f)<0.1f);
-    assert(isnan(BspAdc_ReadRawChannel(BSP_ADC_MCU_TEMPERATURE)));
+    const uint16_t invalid_counts[] = {0, 1, 2, 10, 3414, 4093, 4094, 4095, 4096};
+    for (unsigned i = 0; i < sizeof(invalid_counts) / sizeof(invalid_counts[0]); ++i) {
+        adc2.odt = invalid_counts[i];
+        assert(BspAdc_ReadRawChannel(BSP_ADC_MOTOR_TEMPERATURE) == invalid_counts[i]);
+        assert(isnan(BspAdc_ReadChannel(BSP_ADC_MOTOR_TEMPERATURE)));
+    }
+    adc2.odt = 11;
+    assert(fabsf(BspAdc_ReadChannel(BSP_ADC_MOTOR_TEMPERATURE) + 38.91f) < 0.02f);
+    adc2.odt = 3413;
+    assert(fabsf(BspAdc_ReadChannel(BSP_ADC_MOTOR_TEMPERATURE) - 149.97f) < 0.02f);
     assert(isnan(BspAdc_ReadRawChannel(BSP_ADC_ANALOG_SUPPLY_VOLTAGE)));
-    puts("PASS motor NTC, internal ADC channels disabled");
+    puts("PASS motor NTC nominal, rail and conversion bounds; internal ADC channels disabled");
     return 0;
 }
 """,

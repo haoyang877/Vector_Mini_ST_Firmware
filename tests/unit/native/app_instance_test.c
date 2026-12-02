@@ -19,6 +19,10 @@ void BspSystem_Reset(void)
 }
 static AppContext apps[2];
 static uint32_t now_ms;
+static uint32_t now_cycles;
+static uint32_t sampled_rotor_angle;
+static float sampled_voltage, sampled_bus_current, sampled_phase_current;
+static float sampled_temperature = NAN;
 static bool load_saved, write_fails;
 static unsigned depth;
 static bool nested;
@@ -26,7 +30,8 @@ static bool calibrating;
 
 typedef struct
 {
-    unsigned reads, duty_writes, record_writes;
+    unsigned reads, duty_writes, record_writes, disable_calls;
+    uint8_t selected_phases;
     bool disabled;
     float duty[3];
     MotorAxisRecord saved;
@@ -41,7 +46,7 @@ static BspResult initial_record(void *data)
 {
 #if BSP_BOARD == BSP_BOARD_AT32F456
     MotorConfiguration config = {0};
-    assert(Param_CreateAxis(3, 0.0f, 0.0f, 2.0f, NULL, &config));
+    assert(Param_CreateAxis(3, 0.0f, 0.0f, 2.0f, &config));
     config.device.phase_a_offset_counts = config.device.phase_b_offset_counts =
         config.device.phase_c_offset_counts = 2048.0f;
     Param_Upload(&((MotorAxisRecord *)data)->motor, &config);
@@ -135,10 +140,14 @@ static BspResult write_b(const void *data, size_t length)
 }
 static void off_a(void)
 {
+    ++devices[0].disable_calls;
+    devices[0].selected_phases = 0U;
     devices[0].disabled = true;
 }
 static void off_b(void)
 {
+    ++devices[1].disable_calls;
+    devices[1].selected_phases = 0U;
     devices[1].disabled = true;
 }
 static bool disabled_a(void)
@@ -214,8 +223,12 @@ void BspSystem_MemoryBarrier(void)
 }
 bool BspAdc_ReadMotorTemperature(float *celsius)
 {
-    (void)celsius;
-    return false;
+    *celsius = sampled_temperature;
+    return isfinite(*celsius);
+}
+uint32_t BspSystem_CycleCount(void)
+{
+    return now_cycles;
 }
 uint32_t BspSystem_TimeMs(void)
 {
@@ -240,12 +253,23 @@ void BspEncoder_Begin(void)
 }
 uint32_t BspEncoder_ReadAngle(BspEncoderResolution resolution)
 {
-    (void)resolution;
-    return 0;
+    assert(resolution == BSP_ENCODER_16BIT);
+    return sampled_rotor_angle;
 }
 float BspAdc_ReadChannel(BspAdcChannel channel)
 {
-    (void)channel;
+    if (channel == BSP_ADC_BUS_VOLTAGE)
+    {
+        return sampled_voltage;
+    }
+    if (channel == BSP_ADC_BUS_CURRENT)
+    {
+        return sampled_bus_current;
+    }
+    if (channel >= BSP_ADC_PHASE_CURRENT_A && channel <= BSP_ADC_PHASE_CURRENT_C)
+    {
+        return sampled_phase_current;
+    }
     return 0;
 }
 float BspAdc_ReadRawChannel(BspAdcChannel channel)
@@ -289,6 +313,10 @@ static void run(bool interleave)
         app->axis.configuration.device.node_id = (uint8_t)(id + 4);
         app->axis.configuration.application.axis_profile_valid = true;
         app->axis.current_offsets.complete = true;
+        app->axis.state_machine.fast_samples_fresh = true;
+        app->axis.foc.bus_voltage_v = app->axis.foc.bus_voltage_filtered_v = 28.0f;
+        app->axis.foc.bus_current_a = 0.0f;
+        app->axis.foc.phase_current_a = (ABCVect){0};
         app->axis.motor.fault_code = MOTOR_FAULT_NONE;
         app->axis.speed_pi.integral_output = (float)(id + 1);
     }
@@ -445,7 +473,6 @@ static void parameter_and_output_services(void)
         &axis->configuration.application.axis_profile, "roll", -1.0f, 1.0f, 2.0f));
     axis->configuration.application.axis_profile_valid = true;
     axis->configuration.application.speed_ceiling_rad_s = 2.0f;
-    axis->configuration.model.thermal = (MotorWindingThermalConfig){3, 7, 66, .8f, .7f, 1, .5f};
 #endif
     axis->configuration.device.phase_a_offset_counts = 2048.0f;
     axis->configuration.device.phase_b_offset_counts = 2048.0f;
@@ -459,6 +486,11 @@ static void parameter_and_output_services(void)
                                    .expected_revision = axis->parameters.revision,
                                    .raw_value = 1000U};
     uint32_t before = axis->parameters.revision;
+    axis->state_machine.epoch_exhausted = true;
+    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_WRONG_STATE);
+    assert(MotorAxis_SaveParameters(axis, before) == PARAMETER_WRONG_STATE);
+    assert(!axis->state_machine.parameters_updating);
+    axis->state_machine.epoch_exhausted = false;
     assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_OK);
     assert(axis->parameters.revision == before + 1U);
     assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_OK);
@@ -836,12 +868,11 @@ static void test_ramp_parameter_roundtrip(void)
     const uint32_t saved_revision = axis->parameters.saved_revision;
     /* 左轮、右轮、Roll、Pitch、Yaw、Lift 的产品上限，以 mrad/s² 表示。 */
     const uint32_t wire_limits[] = {20000U, 20000U, 3142U, 83776U, 83776U, 83776U};
-    const MotorWindingThermalConfig thermal = {3, 7, 66, .8f, .7f, 1, .5f};
     for (unsigned node = 3U; node <= 8U; ++node)
     {
         bool lift = node == 8U;
         assert(Param_CreateAxis(
-            node, lift ? -1.0f : 0.0f, lift ? 1.0f : 0.0f, 1.0f, &thermal, &axis->configuration));
+            node, lift ? -1.0f : 0.0f, lift ? 1.0f : 0.0f, 1.0f, &axis->configuration));
         ProtocolEndpoint drive = {0};
         assert(Protocol_Init(&drive, node) && Protocol_Start(&drive));
         drive.parameters = apps[0].endpoint.parameters;
@@ -904,6 +935,358 @@ static void test_ramp_parameter_roundtrip(void)
     puts("PASS Type120/121 ramp limit round trips for nodes 3-8 without Flash writes");
 }
 
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+/* 使用真实轴采样、保护、控制入口，只有外设值和时钟由夹具提供。 */
+static void sample_protection_axis(MotorAxis *axis)
+{
+    now_cycles += 9000U;
+    MotorAxis_SampleFast(axis);
+    MotorAxis_ControlFast(axis);
+}
+
+static MotorAxis *start_protection_fixture(const MotorAxisHardware *fixture_hardware)
+{
+    nested = false;
+    load_saved = false;
+    memset(&apps[0], 0, sizeof(apps[0]));
+    memset(&devices[0], 0, sizeof(devices[0]));
+    now_ms = now_cycles = 0U;
+    sampled_rotor_angle = 0U;
+    sampled_voltage = 28.0f;
+    sampled_bus_current = sampled_phase_current = 0.0f;
+    sampled_temperature = 25.0f;
+    devices[0].disabled = true;
+    apps[0].axis.hardware = fixture_hardware;
+    App_Init(&apps[0]);
+    return &apps[0].axis;
+}
+
+static void test_axis_protection_entry_points(void)
+{
+    MotorAxis *axis = start_protection_fixture(&hardware[0]);
+    sampled_voltage = 39.0f;
+    /* 上电过压先锁存，实际关相后仍完成本次校零。 */
+    for (unsigned i = 0; i < CURRENT_OFFSET_SAMPLE_COUNT; ++i)
+    {
+        sample_protection_axis(axis);
+        if (i % 10U == 0U)
+        {
+            now_ms = now_cycles / 180000U;
+            MotorAxis_SupervisorTick(axis);
+        }
+    }
+    assert(axis->current_offsets.complete && axis->motor.fault_code == MOTOR_FAULT_OVERVOLTAGE);
+    assert(axis->state_machine.state == MOTOR_STATE_FAULT && devices[0].disable_calls > 0U);
+    sampled_voltage = 28.0f;
+    for (unsigned i = 0U; i < 2200U; ++i)
+    {
+        sample_protection_axis(axis);
+    }
+    now_ms = now_cycles / 180000U;
+    axis->state_machine.supervisor_ticks = 0U;
+    MotorAxis_SupervisorTick(axis);
+    assert(MotorStateMachine_RequestFaultClear(&axis->state_machine) == MOTOR_CONTROL_ACCEPTED);
+
+    axis->configuration.configuration_confirmed = true;
+    axis->configuration.application.current_limit_a = 4.0f;
+    axis->motor.control_mode = MOTOR_CONTROL_OPEN_VOLTAGE;
+    axis->state_machine.state = MOTOR_STATE_RUNNING;
+    devices[0].disabled = false;
+    calibrating = true;
+    sample_protection_axis(axis);
+    MotorAxis_SupervisorTick(axis);
+    unsigned writes = devices[0].duty_writes;
+    unsigned disables = devices[0].disable_calls;
+    for (unsigned i = 0U; i < 7U; ++i)
+    {
+        now_cycles += AT32_CORE_HZ / SUPERVISOR_FREQ;
+        now_ms = now_cycles / (AT32_CORE_HZ / 1000U);
+        MotorAxis_SupervisorTick(axis);
+        MotorStatus status;
+        assert(MotorStateMachine_ReadStatus(&axis->state_machine, &status));
+        assert(!status.measurements_valid && status.warnings == 0U);
+        assert(status.fault == MOTOR_FAULT_NONE && status.latched_faults == 0U);
+        assert(status.state == MOTOR_STATE_RUNNING && !devices[0].disabled);
+        assert(devices[0].disable_calls == disables && devices[0].duty_writes == writes);
+    }
+    sample_protection_axis(axis);
+    MotorAxis_SupervisorTick(axis);
+    assert(axis->state_machine.fast_samples_fresh && devices[0].duty_writes == writes + 1U);
+
+    sampled_temperature = NAN;
+    for (unsigned supervisor_tick = 0U; supervisor_tick < 100U; ++supervisor_tick)
+    {
+        for (unsigned fast_tick = 0U; fast_tick < SUPERVISOR_DIVIDER; ++fast_tick)
+        {
+            sample_protection_axis(axis);
+        }
+        now_ms = now_cycles / (AT32_CORE_HZ / 1000U);
+        MotorAxis_SupervisorTick(axis);
+        assert(axis->motor.fault_code == MOTOR_FAULT_NONE && !devices[0].disabled);
+    }
+    MotorStatus status;
+    assert(MotorStateMachine_ReadStatus(&axis->state_machine, &status));
+    assert(!status.motor_temperature_valid && isnan(status.motor_temperature_c));
+    assert(status.warnings == 0U && status.latched_faults == 0U);
+    assert(status.state == MOTOR_STATE_RUNNING && devices[0].disable_calls == disables);
+
+    sampled_temperature = 25.0f;
+    axis->state_machine.supervisor_ticks = 0U;
+    MotorAxis_SupervisorTick(axis);
+    writes = devices[0].duty_writes;
+
+    FluxObserverState observer = axis->observer;
+    PiController d_pi = axis->foc.id_pi;
+    sampled_phase_current = NAN;
+    sample_protection_axis(axis);
+    assert(devices[0].duty_writes == writes && axis->motor.fault_code == MOTOR_FAULT_NONE);
+    assert(!memcmp(&axis->observer, &observer, sizeof(observer)));
+    assert(!memcmp(&axis->foc.id_pi, &d_pi, sizeof(d_pi)));
+    sampled_phase_current = 0.0f;
+    sampled_voltage = NAN;
+    sample_protection_axis(axis);
+    assert(devices[0].duty_writes == writes && axis->motor.fault_code == MOTOR_FAULT_NONE);
+    assert(!memcmp(&axis->observer, &observer, sizeof(observer)));
+    assert(!memcmp(&axis->foc.id_pi, &d_pi, sizeof(d_pi)));
+    sampled_voltage = 28.0f;
+    sampled_bus_current = NAN;
+    sample_protection_axis(axis);
+    assert(devices[0].duty_writes == writes + 1U && axis->motor.fault_code == MOTOR_FAULT_NONE);
+    sampled_bus_current = 11.0f;
+    for (unsigned i = 0; i < 20U; ++i)
+    {
+        sample_protection_axis(axis);
+        assert(axis->motor.fault_code == MOTOR_FAULT_NONE);
+    }
+    disables = devices[0].disable_calls;
+    sample_protection_axis(axis);
+    assert(axis->motor.fault_code == MOTOR_FAULT_BUS_OVERCURRENT);
+    assert(devices[0].disabled && devices[0].disable_calls > disables);
+
+    /* 温度独立新读数跨满五秒，既有首因保持，温度来源叠加并当次关闭。 */
+    sampled_temperature = 86.0f;
+    for (unsigned i = 0; i <= 500U; ++i)
+    {
+        now_ms += 10U;
+        axis->state_machine.supervisor_ticks = 0U;
+        disables = devices[0].disable_calls;
+        MotorAxis_SupervisorTick(axis);
+        if (i < 500U)
+        {
+            assert(MotorFault_GetProtectionBits(&axis->state_machine.recovery) ==
+                   MOTOR_FAULT_BUS_OVERCURRENT);
+        }
+    }
+    assert(MotorFault_GetProtectionBits(&axis->state_machine.recovery) ==
+           (MOTOR_FAULT_BUS_OVERCURRENT | MOTOR_FAULT_MOTOR_OVERTEMPERATURE));
+    assert(devices[0].disable_calls > disables &&
+           axis->motor.fault_code == MOTOR_FAULT_BUS_OVERCURRENT);
+    calibrating = false;
+    puts("PASS actual axis: startup fault calibration, recovery, fast-sample gaps, invalid-input "
+         "hold, bus and NTC trips");
+}
+
+static void test_temperature_dropout(void)
+{
+    MotorAxis *axis = start_protection_fixture(&hardware[0]);
+    sampled_temperature = 86.0f;
+    /* 4990 ms 是最后一次有效读数，5000 ms 第一次失败，5030 ms 恢复。 */
+    for (unsigned tick = 0U; tick <= 10060U; ++tick)
+    {
+        now_ms = tick / 2U;
+        if (tick == 10000U)
+        {
+            sampled_temperature = NAN;
+        }
+        else if (tick == 10060U)
+        {
+            sampled_temperature = 86.0f;
+        }
+        for (unsigned fast_tick = 0U; fast_tick < SUPERVISOR_DIVIDER; ++fast_tick)
+        {
+            sample_protection_axis(axis);
+        }
+        MotorAxis_SupervisorTick(axis);
+        assert(axis->motor.fault_code == MOTOR_FAULT_NONE);
+        if (tick == 10000U || tick == 10040U || tick == 10042U || tick == 10060U)
+        {
+            MotorStatus status;
+            assert(MotorStateMachine_ReadStatus(&axis->state_machine, &status));
+            bool temperature_missing = tick != 10060U;
+            assert(axis->motor_temperature.celsius == 86.0f &&
+                   axis->motor_temperature.sample_ms == (temperature_missing ? 4990U : 5030U));
+            assert(status.warnings == 0U && status.latched_faults == 0U);
+            assert(status.measurements_valid &&
+                   status.motor_temperature_valid != temperature_missing);
+            assert(temperature_missing ? isnan(status.motor_temperature_c)
+                                       : status.motor_temperature_c == 86.0f);
+            const MotorProtectionDwell *dwell =
+                &axis->state_machine.recovery.dwell[MOTOR_PROTECTION_MOTOR_OVERTEMPERATURE];
+            assert(dwell->timing == (tick == 10060U));
+            if (dwell->timing)
+            {
+                assert(dwell->since == now_ms);
+            }
+        }
+    }
+    puts("PASS actual supervisor: failed temperature immediately invalidates telemetry and dwell");
+}
+
+static void enable_resistance_axis(void)
+{
+    assert(devices[0].disabled);
+    devices[0].disabled = false;
+}
+
+static void select_resistance_phases(uint8_t mask)
+{
+    devices[0].selected_phases = mask;
+}
+
+static const MotorAxisHardware s_fixture_power = {
+    {enable_resistance_axis, off_a, disabled_a, duty_a, select_resistance_phases}, read_a, write_a};
+
+static void test_resistance_abort_through_adc(void)
+{
+    MotorAxis *axis = start_protection_fixture(&s_fixture_power);
+    axis->configuration.configuration_confirmed = true;
+    axis->configuration.application.current_limit_a = 4.0f;
+    for (unsigned i = 0U; i < CURRENT_OFFSET_SAMPLE_COUNT; ++i)
+    {
+        sample_protection_axis(axis);
+    }
+    calibrating = true;
+    for (unsigned test = 0U; test < 3U; ++test)
+    {
+        sampled_voltage = 28.0f;
+        sampled_phase_current = 0.0f;
+        sample_protection_axis(axis);
+        MotorAxis_SupervisorTick(axis);
+        assert(MotorStateMachine_RequestCalibration(&axis->state_machine,
+                                                    MOTOR_CALIBRATION_PHASE_RESISTANCE) ==
+               MOTOR_CONTROL_ACCEPTED);
+        sample_protection_axis(axis);
+        assert(!devices[0].disabled && devices[0].selected_phases != 0U);
+        const unsigned disables = devices[0].disable_calls;
+        if (test == 1U)
+        {
+            sampled_voltage = NAN;
+        }
+        else
+        {
+            sampled_phase_current = test == 0U ? 7.01f : NAN;
+        }
+        sample_protection_axis(axis);
+        const PhaseResistance *resistance = &axis->calibration.workspace.resistance;
+        assert(resistance->done && resistance->report.failure == (test == 0U ? 1U : 4U));
+        assert(devices[0].disabled && devices[0].disable_calls > disables &&
+               devices[0].selected_phases == 0U);
+        assert(axis->state_machine.state == MOTOR_STATE_IDLE &&
+               axis->motor.fault_code == MOTOR_FAULT_NONE);
+    }
+    calibrating = false;
+    puts("PASS actual resistance calibration: 7.01 A, invalid bus voltage and invalid phase "
+         "current");
+}
+
+static void test_encoder_failure_through_adc(void)
+{
+    enum
+    {
+        IDLE,
+        RUNNING,
+        CALIBRATION,
+        PENDING_START,
+        RUNNING_WITH_FIRST_FAULT,
+        SCENARIO_COUNT
+    };
+    calibrating = true;
+    for (unsigned scenario = IDLE; scenario < SCENARIO_COUNT; ++scenario)
+    {
+        MotorAxis *axis = start_protection_fixture(&s_fixture_power);
+        MotorStateMachine *machine = &axis->state_machine;
+        axis->configuration.configuration_confirmed = true;
+        axis->configuration.application.current_limit_a = 4.0f;
+        axis->configuration.device.encoder.calib_flag = ENC_CALIB_ALL;
+        sampled_rotor_angle = 1234U;
+        for (unsigned i = 0U; i < CURRENT_OFFSET_SAMPLE_COUNT; ++i)
+        {
+            sample_protection_axis(axis);
+        }
+        MotorAxis_SupervisorTick(axis);
+        assert(Encoder_IsOnline(&axis->rotor_encoder));
+        if (scenario == CALIBRATION)
+        {
+            assert(MotorStateMachine_RequestCalibration(
+                       machine, MOTOR_CALIBRATION_PHASE_RESISTANCE) == MOTOR_CONTROL_ACCEPTED);
+            sample_protection_axis(axis);
+            assert(machine->state == MOTOR_STATE_CALIBRATION && !devices[0].disabled);
+        }
+        else if (scenario != IDLE)
+        {
+            assert(MotorStateMachine_RequestStart(machine, MOTOR_CONTROL_CURRENT) ==
+                   MOTOR_CONTROL_ACCEPTED);
+            MotorAxis_OuterTick(axis);
+            assert(machine->start_pending && machine->phase_enable_epoch == machine->epoch);
+            if (scenario != PENDING_START)
+            {
+                sample_protection_axis(axis);
+                assert(machine->state == MOTOR_STATE_RUNNING && !devices[0].disabled);
+            }
+        }
+
+        MotorFaultCode expected_fault = MOTOR_FAULT_ENCODER;
+        if (scenario == IDLE)
+        {
+            expected_fault = MOTOR_FAULT_NONE;
+        }
+        else if (scenario == RUNNING_WITH_FIRST_FAULT)
+        {
+            expected_fault = MOTOR_FAULT_INVALID_PARAMETERS;
+            MotorFault_Report(&axis->motor, expected_fault);
+        }
+        const unsigned disables = devices[0].disable_calls;
+        const unsigned writes = devices[0].duty_writes;
+        const uint32_t sample_epoch = axis->rotor_encoder.sample_epoch;
+        sampled_rotor_angle = BSP_ENCODER_ANGLE_INVALID;
+        sample_protection_axis(axis);
+        assert(!Encoder_IsOnline(&axis->rotor_encoder));
+        assert(axis->rotor_encoder.raw_q15 == 1234U &&
+               axis->rotor_encoder.sample_epoch == sample_epoch);
+        assert(axis->motor.fault_code == expected_fault && devices[0].disabled);
+
+        if (scenario == IDLE)
+        {
+            assert(devices[0].disable_calls == disables && machine->state == MOTOR_STATE_IDLE);
+            assert(MotorStateMachine_RequestStart(machine, MOTOR_CONTROL_CURRENT) ==
+                   MOTOR_CONTROL_DENIED);
+            continue;
+        }
+        assert(devices[0].disable_calls > disables && devices[0].duty_writes == writes);
+        MotorStatus status;
+        assert(MotorStateMachine_ReadStatus(machine, &status));
+        assert(isnan(status.position_rad) && isnan(status.speed_rad_s));
+        MotorAxis_SupervisorTick(axis);
+        assert(machine->state == MOTOR_STATE_FAULT);
+        if (expected_fault == MOTOR_FAULT_ENCODER)
+        {
+            assert(MotorStateMachine_RequestFaultClear(machine) == MOTOR_CONTROL_DENIED);
+        }
+        sampled_rotor_angle = 1250U;
+        sample_protection_axis(axis);
+        MotorAxis_SupervisorTick(axis);
+        assert(Encoder_IsOnline(&axis->rotor_encoder));
+        assert(axis->motor.fault_code == expected_fault && devices[0].disabled &&
+               devices[0].duty_writes == writes && machine->state == MOTOR_STATE_FAULT);
+        assert(MotorStateMachine_RequestFaultClear(machine) == MOTOR_CONTROL_ACCEPTED);
+        assert(machine->state == MOTOR_STATE_IDLE && machine->phase_enable_epoch == 0U &&
+               axis->motor.control_mode == MOTOR_CONTROL_NONE && devices[0].disabled);
+    }
+    calibrating = false;
+    puts("PASS actual axis: bad encoder sample with running, calibration, pending start and idle");
+}
+#endif
+
 int main(void)
 {
     run(false);
@@ -919,6 +1302,12 @@ int main(void)
     output_mechanical_zero();
     test_recovered_plan_parameters();
     test_ramp_parameter_roundtrip();
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    test_axis_protection_entry_points();
+    test_temperature_dropout();
+    test_resistance_abort_through_adc();
+    test_encoder_failure_through_adc();
+#endif
     puts("PASS independent and nested startup, fast PWM, calibration records, STOP epoch/PI and "
          "CAN queues");
     return 0;

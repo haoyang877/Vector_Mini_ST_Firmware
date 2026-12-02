@@ -449,7 +449,6 @@ fn incomplete_identity_refresh_does_not_remove_configuration_gates() {
         flags: 8,
         revision: 4,
         speed_rad_s: 1.0,
-        thermal: [0.0; 7],
     });
     let previous = f.session.snapshot.identity_at;
     assert!(f.session.read_identity().is_err());

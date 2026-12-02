@@ -57,13 +57,18 @@ def scan_upgrade_motors(bus, stopped, stage, nodes=(3, 4, 5, 6, 7)):
                 "role": page1[22],
                 "boot_state": page1[23],
                 "app_version": struct.unpack_from("<I", page0, 20)[0],
+                "hardware": struct.unpack_from("<H", page0, 16)[0],
                 "loader_version": struct.unpack_from("<I", page0, 24)[0],
             }
             if motor["role"] == 1:
                 state = client.request(108)
                 if len(state) != 45 or state[:2] != bytes(2) or state[42] != node:
                     raise ValueError("状态回复无效")
-                motor.update(state=state[43], faults=struct.unpack_from("<I", state, 4)[0])
+                motor.update(
+                    state=state[43],
+                    faults=struct.unpack_from("<I", state, 4)[0],
+                    warnings=struct.unpack_from("<H", state, 24)[0] >> 12,
+                )
             motors.append(motor)
         except (TimeoutError, ValueError) as exc:
             issues.append(f"节点 {node}（UID {uid.hex()}）未完成识别：{exc}")

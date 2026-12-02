@@ -170,10 +170,12 @@ class ProductionInspectionTests(unittest.TestCase):
             phase=5,
             effects=2,
             stop_confirmed=True,
-            stop_faults=0x4000,
+            stop_faults=0x804000,
+            app_version=0x10A03,
+            hardware=2,
             communication_reliability_passed=True,
             capabilities=1 << 24,
-            fatal="已关相，电流校零/角度标定故障（0x00004000）",
+            fatal="已关相，线性Hall标定故障（0x00804000）",
         )
         diag = dict(
             details=["Hall sin 最小值过低", "Hall sin 最大值过高"],
@@ -214,7 +216,7 @@ class ProductionInspectionTests(unittest.TestCase):
         read.assert_called_once()
         compensation.assert_not_called()
         high_speed.assert_called_once()
-        self.assertEqual(high_speed.call_args.kwargs["hall_fault"], 0x4000)
+        self.assertEqual(high_speed.call_args.kwargs["hall_fault"], 0x804000)
         self.assertEqual(high_speed.call_args.kwargs["saved_revision"], 7)
         self.assertFalse(self.report["passed"])
         self.assertEqual(self.report["verdict"], "未通过")
@@ -238,6 +240,53 @@ class ProductionInspectionTests(unittest.TestCase):
         self.assertIn('href="calibration/hall-raw.png"', html)
         self.assertIn("<td>编码器标定</td>", html)
         self.assertIn("<td>Hall 标定</td>", html)
+
+    def test_hall_only_recovery_requires_matching_detail_and_saved_diagnostic(self):
+        calibration = dict(
+            phase=5,
+            effects=2,
+            stop_confirmed=True,
+            communication_reliability_passed=True,
+            saved_calibration_fault=dict(calibration_flags=3, saved_revision=7, hall_fault_mask=6),
+            app_version=0x10A03,
+            hardware=2,
+        )
+        for faults in (0x4000, 0x804000):
+            self.assertEqual(
+                inspection._verified_hall_only_fault(dict(calibration, stop_faults=faults)),
+                faults,
+            )
+        for faults in (0x44000, 0x804001, 0x805000, 0x844000, 0x804000 | (1 << 26)):
+            self.assertEqual(
+                inspection._verified_hall_only_fault(dict(calibration, stop_faults=faults)), 0
+            )
+        for hardware, version in ((2, 0x10B00), (1, 0x10700), (2, 0), (0, 0x10B00)):
+            for faults in (0x4000, 0x804000, 0x800000, 0x800001):
+                expected = faults if hardware in (1, 2) and version and faults == 0x800000 else 0
+                self.assertEqual(
+                    inspection._verified_hall_only_fault(
+                        dict(
+                            calibration, stop_faults=faults, hardware=hardware, app_version=version
+                        )
+                    ),
+                    expected,
+                )
+
+    def test_v2_winding_heat_is_not_read_back_as_legacy_hall_failure(self):
+        report = dict(
+            last_calibration_stage=0x1004,
+            phase=5,
+            effects=2,
+            stop_confirmed=True,
+            app_version=0x10B00,
+            hardware=2,
+            stop_faults=0x4000,
+            capabilities=1 << 24,
+        )
+        with patch.object(inspection, "read_committed_calibration_fault") as read:
+            inspection._annotate_calibration_failure(None, report, self.out)
+        read.assert_not_called()
+        self.assertNotIn("共用故障位", report["fatal"])
 
     def test_calibration_rows_preserve_stage_and_unattributed_fault(self):
         report = dict(

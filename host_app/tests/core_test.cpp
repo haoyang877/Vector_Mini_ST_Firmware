@@ -70,6 +70,146 @@ QByteArray reply(uint8_t node, uint16_t type, uint16_t sequence, const QByteArra
     throw std::runtime_error("test reply too large");
 }
 
+void fault_name_checks()
+{
+    const struct
+    {
+        unsigned bit, group;
+        const char *name;
+    } cases[] = {
+        {18, 14, "电流零偏校准故障"},
+        {19, 15, "相电阻辨识故障"},
+        {20, 15, "相电感辨识故障"},
+        {21, 15, "摩擦辨识故障"},
+        {22, 14, "齿槽补偿标定故障"},
+        {23, 14, "线性Hall标定故障"},
+        {24, 14, "标定结果保存故障"},
+        {25, 14, "标定超速"},
+    };
+    for (const auto &item : cases)
+    {
+        check(Device_DescribeFaults((1U << item.bit) | (1U << item.group), 1, 0x00010604U) ==
+                  item.name,
+              "legacy calibration detail did not replace its group");
+        check(Device_DescribeFaults(1U << item.bit, 2, 0x00010B00U) == item.name,
+              "independent calibration fault requires a group");
+    }
+    check(Device_DescribeFaults(1U << 14, 1, 0x00010604U) == "电流校零/角度标定故障" &&
+              Device_DescribeFaults(1U << 15, 2, 0x00010A03U) == "电气辨识故障",
+          "legacy calibration groups lost");
+    const uint32_t bits =
+        (1U << 12) | (1U << 14) | (1U << 15) | (1U << 18) | (1U << 24) | (1U << 26);
+    check(Device_DescribeFaults(bits, 1, 0x00010604U) ==
+              "温度传感器或其他未分类故障、电气辨识故障、电流零偏"
+              "校准故障、标定结果保存故障、未知故障位0x04000000",
+          "concurrent faults or unknown bits lost");
+    const auto mixed = Device_DescribeFaults(bits | (1U << 19), 2, 0x00010A03U);
+    check(mixed.contains("相电阻辨识故障") && !mixed.contains("电气辨识故障"),
+          "second calibration group did not use its detail");
+    check(Device_DescribeFaults(0, 0, 0) == "无故障" &&
+              Device_DescribeFaults(1U << 16, 1, 0x00010604U) == "电机绕组热保护" &&
+              Device_DescribeFaults(1U << 16, 2, 0x00010902U) == "电机绕组热保护" &&
+              Device_DescribeFaults(1U << 16, 2, 0x00010A00U) == "母线过流",
+          "legacy fault semantics changed");
+    check(Device_DescribeFaults(1U << 16, 0, 0x00010B00U) == "故障编码版本未知" &&
+              Device_DescribeFaults(1U << 16, 2, 0) == "故障编码版本未知" &&
+              Device_DescribeFaults(1U << 16, 2, 0x01000000U) == "故障编码版本未知",
+          "unidentified faults must not be decoded");
+    const struct
+    {
+        uint16_t hardware;
+        uint32_t legacy_version, independent_version;
+    } versions[] = {{1, 0x00010604U, 0x00010700U}, {2, 0x00010A03U, 0x00010B00U}};
+    for (const auto &version : versions)
+    {
+        const uint32_t shared_bits = (1U << 9) | (1U << 10) | (1U << 14) | (1U << 23);
+        check(Device_DescribeFaults(shared_bits, version.hardware, version.legacy_version) ==
+                  "参数非法、线性Hall标定故障",
+              "legacy group decoding precedence changed");
+        check(Device_DescribeFaults(shared_bits, version.hardware, version.independent_version) ==
+                  "控制执行异常、参数非法、电机绕组热保护、线性Hall标定故障",
+              "independent fault decoding suppressed a concurrent fault");
+        check(Device_DescribeFaults(0xF4008000U, version.hardware, version.independent_version) ==
+                  "快采样持续停滞、电气测量持续无效、外环持续延迟、未知内部故障、"
+                  "未知故障位0x60000000",
+              "independent fault decoding lost runtime faults or reserved bits");
+    }
+    for (const auto &version : versions)
+    {
+        const struct
+        {
+            unsigned bit;
+            const char *name;
+        } retired[] = {{4, "MCU过温"},
+                       {7, "极对数非法"},
+                       {11, "温度传感器故障"},
+                       {14, "电机绕组热保护"},
+                       {28, "外环持续延迟"}};
+        for (const auto &fault : retired)
+        {
+            check(Device_DescribeFaults(
+                      1U << fault.bit, version.hardware, version.independent_version) == fault.name,
+                  "historic v2 fault name lost");
+            const auto unknown =
+                "未知故障位0x" + QString("%1").arg(1U << fault.bit, 8, 16, QChar('0')).toUpper();
+            check(Device_DescribeFaults(1U << fault.bit,
+                                        version.hardware,
+                                        version.independent_version + 1U) == unknown,
+                  "retired bit reused by current decoder");
+        }
+        check(Device_DescribeFaults(
+                  0xD0804891U, version.hardware, version.independent_version + 1U) ==
+                  "过流、线性Hall标定故障、未知内部故障、未知故障位0x50004890",
+              "retired or reserved bits hidden among active faults");
+    }
+    for (const auto &version : versions)
+    {
+        const uint32_t current = version.hardware == 2U ? 0x00010C00U : 0x00010800U;
+        const struct
+        {
+            unsigned bit;
+            const char *name;
+        } retired[] = {{3, "电压模式电流超限"}, {12, "自检超时"}, {26, "电气测量持续无效"}};
+        for (const auto &fault : retired)
+        {
+            check(Device_DescribeFaults(1U << fault.bit, version.hardware, current - 1U) ==
+                      fault.name,
+                  "v2.2 retirement lost historic name");
+            const auto unknown =
+                "未知故障位0x" + QString("%1").arg(1U << fault.bit, 8, 16, QChar('0')).toUpper();
+            check(Device_DescribeFaults(1U << fault.bit, version.hardware, current) == unknown,
+                  "v2.2 retirement reused fault bit");
+        }
+        check(Device_DescribeFaults(0x94005899U, version.hardware, current) ==
+                  "过流、未知内部故障、未知故障位0x14005898",
+              "v2.2 decoder lost retired bits");
+        check(Device_DescribeFaults(1U << 13, version.hardware, current) == "编码器未标定",
+              "uncalibrated encoder label");
+        check(Device_UsesFeedbackV22(version.hardware, current) &&
+                  !Device_UsesFeedbackV22(version.hardware, current - 1U),
+              "v2.2 capability gate");
+        check(Device_FeedbackWarningMask(version.hardware, current - 1U) == 0xFU &&
+                  Device_FeedbackWarningMask(version.hardware, current) == 0xDU &&
+                  Device_FeedbackWarningMask(version.hardware, current + 1U) == 0xCU &&
+                  Device_FeedbackWarningMask(version.hardware, current + 2U) == 0x8U,
+              "warning mask must retain the historic thresholds");
+        check(Device_DescribeFaults(1U << 15, version.hardware, current) == "快采样持续停滞" &&
+                  Device_DescribeFaults(0x9400D899U, version.hardware, current + 1U) ==
+                      "过流、未知内部故障、未知故障位0x1400D898",
+              "v2.3 fast sample fault was not retired");
+        check(Device_DescribeFaults(0x08000200U, version.hardware, current + 1U) ==
+                  "控制执行异常、电机NTC持续无效或过期",
+              "v2.3 control and NTC names lost");
+        check(Device_DescribeFaults(0x9C00DA99U, version.hardware, current + 2U) ==
+                  "过流、未知内部故障、未知故障位0x1C00DA98",
+              "v2.4 retirement lost raw bits");
+        check(Device_DescribeFaults(1U << 17, version.hardware, current + 2U) == "电机NTC过温",
+              "v2.4 retirement affected NTC overtemperature");
+    }
+    check(!Device_UsesFeedbackV22(0, 0x00010C00U) && !Device_UsesFeedbackV22(2, 0x01000000U),
+          "unknown identity passed v2.2 gate");
+}
+
 QJsonArray caps_vectors()
 {
     QFile file(":/fixtures/yg_protocol_core_speed_caps_v2_vectors.json");
@@ -339,6 +479,59 @@ void device_readback_checks()
           "later RUNNING feedback preserved obsolete STOP confirmation");
     check(!device.Device_View(5151).identity_fresh && device.Device_View(5151).uid.isEmpty(),
           "expired identity still advertised");
+
+    auto warned = feedback;
+    auto *warned_data = reinterpret_cast<uint8_t *>(warned.data());
+    YgProtocol_WriteU32Le(warned_data + 4, 0);
+    YgProtocol_WriteU16Le(warned_data + 24, 0xF000);
+    for (unsigned offset : {8U, 12U, 16U, 20U})
+    {
+        YgProtocol_WriteU32Le(warned_data + offset, 0x80000000U);
+    }
+    for (unsigned offset : {26U, 28U, 30U, 32U, 34U, 36U, 38U, 40U})
+    {
+        YgProtocol_WriteU16Le(warned_data + offset, 0x8000U);
+    }
+    check(device.Device_Begin(108, 19, 0, 740) &&
+              device.Device_Accept(can_id, reply(3, 108, 19, warned), 750),
+          "warning feedback rejected");
+    auto warning_view = device.Device_View(750);
+    check(warning_view.warnings == 15 && !warning_view.iq_a && Device_RunningLimitsOk(warning_view),
+          "warning ended running session");
+    warning_view.bus_voltage_v = 34.0;
+    check(!Device_RunningLimitsOk(warning_view), "warning bypassed numeric limit");
+    warning_view.bus_voltage_v.reset();
+    warning_view.warnings = 4;
+    check(!Device_RunningLimitsOk(warning_view), "NTC warning hid electrical missing data");
+
+    warning_view.hardware_revision = 2U;
+    warning_view.app_version = 0x00010B01U;
+    warning_view.speed_rad_s = 0.0;
+    warning_view.warnings = 2U;
+    check(Device_RunningLimitsOk(warning_view),
+          "historic electrical warning lost session semantics");
+    warning_view.app_version = 0x00010C00U;
+    check(!Device_RunningLimitsOk(warning_view),
+          "retired electrical warning bypassed current guards");
+    warning_view.warnings = 1U;
+    warning_view.speed_rad_s.reset();
+    check(Device_RunningLimitsOk(warning_view),
+          "historic fast warning no longer covers missing data");
+    warning_view.app_version = 0x00010C01U;
+    check(!Device_RunningLimitsOk(warning_view), "retired fast warning hid missing data");
+    warning_view.app_version.reset();
+    check(!Device_RunningLimitsOk(warning_view), "expired version used retired fast warning");
+    warning_view.app_version = 0x00010C01U;
+    warning_view.bus_voltage_v = 30.0;
+    warning_view.bus_current_a = 0.1;
+    warning_view.iq_a = 0.2;
+    warning_view.speed_rad_s = 0.3;
+    check(Device_RunningLimitsOk(warning_view), "reserved warning bit spoiled valid telemetry");
+    warning_view.app_version = 0x00010C02U;
+    warning_view.warnings = 0xCU;
+    check(Device_RunningLimitsOk(warning_view), "v2.4 warning spoiled valid telemetry");
+    warning_view.speed_rad_s.reset();
+    check(!Device_RunningLimitsOk(warning_view), "v2.4 warning hid missing speed");
 
     DeviceReadback changed;
     check(changed.Device_Reset(3) && changed.Device_Begin(1, 21, 0, 100) &&
@@ -849,6 +1042,7 @@ int main(int argc, char **argv)
     try
     {
         speed_capability_checks();
+        fault_name_checks();
         device_readback_checks();
         app_package_checks();
         gui_checks();

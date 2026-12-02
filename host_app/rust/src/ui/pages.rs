@@ -489,17 +489,13 @@ impl HostApp {
                 ui.add_space(8.0);
             }
             Self::panel(ui, "实时状态", |ui| {
-                let metrics = [
+                let mut metrics = vec![
                     ("位置", reading(self.snapshot.position_rad, "rad", feedback)),
                     (
                         "速度",
                         reading(self.snapshot.speed_rad_s, "rad/s", feedback),
                     ),
                     ("Iq", reading(self.snapshot.iq_a, "A", feedback)),
-                    (
-                        "MCU 温度",
-                        reading(self.snapshot.temperature_c, "°C", feedback),
-                    ),
                     ("母线电压", reading(self.snapshot.bus_v, "V", feedback)),
                     ("母线电流", reading(self.snapshot.bus_a, "A", feedback)),
                     (
@@ -519,6 +515,9 @@ impl HostApp {
                         },
                     ),
                 ];
+                if !crate::device::feedback_v2_2(self.snapshot.hardware, self.snapshot.app_version) {
+                    metrics.insert(3, ("MCU 温度", reading(self.snapshot.temperature_c, "°C", feedback)));
+                }
                 for row in metrics.chunks(4) {
                     ui.columns(4, |columns| {
                         for (column, (label, value)) in columns.iter_mut().zip(row) {

@@ -5,7 +5,7 @@ skinparam backgroundColor #FFFFFF
 skinparam shadowing false
 skinparam sequenceMessageAlign center
 hide footbox
-title 普通 START：请求受理到 ADC 确认启相
+title 普通 START：请求受理到 ADC 执行启相
 autonumber
 
 actor "主机" as Host
@@ -35,20 +35,26 @@ else 准入满足
     end note
     ADC -> ADC : BeginFastTick：检查 STOP、故障及一次性许可
     alt STOP 或故障已到达
-        ADC -> PWM : disable()（仍有通道活动时）
+        ADC -> PWM : disable()（AT32 不依赖读回）
         ADC -> ADC : 清许可，不提交 RUNNING
     else 无 STOP/故障且存在待消费许可
-        ADC -> ADC : 消费许可，复核 epoch、输入和模式准入
-        opt 许可与准入有效
+        ADC -> ADC : 复核 epoch、输入和模式准入
+        alt AT32 且仅瞬态测量不合格
+            ADC -> ADC : 保留许可，等待后续有效拍或真实保护触发
+        else 许可与准入有效
             ADC -> PWM : enable()
-            ADC -> PWM : phases_disabled()
-            PWM --> ADC : 通道启用读回结果
-        end
-        alt 准入通过且启相读回成功
-            ADC -> ADC : state=RUNNING\nstart_pending=false
-        else 许可失效、准入失败或启相读回失败
-            ADC -> ADC : 报告 CONTROL_OVERRUN，不提交 RUNNING
-            ADC -> PWM : disable()（仍有通道活动时）
+            opt STM32G4
+                ADC -> PWM : phases_disabled()
+                PWM --> ADC : 通道启用读回结果
+            end
+            alt AT32 或 STM32G4 启相读回成功
+                ADC -> ADC : state=RUNNING\nstart_pending=false
+            else STM32G4 启相读回失败
+                ADC -> ADC : 结束会话并关相\n无真实故障时回到 IDLE/NONE
+                ADC -> PWM : disable()
+            end
+        else 许可失效或其他准入失败
+            ADC -> ADC : 不提交 RUNNING，结束无效会话\n已有真实故障优先处理
         end
     end
 end

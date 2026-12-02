@@ -10,6 +10,16 @@
 
 /* 正常电流测量与独立的INIT零偏校正。 */
 
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+static bool startup_offset_sum_in_range(uint32_t sum_raw, uint32_t accumulations)
+{
+    /* 在整数域比较均值边界，避免浮点舍入接纳刚越界的累加结果。 */
+    uint32_t sample_count = CURRENT_OFFSET_SAMPLE_COUNT * accumulations;
+    return sum_raw >= sample_count * AT32_STARTUP_CURRENT_OFFSET_MIN_COUNTS &&
+           sum_raw <= sample_count * AT32_STARTUP_CURRENT_OFFSET_MAX_COUNTS;
+}
+#endif
+
 /* 不把2048或上次存储零点当作本次上电校正资格。 */
 void MotorCurrentOffsets_Init(CurrentOffsetCalibration *calibration,
                               MotorConfiguration *configuration,
@@ -93,13 +103,24 @@ bool MotorCurrentOffsets_Calibrate(CurrentOffsetCalibration *calibration,
     calibration->bus_offset_counts = bus_offset_counts;
     for (unsigned phase = 0U; phase < 3U; ++phase)
     {
-        if (!MotorCurrentOffset_InRange(offsets[phase]))
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+        bool valid = startup_offset_sum_in_range(calibration->phase_sum_raw[phase],
+                                                 MOTOR_SENSING_ADC_SAMPLE_COUNT);
+#else
+        bool valid = MotorCurrentOffset_InRange(offsets[phase]);
+#endif
+        if (!valid)
         {
             fail_current_offset_calibration(calibration, motor_state);
             return false;
         }
     }
-    if (calibration->bus_current_enabled && !MotorCurrentOffset_InRange(bus_offset_counts))
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    bool bus_offset_valid = startup_offset_sum_in_range(calibration->bus_sum_raw, 1U);
+#else
+    bool bus_offset_valid = MotorCurrentOffset_InRange(bus_offset_counts);
+#endif
+    if (calibration->bus_current_enabled && !bus_offset_valid)
     {
         fail_current_offset_calibration(calibration, motor_state);
         return false;
@@ -140,5 +161,18 @@ void MotorCurrent_Update(FocState *foc)
 
 bool MotorCurrentOffsets_IsValid(const MotorConfiguration *configuration)
 {
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    /* 运行资格用当次上电范围，旧记录及产测静态范围由各自入口检查。 */
+    const MotorDeviceConfig *device = &configuration->device;
+    const float minimum_counts = AT32_STARTUP_CURRENT_OFFSET_MIN_COUNTS;
+    const float maximum_counts = AT32_STARTUP_CURRENT_OFFSET_MAX_COUNTS;
+    return device->phase_a_offset_counts >= minimum_counts &&
+           device->phase_a_offset_counts <= maximum_counts &&
+           device->phase_b_offset_counts >= minimum_counts &&
+           device->phase_b_offset_counts <= maximum_counts &&
+           device->phase_c_offset_counts >= minimum_counts &&
+           device->phase_c_offset_counts <= maximum_counts;
+#else
     return MotorDeviceOffsets_InRange(&configuration->device);
+#endif
 }

@@ -1,6 +1,7 @@
 /* 核心接口替换性测试：无真实业务处理器、无 HAL、无硬件动作。 */
 #include <assert.h>
 #include <stdio.h>
+#include "motor_fault_codes.h"
 #include "yg_protocol.h"
 #include <limits.h>
 #include <math.h>
@@ -22,18 +23,15 @@ static void configuration_handler(void *context,
     {
         assert(request->version == 1U && request->model == 3U && request->node == 6U &&
                request->flags == 1U);
-        assert(request->revision == 0x12345678U && request->speed_mrad_s == 1000 &&
-               request->thermal[0] == 3000);
+        assert(request->revision == 0x12345678U && request->speed_mrad_s == 1000);
     }
-    *reply = (ProtocolMotorConfigurationReply){
-        .status = PROTOCOL_OK,
-        .version = 1U,
-        .model = 3U,
-        .node = 6U,
-        .flags = 9U,
-        .revision = 0x12345678U,
-        .speed_mrad_s = 1000,
-        .thermal = {3000, 7000, 65000, 800000, 700000, 1000000, 500000}};
+    *reply = (ProtocolMotorConfigurationReply){.status = PROTOCOL_OK,
+                                               .version = 1U,
+                                               .model = 3U,
+                                               .node = 6U,
+                                               .flags = 9U,
+                                               .revision = 0x12345678U,
+                                               .speed_mrad_s = 1000};
     if (request->operation == 1U)
     {
         reply->revision = 1U;
@@ -55,11 +53,6 @@ static void configuration_service_boundaries(void)
     uint8_t payload[40] = {1U, 3U, 6U, 1U};
     YgProtocol_WriteU32Le(payload + 4U, 0x12345678U);
     YgProtocol_WriteU32Le(payload + 8U, 1000U);
-    const int32_t thermal[] = {3000, 7000, 65000, 800000, 700000, 1000000, 500000};
-    for (unsigned i = 0; i < 7U; ++i)
-    {
-        YgProtocol_WriteU32Le(payload + 12U + i * 4U, (uint32_t)thermal[i]);
-    }
     ProtocolExchange exchange = {.request = {.version = YG_PROTOCOL_VERSION,
                                              .flags = YG_PROTOCOL_FLAGS_ACK_REQUEST,
                                              .source_node = 2U,
@@ -80,6 +73,14 @@ static void configuration_service_boundaries(void)
     assert(handle_command(&endpoint, &exchange) == YG_PROTOCOL_OK && exchange.reply.data[0] == 4U);
     assert(contract_configuration_calls == 0U);
     payload[3] = 1U;
+    for (unsigned i = 12U; i < 40U; ++i)
+    {
+        payload[i] = 1U;
+        assert(handle_command(&endpoint, &exchange) == YG_PROTOCOL_OK &&
+               exchange.reply.data[0] == 4U);
+        assert(contract_configuration_calls == 0U);
+        payload[i] = 0U;
+    }
     assert(handle_command(&endpoint, &exchange) == YG_PROTOCOL_OK && exchange.reply.length == 12U);
     assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 1U && exchange.reply.data[10] == 6U);
     exchange.request.message_type = PROTOCOL_READ_MOTOR_CONFIGURATION;
@@ -88,12 +89,12 @@ static void configuration_service_boundaries(void)
     payload[0] = 1U;
     assert(handle_command(&endpoint, &exchange) == YG_PROTOCOL_OK && exchange.reply.length == 44U);
     assert(exchange.reply.data[5] == 3U && exchange.reply.data[6] == 6U &&
-           YgProtocol_ReadU32Le(exchange.reply.data + 16U) == 3000U);
+           YgProtocol_ReadU32Le(exchange.reply.data + 16U) == 0U);
     const uint8_t golden_read[] = {0x00U, 0x00U, 0x00U, 0x00U, 0x01U, 0x03U, 0x06U, 0x09U, 0x78U,
-                                   0x56U, 0x34U, 0x12U, 0xe8U, 0x03U, 0x00U, 0x00U, 0xb8U, 0x0bU,
-                                   0x00U, 0x00U, 0x58U, 0x1bU, 0x00U, 0x00U, 0xe8U, 0xfdU, 0x00U,
-                                   0x00U, 0x00U, 0x35U, 0x0cU, 0x00U, 0x60U, 0xaeU, 0x0aU, 0x00U,
-                                   0x40U, 0x42U, 0x0fU, 0x00U, 0x20U, 0xa1U, 0x07U, 0x00U};
+                                   0x56U, 0x34U, 0x12U, 0xe8U, 0x03U, 0x00U, 0x00U, 0U,    0U,
+                                   0U,    0U,    0U,    0U,    0U,    0U,    0U,    0U,    0U,
+                                   0U,    0U,    0U,    0U,    0U,    0U,    0U,    0U,    0U,
+                                   0U,    0U,    0U,    0U,    0U,    0U,    0U,    0U};
     assert(memcmp(exchange.reply.data, golden_read, sizeof(golden_read)) == 0);
     payload[1] = 1U;
     assert(handle_command(&endpoint, &exchange) == YG_PROTOCOL_OK && exchange.reply.data[0] == 4U);
@@ -190,6 +191,51 @@ static void service_boundaries(void)
     assert(exchange.reply.data[0] == 2U);
 }
 
+static void fault_code_contract(void)
+{
+    /* 共享定义可独立于板型和业务头使用；最高位不能被枚举宽度截断。 */
+    assert(sizeof(MotorFaultCode) == sizeof(uint32_t));
+    assert((MotorFaultCode)UINT32_MAX == UINT32_MAX);
+    assert(MOTOR_FAULT_NONE == 0U);
+    assert(MOTOR_FAULT_UNKNOWN == 0x80000000U && PROTOCOL_FAULT_UNKNOWN == MOTOR_FAULT_UNKNOWN);
+    assert(MOTOR_FAULT_KNOWN_MASK == 0x03FF2567U);
+    assert(MOTOR_FAULT_RETIRED_MASK == 0x1C00DA98U &&
+           PROTOCOL_FAULT_RETIRED_MASK == MOTOR_FAULT_RETIRED_MASK);
+    assert(PROTOCOL_FAULT_WIRE_MASK == (MOTOR_FAULT_KNOWN_MASK | MOTOR_FAULT_UNKNOWN));
+    const struct
+    {
+        MotorFaultCode internal;
+        uint32_t wire;
+    } codes[] = {{MOTOR_FAULT_OVERCURRENT, PROTOCOL_FAULT_OVERCURRENT},
+                 {MOTOR_FAULT_OVERVOLTAGE, PROTOCOL_FAULT_OVERVOLTAGE},
+                 {MOTOR_FAULT_UNDERVOLTAGE, PROTOCOL_FAULT_UNDERVOLTAGE},
+                 {MOTOR_FAULT_ENCODER, PROTOCOL_FAULT_ENCODER},
+                 {MOTOR_FAULT_CAN_DISCONNECTED, PROTOCOL_FAULT_CAN_DISCONNECTED},
+                 {MOTOR_FAULT_SENSORLESS, PROTOCOL_FAULT_SENSORLESS},
+                 {MOTOR_FAULT_INVALID_PARAMETERS, PROTOCOL_FAULT_INVALID_PARAMETERS},
+                 {MOTOR_FAULT_ENCODER_NOT_CALIBRATED, PROTOCOL_FAULT_ENCODER_NOT_CALIBRATED},
+                 {MOTOR_FAULT_BUS_OVERCURRENT, PROTOCOL_FAULT_BUS_OVERCURRENT},
+                 {MOTOR_FAULT_MOTOR_OVERTEMPERATURE, PROTOCOL_FAULT_MOTOR_OVERTEMPERATURE},
+                 {MOTOR_FAULT_CURRENT_OFFSET, PROTOCOL_FAULT_CURRENT_OFFSET},
+                 {MOTOR_FAULT_PHASE_RESISTANCE, PROTOCOL_FAULT_PHASE_RESISTANCE},
+                 {MOTOR_FAULT_PHASE_INDUCTANCE, PROTOCOL_FAULT_PHASE_INDUCTANCE},
+                 {MOTOR_FAULT_FRICTION_IDENTIFICATION, PROTOCOL_FAULT_FRICTION_IDENTIFICATION},
+                 {MOTOR_FAULT_COGGING_CALIBRATION, PROTOCOL_FAULT_COGGING_CALIBRATION},
+                 {MOTOR_FAULT_LINEAR_HALL_CALIBRATION, PROTOCOL_FAULT_LINEAR_HALL_CALIBRATION},
+                 {MOTOR_FAULT_CALIBRATION_STORAGE, PROTOCOL_FAULT_CALIBRATION_STORAGE},
+                 {MOTOR_FAULT_CALIBRATION_OVERSPEED, PROTOCOL_FAULT_CALIBRATION_OVERSPEED}};
+    assert(sizeof(codes) / sizeof(codes[0]) == 18U);
+    uint32_t seen = 0U;
+    for (unsigned i = 0U; i < sizeof(codes) / sizeof(codes[0]); ++i)
+    {
+        assert(codes[i].internal == codes[i].wire);
+        assert(codes[i].internal != 0U && (codes[i].internal & (codes[i].internal - 1U)) == 0U);
+        assert((seen & codes[i].internal) == 0U);
+        seen |= codes[i].internal;
+    }
+    assert(seen == MOTOR_FAULT_KNOWN_MASK);
+}
+
 static void numeric_boundaries(void)
 {
     assert(test_reset_protocol(3U));
@@ -203,10 +249,43 @@ static void numeric_boundaries(void)
     assert(encode_feedback_reply(&endpoint, &request, PROTOCOL_RESULT_OK, &response) ==
            YG_PROTOCOL_INVALID_FIELD);
     s_test_motor_status.mode = 0U;
-    s_test_motor_status.faults = 0x40000U;
-    assert(encode_feedback_reply(&endpoint, &request, PROTOCOL_RESULT_OK, &response) ==
-           YG_PROTOCOL_INVALID_FIELD);
-    assert(response.length == 2U && YgProtocol_ReadU16Le(response.data) == 0x1234U);
+    /* 所有退役位及保留的 29、30 位均不得重新封包。 */
+    const uint32_t reserved_faults[] = {0x200U,
+                                        0x08000000U,
+                                        0x08000201U,
+                                        0x8000U,
+                                        0x02008000U,
+                                        0x8U,
+                                        0x1000U,
+                                        0x04000000U,
+                                        0x10U,
+                                        0x80U,
+                                        0x800U,
+                                        0x4000U,
+                                        0x10000000U,
+                                        0x20000000U,
+                                        0x40000000U,
+                                        0x20000200U,
+                                        0xC0000001U,
+                                        0x1C00DA99U};
+    for (unsigned i = 0U; i < sizeof(reserved_faults) / sizeof(reserved_faults[0]); ++i)
+    {
+        s_test_motor_status.faults = reserved_faults[i];
+        assert(encode_feedback_reply(&endpoint, &request, PROTOCOL_RESULT_OK, &response) ==
+               YG_PROTOCOL_INVALID_FIELD);
+        assert(response.length == 2U && YgProtocol_ReadU16Le(response.data) == 0x1234U);
+    }
+
+    /* 现行有效位保持原号，UNKNOWN 与其他合法故障组合可通过入口。 */
+    const uint32_t valid_faults[] = {0x00020000U, 0x02010000U, 0x80000000U, 0x83FF2567U};
+    for (unsigned i = 0U; i < sizeof(valid_faults) / sizeof(valid_faults[0]); ++i)
+    {
+        s_test_motor_status.faults = valid_faults[i];
+        assert(encode_feedback_reply(&endpoint, &request, PROTOCOL_RESULT_OK, &response) ==
+               YG_PROTOCOL_OK);
+        assert(response.length == 45U &&
+               YgProtocol_ReadU32Le(response.data + 4U) == valid_faults[i]);
+    }
 }
 
 static void full_feedback_snapshot(void)
@@ -244,7 +323,7 @@ static void full_feedback_vector(void)
     ProtocolFeedback feedback = {
         .result = 0U,
         .correlated_seq = 0x1234U,
-        .fault_code = 0x01020304U,
+        .fault_code = 0x01020104U,
         .reference_position_mrad = 1000,
         .actual_position_mrad = -2000,
         .reference_speed_mrad_s = 3000,
@@ -254,7 +333,6 @@ static void full_feedback_vector(void)
         .bus_current_mA = 1500,
         .reference_iq_mA = -1200,
         .actual_iq_mA = 1100,
-        .mcu_temperature_centi_c = 2534,
         .motor_temperature_centi_c = INT16_MIN,
         .v_q_mV = 5000,
         .v_d_mV = -250,
@@ -265,9 +343,9 @@ static void full_feedback_vector(void)
     ProtocolResponse encoded_response = {0};
     uint8_t *encoded = encoded_response.data;
     static const uint8_t golden[PROTOCOL_FEEDBACK_SIZE] = {
-        0x00, 0x00, 0x34, 0x12, 0x04, 0x03, 0x02, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x30, 0xF8, 0xFF,
-        0xFF, 0xB8, 0x0B, 0x00, 0x00, 0x60, 0xF0, 0xFF, 0xFF, 0xFF, 0x0D, 0x60, 0x09, 0xDC, 0x05,
-        0x50, 0xFB, 0x4C, 0x04, 0xE6, 0x09, 0x00, 0x80, 0x88, 0x13, 0x06, 0xFF, 0x03, 0x06, 0x03,
+        0x00, 0x00, 0x34, 0x12, 0x04, 0x01, 0x02, 0x01, 0xE8, 0x03, 0x00, 0x00, 0x30, 0xF8, 0xFF,
+        0xFF, 0xB8, 0x0B, 0x00, 0x00, 0x60, 0xF0, 0xFF, 0xFF, 0xFF, 0x0C, 0x60, 0x09, 0xDC, 0x05,
+        0x50, 0xFB, 0x4C, 0x04, 0x00, 0x80, 0x00, 0x80, 0x88, 0x13, 0x06, 0xFF, 0x03, 0x06, 0x03,
     };
     assert(encode_motor_feedback(&feedback, &encoded_response) == YG_PROTOCOL_OK);
     assert(memcmp(encoded, golden, sizeof(golden)) == 0);
@@ -294,8 +372,21 @@ static void full_feedback_vector(void)
     assert(decoded.message_type == 124U && decoded.sequence == 7U &&
            decoded.payload_length == sizeof(golden) &&
            memcmp(decoded.payload, golden, sizeof(golden)) == 0);
+    feedback.valid_bits = 0xFDFFU;
+    memcpy(state_golden, golden, sizeof(golden));
+    state_golden[25] = 0x8CU;
+    assert(encode_motor_feedback(&feedback, &encoded_response) == YG_PROTOCOL_OK);
+    assert(memcmp(encoded, state_golden, sizeof(state_golden)) == 0);
+    /* 所有告警组合均清除退役位，仅外环位保留。 */
+    for (uint16_t warnings = 0U; warnings < 16U; ++warnings)
+    {
+        feedback.valid_bits = 0x0DFFU | (uint16_t)(warnings << 12U);
+        assert(encode_motor_feedback(&feedback, &encoded_response) == YG_PROTOCOL_OK);
+        assert(YgProtocol_ReadU16Le(encoded + 24U) == (0x0CFFU | ((warnings & 8U) << 12U)));
+        assert((int16_t)YgProtocol_ReadU16Le(encoded + 34U) == INT16_MIN);
+    }
     memset(encoded, 0xA5, PROTOCOL_FEEDBACK_SIZE);
-    feedback.valid_bits = 0x1000U;
+    feedback.node_id = 0U;
     assert(encode_motor_feedback(&feedback, &encoded_response) == YG_PROTOCOL_INVALID_FIELD);
     for (size_t index = 0U; index < PROTOCOL_FEEDBACK_SIZE; ++index)
     {
@@ -507,6 +598,7 @@ static void parameter_and_output_contract(void)
 
 void yg_protocol_contract_test(void)
 {
+    fault_code_contract();
     parameter_and_output_contract();
     service_boundaries();
     configuration_service_boundaries();

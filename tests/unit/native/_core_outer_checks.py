@@ -41,7 +41,7 @@ def run_case(case: str, args: argparse.Namespace, board: int) -> None:
     if case == "runtime":
         # 运行检查链接真实位置核心；配置/拒绝检查使用明确的边界桩。
         text = fixture_text
-        for name in ("PositionCascade_Reset", "PositionCascade_UpdateControlLimited"):
+        for name in ("PositionCascade_Reset", "PositionCascade_UpdateControl"):
             text = text.replace(function_source(text, name), "")
         text = text.replace("unsigned resets = s_resets;", "")
         text = text.replace(

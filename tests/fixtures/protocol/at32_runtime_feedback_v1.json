@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "app_version_min": "1.10.2",
+  "hardware": 2,
+  "request_type": 108,
+  "feedback_type": 124,
+  "byte_order": "little",
+  "vectors": [
+    {
+      "name": "runtime_fast_stalled",
+      "fault_bits": 4096,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000000100000000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    },
+    {
+      "name": "runtime_electrical_invalid",
+      "fault_bits": 4096,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000000100000000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    },
+    {
+      "name": "runtime_ntc_invalid",
+      "fault_bits": 4096,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000000100000000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    },
+    {
+      "name": "runtime_outer_delay",
+      "fault_bits": 4096,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000000100000000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    },
+    {
+      "name": "all_runtime_latches",
+      "fault_bits": 4096,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000000100000000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    },
+    {
+      "name": "physical_and_runtime_latches",
+      "fault_bits": 200711,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000007100300000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    }
+  ]
+}

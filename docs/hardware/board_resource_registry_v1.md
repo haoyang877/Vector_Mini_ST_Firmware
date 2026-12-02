@@ -1,6 +1,6 @@
 # YG-ESC-板卡资源与适配电机配置
 
-更新：2026-10-23。统一记录 Vector Mini ST 和 AT32F456的资源及适配电机。
+更新于 2026-12-02。统一记录 Vector Mini ST 和 AT32F456 的资源及适配电机。
 
 适配对象、修改边界和后置事项
 本表登记资源和参数，不以型号已列出表示完整APP或实机验收通过。
@@ -24,15 +24,15 @@
 | W相PWM（上 / 下桥） | PA10 / PB1，CH3 / CH3N | PA11 / PB4，CH4 / CH4C |
 | ADC触发 / 监督时基 | TIM1_CH4 / TIM7，2kHz | TMR1_CH1 / TMR6，2kHz |
 | 三相电流ADC | PA5、PA6、PC4 / ADC2 | PA0、PA1、PA2 / ADC1 |
-| 母线电压ADC | PA4 / ADC2 | PA3 / ADC2 通道3 |
+| 母线电压ADC | PA4 / ADC2 | PA3 / ADC1 注入序列第 4 路 |
 | 母线电流ADC | 无独立采样 | PA4 / ADC2 |
 | 电机温度ADC | PA3预留，当前未用 | PA7 / ADC2 |
-| MCU温度 | ADC1内部温度及VREF | ADC1内部温度及VREF原码；物理量仍需实板校准 |
+| 模拟供电电压 | ADC1 注入序列 rank 1 采样 VREFINT，用于换算 VDDA | 未启用片内参考电压采样 |
 | 电机编码器SPI | SPI2；CS/SCK/MISO/MOSI：PB12/13/14/15 | SPI2；CS/SCK/MISO/MOSI：PB12/13/14/15 |
 | 输出端反馈资源 | SPI1：PB3/4/5，CS：PC11，未启用 | PA5、PA6 / ADC2，两路sin/cos |
 | CAN引脚 / 速率 | RX：PB8，TX：PB9；500K/2M | RX：PB8，TX：PB9；1M/5M |
 | UART资源 | TX：PB6，RX：PB7，驱动已移除 | TX：PA15，RX：PB3，未启用 |
-| DMA当前用途 | 无，RGB已移除 | DMA1_CH2：辅助ADC；CH3：内部温度/VREF；DMA2_CH1/2：SPI2 RX/TX |
+| DMA当前用途 | 无，RGB已移除 | DMA2 CH1/CH2 用于 SPI2 RX/TX，ADC 直接读取结果寄存器 |
 | SWD | PA13 / PA14 | PA13 / PA14 |
 | LED 硬件焊盘 | PA15红、PC10绿；PA2：RGB，驱动已移除 | APP 使用 PC13 红、PC14 蓝；PB5/PB6 双色灯未启用 |
 | 栅极驱动 / MOS | FD6288Q / CSD18540Q5B | FD6288Q / WSD6035DN33 |
@@ -63,7 +63,7 @@
 | 短时电流（幅值） | **7A**，时长待确认 | 约10.61A、30s | 同5708 | 暂同HT |
 | 电机轴最高转速 | **300rpm** | 2500rpm | 同5708 | 暂同HT |
 | 电流环默认带宽 | **1kHz** | **1kHz** | **1kHz** | **1kHz** |
-| 完整APP默认配置 | 无阻尼环配置 | YAW 须提供有效热参数 | PITCH 须提供有效热参数 | 未纳入当前工程 |
+| 完整APP默认配置 | 无阻尼环配置 | YAW 轴预设 | PITCH 轴预设 | 未纳入当前工程 |
 
 AT32 产品镜像由本板参数记录选择轴预设。PITCH 使用 YQ-5740，YAW 沿用 YQ-5708 的 40:1 预设。
 YQ-5740复用5708电气参数。YQ-8116全部继承值均为暂定。

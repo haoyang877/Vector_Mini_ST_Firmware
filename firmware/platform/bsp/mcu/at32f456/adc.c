@@ -223,15 +223,19 @@ float BspAdc_ReadChannel(BspAdcChannel channel)
 #if BSP_ENABLED_MOTOR_TEMPERATURE
     case BSP_ADC_MOTOR_TEMPERATURE:
     {
-        if (counts == 0.0f || counts >= CURRENT_SENSE_PROFILE_ADC_MAX_COUNTS)
+        if (counts < AT32_MOTOR_NTC_RAIL_MARGIN_COUNTS ||
+            counts > CURRENT_SENSE_PROFILE_ADC_MAX_COUNTS - AT32_MOTOR_NTC_RAIL_MARGIN_COUNTS)
         {
             return NAN;
         }
         float resistance_ohm =
             BSP_ADC_NTC_PULLDOWN_OHM * (CURRENT_SENSE_PROFILE_ADC_MAX_COUNTS - counts) / counts;
-        return 1.0f / (1.0f / 298.15f +
-                       logf(resistance_ohm / BSP_ADC_NTC_R25_OHM) / BSP_ADC_NTC_BETA_K) -
-               273.15f;
+        float temperature_c = 1.0f / (1.0f / 298.15f + logf(resistance_ohm / BSP_ADC_NTC_R25_OHM) /
+                                                           BSP_ADC_NTC_BETA_K) -
+                              273.15f;
+        return temperature_c >= AT32_MOTOR_NTC_MIN_C && temperature_c <= AT32_MOTOR_NTC_MAX_C
+                   ? temperature_c
+                   : NAN;
     }
 #endif
     default:

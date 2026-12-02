@@ -115,7 +115,6 @@ impl HostApp {
                 flags: 1,
                 revision: 1,
                 speed_rad_s: 10.0,
-                thermal: [0.0; 7],
             }),
             motor_state: if scene == Scenario::Running { 6 } else { 5 },
             mode: if scene == Scenario::Running {

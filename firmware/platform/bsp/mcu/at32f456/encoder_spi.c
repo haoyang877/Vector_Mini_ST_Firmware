@@ -4,11 +4,14 @@
  */
 #include "../../bsp_internal.h"
 #include "bsp_encoder.h"
+#include "bsp_system.h"
 #include "at32f45x.h"
 #include "mcu_resources.h"
 #include <stddef.h>
 
 #define MT6835_FRAME_WORD_COUNT 3U
+/* SPI2 为 APB1/32，APB1 与内核同频。给 48 位帧两倍线时完成 DMA 和 SPI。 */
+#define MT6835_TRANSFER_TIMEOUT_CYCLES (2U * MT6835_FRAME_WORD_COUNT * 16U * 32U)
 
 /* 位域按AT32小端半字的低位到高位声明；SPI仍从每个半字的最高位发送。 */
 /** @brief 发送命令、寄存器地址，再发送两个空半字以读回数据。 */
@@ -38,8 +41,10 @@ typedef char Mt6835RxFrameLayoutCheck[(sizeof(Mt6835RxFrame) == 6U &&
                                           ? 1
                                           : -1];
 
-volatile Mt6835TxFrame s_encoder_tx;
-volatile Mt6835RxFrame s_encoder_rx;
+static volatile Mt6835TxFrame s_encoder_tx = {.command = 0xAU, .address = 0x003U};
+static volatile Mt6835RxFrame s_encoder_rx;
+static uint32_t s_encoder_started_cycles;
+static uint32_t s_encoder_completed_frame = UINT32_MAX;
 
 void McuEncoder_Init(void)
 {
@@ -102,6 +107,7 @@ void McuEncoder_Init(void)
     dmamux_enable(MCU_ENCODER_DMA, TRUE);
     dmamux_init(MCU_ENCODER_RX_DMA_MUX, MCU_ENCODER_RX_DMA_REQUEST);
     dmamux_init(MCU_ENCODER_TX_DMA_MUX, MCU_ENCODER_TX_DMA_REQUEST);
+    BspSystem_StartCycleCounter();
 }
 
 /* 保持MT6835片选建立/保持时间，不使用计时器或超时状态。 */
@@ -115,42 +121,78 @@ static void chip_select_delay(void)
 
 void BspEncoder_Begin(void)
 {
-    s_encoder_tx = (Mt6835TxFrame){.command = 0xAU, .address = 0x003U, .dummy = {0U, 0U}};
     MCU_ENCODER_DMA->clr = MCU_ENCODER_DMA_CLEAR_MASK;
     MCU_ENCODER_RX_DMA_CHANNEL->dtcnt = MT6835_FRAME_WORD_COUNT;
     MCU_ENCODER_TX_DMA_CHANNEL->dtcnt = MT6835_FRAME_WORD_COUNT;
     BSP_ENCODER_GPIO_PORT->clr = 1U << BSP_ENCODER_CS_PIN;
     chip_select_delay();
     __DMB();
+    s_encoder_started_cycles = BspSystem_CycleCount();
     MCU_ENCODER_RX_DMA_CHANNEL->ctrl |= 1U;
     MCU_ENCODER_SPI->ctrl2 |= 1U;
     MCU_ENCODER_TX_DMA_CHANNEL->ctrl |= 1U;
     MCU_ENCODER_SPI->ctrl2 |= 2U;
 }
 
+/* 从 ANGLE[20] 到 STATUS[0]，CRC-8 0x07，初值 0。 */
+bool BspEncoder_FrameValid(uint32_t frame)
+{
+    if ((frame & 0x700U) != 0U)
+    {
+        return false;
+    }
+    static const uint8_t s_crc_nibble[16] = {
+        0, 7, 14, 9, 28, 27, 18, 21, 56, 63, 54, 49, 36, 35, 42, 45};
+    uint8_t crc = 0U;
+    for (int shift = 28; shift >= 8; shift -= 4)
+    {
+        crc = (uint8_t)((crc << 4U) ^ s_crc_nibble[(crc >> 4U) ^ ((frame >> shift) & 15U)]);
+    }
+    return crc == (uint8_t)frame;
+}
+
 uint32_t BspEncoder_ReadAngle(BspEncoderResolution resolution)
 {
-    while (MCU_ENCODER_RX_DMA_CHANNEL->dtcnt != 0U)
+    bool timed_out = false;
+    while (MCU_ENCODER_RX_DMA_CHANNEL->dtcnt != 0U ||
+           (MCU_ENCODER_SPI->sts & SPI_I2S_BF_FLAG) != 0U)
     {
-    }
-    while ((MCU_ENCODER_SPI->sts & SPI_I2S_BF_FLAG) != 0U)
-    {
+        if (BspSystem_CycleCount() - s_encoder_started_cycles >= MT6835_TRANSFER_TIMEOUT_CYCLES)
+        {
+            timed_out = true;
+            break;
+        }
     }
     MCU_ENCODER_SPI->ctrl2 &= ~3U;
     MCU_ENCODER_TX_DMA_CHANNEL->ctrl &= ~1U;
     MCU_ENCODER_RX_DMA_CHANNEL->ctrl &= ~1U;
+    if (timed_out)
+    {
+        spi_enable(MCU_ENCODER_SPI, FALSE);
+        /* 按顺序清除可能留下的接收数据及溢出标志，下一拍重新启用 DMA。 */
+        (void)MCU_ENCODER_SPI->dt;
+        (void)MCU_ENCODER_SPI->sts;
+    }
     chip_select_delay();
     BSP_ENCODER_GPIO_PORT->scr = 1U << BSP_ENCODER_CS_PIN;
-    if (resolution == BSP_ENCODER_21BIT)
+    if (timed_out)
     {
-        return ((uint32_t)s_encoder_rx.angle_high << 5U) | s_encoder_rx.angle_low;
+        spi_enable(MCU_ENCODER_SPI, TRUE);
+        s_encoder_completed_frame = UINT32_MAX;
+        return BSP_ENCODER_ANGLE_INVALID;
     }
-    /* 控制环继续使用高16位；两种格式均未检查状态或CRC。 */
-    return s_encoder_rx.angle_high;
+    uint32_t frame = ((uint32_t)s_encoder_rx.angle_high << 16U) |
+                     ((uint32_t)s_encoder_rx.angle_low << 11U) |
+                     ((uint32_t)s_encoder_rx.status << 8U) | s_encoder_rx.crc;
+    s_encoder_completed_frame = frame;
+    if (!BspEncoder_FrameValid(frame))
+    {
+        return BSP_ENCODER_ANGLE_INVALID;
+    }
+    return frame >> (resolution == BSP_ENCODER_21BIT ? 11U : 16U);
 }
 
 uint32_t BspEncoder_ReadCompletedFrame(void)
 {
-    return ((uint32_t)s_encoder_rx.angle_high << 16U) | ((uint32_t)s_encoder_rx.angle_low << 11U) |
-           ((uint32_t)s_encoder_rx.status << 8U) | s_encoder_rx.crc;
+    return s_encoder_completed_frame;
 }

@@ -26,7 +26,7 @@ BSP 统一管理实际使用的时钟、看门狗、ADC、GPIO、PWM、SPI、DMA
 | PWM | void 直接设置占空比和启停；不验证许可、不限幅、不锁存故障 |
 | PWM 查询 | 直接读取六路通道位，不把主输出位作为通道关相证据 |
 | 编码器 | void Begin 与 uint32_t ReadAngle；显式选择16/21位单圈计数，控制环用16位；无方向/LUT/零位修正 |
-| 编码器等待 | 控制角度读取不验证CRC、状态或超时；AT32另有已完成帧读取供前台诊断，不能混作控制准入 |
+| 编码器完成 | AT32 在有界等待后核对 MT6835 状态与 CRC，失败返回无效角度；STM32G4 沿用原硬件等待 |
 | CAN | void Start；bool 收发与忙/完成查询；不提供软件票据、恢复或取消 |
 | Flash | 固定记录区，前台关相擦写、回读、失败后禁止不确定重试 |
 
@@ -84,7 +84,7 @@ BspPwm_SelectPhases仅在已许可的相电阻会话、占空比均为中点且�
 
 [bsp_system.h](../../firmware/platform/bsp/include/bsp_system.h) 提供毫秒时基、监督/SysTick处理、
 UID、生产身份、复位、临界区、内存屏障和32位比较交换。
-AT32另提供状态灯、PendSV外环请求和CPU周期计数；这些条件接口不能套用到所有板型。
+AT32另提供状态灯、PendSV外环请求和CPU周期计数；调用方按板型能力选择。周期计数接口声明不依赖应用配置包含顺序，当前仅AT32提供实现，正式APP与台架均可使用。
 
 `EnterControlCritical` 仅隔离低频监督，允许ADC和采样DMA抢占，不能保护快环拥有的数据。
 `EnterCritical` 保存PRIMASK并须配对恢复。普通运行不得用全局屏蔽包住通信、等待或整个业务流程。
@@ -121,9 +121,9 @@ NTC硬件触发频率和应用消费频率不同；完整通道、时序、0.4 V
 [bsp_encoder.h](../../firmware/platform/bsp/include/bsp_encoder.h) 提供成对的
 `BspEncoder_Begin`、`BspEncoder_ReadAngle(BspEncoderResolution)`，后者返回 `uint32_t`。
 16位表示65536 counts/圈，21位表示2097152 counts/圈；当前控制算法选择16位。
-角度读取等待硬件传输完成，但不验证CRC/状态，不设置超时，不应用方向、零位或LUT。
-AT32的 `BspEncoder_ReadCompletedFrame` 取得同一已完成SPI帧，用于前台诊断；
-这不等于控制读取增加了传感器诊断。调用时机与位布局见[编码器链路](encoder_chain_v1.md)。
+AT32 控制读取有界等待并检验 MT6835 完整帧，错误返回 `BSP_ENCODER_ANGLE_INVALID`。
+`BspEncoder_ReadCompletedFrame` 供硬件检查读取同一帧。方向、零位与 LUT 的处理归电机反馈层。
+调用时机与位布局见[编码器链路](encoder_chain_v1.md)。
 
 ### CAN帧
 
@@ -151,7 +151,7 @@ TrySend成功表示硬件接受，不代表物理发送完成；升级交接另�
 | 功能 | AT32F456 | STM32G431 |
 | --- | --- | --- |
 | 快ADC | ADC1三相电流和末路PA3母线电压，均四倍累加；ADC2单次采母线电流及Hall | ADC2三相电流和母线电压，均四倍累加 |
-| 辅助ADC | ADC2普通组采NTC；片内温度不启用 | ADC1采片内温度与VREF |
+| 辅助ADC | ADC2普通组采NTC；片内温度不启用 | ADC1仅采VREFINT |
 | 编码器 | MT6835，SPI2/DMA | TLE5012B，SPI2三线换向 |
 | PWM | TMR1 CH2/3/4，CH1触发ADC | TIM1 CH1/2/3，CH4触发ADC |
 | CAN | CAN1 PTB/RX FIFO | FDCAN1消息RAM/FIFO |
@@ -176,7 +176,7 @@ TrySend成功表示硬件接受，不代表物理发送完成；升级交接另�
 `BSP_SUPPORTED_*`描述实际硬件与驱动，`BSP_ENABLED_*`选择构建功能。
 不可用数值返回NaN，其他返回值遵循所属头文件；不能统一假设为NOT_SUPPORTED。
 AT32具备独立母线电流、NTC与Hall输入，STM32无对应外部传感器；
-STM32提供片内温度/VREF，AT32当前不启用片内温度。能力不等于样本有效、标定完成或功率许可。
+STM32提供VREFINT，两板当前均不启用片内温度。能力不等于样本有效、标定完成或功率许可。
 
 CAN的TrySend成功只表示接受，IsTransmitComplete才表示最近一帧物理发送完成。
 升级握手在通信层等待同一事务回复完成；BSP不实现业务票据、重发、取消和自动恢复。

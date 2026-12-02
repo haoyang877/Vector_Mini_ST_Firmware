@@ -46,7 +46,6 @@ typedef struct
     MotorOuterLoop outer;
     MotorStateMachine state_machine;
     MotorCalibration calibration;
-    volatile McuTemperatureTelemetry temperature;
     MotorTemperatureTelemetry motor_temperature;
     MotorOutputTelemetry output_feedback;
     MotorPositionPlan position_work;
@@ -138,7 +137,7 @@ void MotorAxis_SupervisorTick(MotorAxis *axis);
 void MotorAxis_OuterTick(MotorAxis *axis);
 
 /**
- * @brief 外环超过一个更新周期时锁存时序故障并立即关闭 PWM，仅 ADC 快拍调用。
+ * @brief AT32 的 ADC 派发发现外环未完成时记录延期告警。
  * @param axis 调用方持有的实例状态。
  */
 void MotorAxis_OuterOverrun(MotorAxis *axis);

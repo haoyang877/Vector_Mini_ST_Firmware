@@ -10,7 +10,6 @@
 #include "foc.h"
 #include "foc_internal.h"
 #include "reference_type.h"
-#include "motor_thermal_control.h"
 #include "application_config.h"
 
 void Foc_RunCurrent_Reference(
@@ -80,7 +79,7 @@ static void test_voltage_law(void)
 {
     MotorConfiguration configuration = {0};
     configuration.application.current_limit_a = 3.0f;
-    MotorControlState motor = {.thermal_current_limit_a = 3.0f};
+    MotorControlState motor = {0};
     FocState foc = {.bus_voltage_filtered_v = 29.0f, .phase_current_a = {0.2f, -0.1f, -0.1f}};
     foc.id_pi.integral_output = 0.7f;
     foc.iq_pi.integral_output = -0.3f;
@@ -126,7 +125,7 @@ static void test_prepare_output_boundary(void)
     config.application.current_limit_a = 3.0f;
     config.model.id_kp = config.model.iq_kp = 0.2f;
     config.model.id_ki = config.model.iq_ki = 0.1f;
-    MotorControlState expected_motor = {.thermal_current_limit_a = 3.0f};
+    MotorControlState expected_motor = {0};
     MotorControlState actual_motor = expected_motor;
     FocState expected = {.bus_voltage_filtered_v = 29.0f, .phase_current_a = {0.2f, -0.1f, -0.1f}};
     bind_current_configuration(&expected, &config);
@@ -154,10 +153,6 @@ static void test_prepare_output_boundary(void)
 
 int main(void)
 {
-    /* 等价比较限定在不触发新增热限制的输入，热限流另有真实入口反例。 */
-    /* 只为算法对照提供有效模型，不使用尚未确认的电机热默认值。 */
-    MotorWindingThermalConfig thermal = {3.0f, 100.0f, 65.98486785f, 0.8f, 0.7f, 1.0f, 0.5f};
-    assert(MotorThermalControl_Init(&thermal, 0U));
     unsigned compared = 0;
     const float bus[] = {24, 48, 0, -1, NAN, INFINITY, 0.0001f, 12};
     for (unsigned mode = 0; mode < 3; mode++)
@@ -169,7 +164,6 @@ int main(void)
             MotorConfiguration configuration = {0};
             MotorControlState motor = {0};
             configuration.application.current_limit_a = 100.0f;
-            motor.thermal_current_limit_a = MotorThermalControl_CurrentLimit(100.0f);
             configuration.model.id_kp = .03f * (scenario % 5);
             configuration.model.iq_kp = .05f * (scenario % 7);
             configuration.model.id_ki = .3f * (scenario % 6);

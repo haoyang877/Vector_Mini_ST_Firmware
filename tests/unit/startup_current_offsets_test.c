@@ -18,7 +18,6 @@
 #include "control_math.h"
 #include "bsp_pwm.h"
 #include "motor_axis.h"
-#include "motor_thermal_control.h"
 #include "bsp_system.h"
 #include "application_config.h"
 #include "parameter_record.h"
@@ -37,6 +36,7 @@ static float simulated_bus_voltage_v = 30.0f;
 static unsigned current_reads, state_initializations;
 static unsigned fast_frame_reads;
 static bool frame_available = true;
+static bool encoder_frame_available = true;
 static unsigned observer_calls, progress_calls, protection_calls, control_calls;
 static MotorCalibrationType simulated_calibration_type = MOTOR_CALIBRATION_NONE;
 static MotorTaskResult simulated_calibration_outcome;
@@ -65,10 +65,6 @@ float Encoder_GetMechVelContinuous(const EncoderState *encoder)
 }
 #endif
 
-bool Encoder_IsOnline(const EncoderState *encoder)
-{
-    return encoder->has_valid_sample;
-}
 void Param_StoreOutputEncoder(MotorAxisRecord *record,
                               const OutputEncoder *encoder,
                               const LinearHall *hall)
@@ -239,7 +235,6 @@ static void load_parameters(MotorConfiguration *configuration)
 {
     assert(configuration == &axis.configuration);
     /* 模拟已存储的不同d/q增益，确保初始化不会覆盖为编译默认值。 */
-    MotorWindingThermal_Default(&axis.configuration.model.thermal);
     axis.configuration.application.current_limit_a = 6.0f;
     axis.configuration.model.id_kp = 2.0f;
     axis.configuration.model.id_ki = 3.0f;
@@ -368,6 +363,8 @@ void Encoder_Update(EncoderState *encoder)
     record_fast_call('E');
     assert(!encoder->velocity_restart_requested);
     encoder->velocity_restart_requested = false;
+    encoder->sample_failed = !encoder_frame_available;
+    encoder->has_valid_sample |= encoder_frame_available;
 }
 void Encoder_ResetVelocity(EncoderState *encoder)
 {
@@ -384,6 +381,23 @@ uint32_t BspSystem_TimeMs(void)
     return 0U;
 #endif
 }
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+uint32_t BspSystem_CycleCount(void)
+{
+    return fast_frame_reads * (AT32_CORE_HZ / FOC_FREQ);
+}
+
+bool MotorFault_Update(MotorFaultRecovery *recovery,
+                       MotorControlState *motor,
+                       const MotorProtectionSample *sample)
+{
+    assert(sample->kind == MOTOR_PROTECTION_SAMPLE_ELECTRICAL);
+    assert(sample->value.electrical.foc == &axis.foc);
+    record_fast_call('D');
+    return false;
+}
+#endif
+
 float Encoder_GetMechPos(const EncoderState *encoder)
 {
     return encoder->mechanical_position_rad;
@@ -415,6 +429,11 @@ bool MotorStateMachine_OutputExpected(void)
     return !output_off;
 }
 
+bool MotorStateMachine_ArePhasesDisabled(const MotorStateMachine *instance)
+{
+    return BspPwm_ArePhasesDisabled();
+}
+
 static void check_fast_faults(void)
 {
     record_fast_call('F');
@@ -440,6 +459,12 @@ void MotorStateMachine_FinishFastTick(MotorStateMachine *instance,
     ++progress_calls;
     fast_fault_stop();
 }
+void BspPwm_Disable(void)
+{
+    record_fast_call('X');
+    output_off = true;
+}
+
 void BspPwm_SetDuty(float duty_a, float duty_b, float duty_c)
 {
     record_fast_call('P');
@@ -461,7 +486,9 @@ MotorTaskResult MotorControl_Step(const MotorConfiguration *configuration,
 }
 
 static const MotorAxisHardware s_board_hardware = {
-    .power = {.phases_disabled = BspPwm_ArePhasesDisabled, .set_duty = BspPwm_SetDuty},
+    .power = {.disable = BspPwm_Disable,
+              .phases_disabled = BspPwm_ArePhasesDisabled,
+              .set_duty = BspPwm_SetDuty},
     .write_record = BspFlash_Write};
 
 /* STARTUP_CURRENT_OFFSET_PRODUCTION：脚本插入真实生产体。 */
@@ -475,6 +502,8 @@ static void sample_test_currents(void)
 static void initialize(void)
 {
     axis.rotor_encoder.mechanical_velocity_rad_s = 0.0f;
+    axis.rotor_encoder.has_valid_sample = false;
+    axis.rotor_encoder.sample_failed = false;
     memset(&axis.motor, 0, sizeof(axis.motor));
     memset(&axis.foc, 0, sizeof(axis.foc));
     memset(&axis.speed_pi, 0, sizeof(axis.speed_pi));
@@ -490,7 +519,7 @@ static void initialize(void)
     current_reads = 0U;
     inject_raw = false;
     fast_frame_reads = 0U;
-    frame_available = true;
+    frame_available = encoder_frame_available = true;
     observer_calls = progress_calls = protection_calls = control_calls = 0U;
     axis.state_machine.state = MOTOR_STATE_IDLE;
     simulated_calibration_type = MOTOR_CALIBRATION_NONE;
@@ -646,7 +675,7 @@ static void test_rejections(void)
     assert(axis.motor.fault_code == MOTOR_FAULT_ENCODER);
 }
 
-static void test_idle_only(void)
+static void test_startup_offset_states(void)
 {
     for (MotorState state = MOTOR_STATE_SELF_TEST; state <= MOTOR_STATE_FAULT; ++state)
     {
@@ -657,9 +686,12 @@ static void test_idle_only(void)
             MotorAxis_SampleFast(&axis);
             MotorAxis_ControlFast(&axis);
         }
-        assert(current_reads == 0U && bus_raw_reads == 0U);
+        bool sampling = MOTOR_FIVE_PROTECTIONS_ENABLED && state == MOTOR_STATE_FAULT;
+        assert(current_reads == (sampling ? 10U : 0U));
+        assert(bus_raw_reads == (sampling ? 10U : 0U));
         assert(phase_offset_writes == 0U && bus_offset_writes == 0U);
-        assert(!axis.current_offsets.complete && axis.current_offsets.sample_count == 0U);
+        assert(!axis.current_offsets.complete &&
+               axis.current_offsets.sample_count == (sampling ? 10U : 0U));
     }
     initialize();
     for (unsigned i = 0U; i < CURRENT_OFFSET_SAMPLE_COUNT; ++i)
@@ -696,8 +728,11 @@ static void test_voltage_limits_refresh_only(void)
         PiController expected_iq = axis.foc.iq_pi;
         simulated_bus_voltage_v = voltages_v[i];
         float maximum_voltage_v = Foc_MaxVoltage(simulated_bus_voltage_v);
-        expected_id.output_min = expected_iq.output_min = -maximum_voltage_v;
-        expected_id.output_max = expected_iq.output_max = maximum_voltage_v;
+        if (!MOTOR_FIVE_PROTECTIONS_ENABLED || axis.current_offsets.complete)
+        {
+            expected_id.output_min = expected_iq.output_min = -maximum_voltage_v;
+            expected_id.output_max = expected_iq.output_max = maximum_voltage_v;
+        }
         MotorAxis_SampleFast(&axis);
         MotorAxis_ControlFast(&axis);
         assert(memcmp(&axis.foc.id_pi, &expected_id, sizeof(expected_id)) == 0);
@@ -708,8 +743,8 @@ static void test_voltage_limits_refresh_only(void)
     }
 }
 
-/* B/A/V/R/O/Z/E/F/S/W/Q/C/M/P/T依次表示事务、ADC、电压、读回、观测器、
- * 测速重置、编码器完成、故障检查、关断检查、代际、许可、控制、维护、预载、发布。 */
+/* B/A/V/D/O/E/F/S/C/P/T 分别表示 SPI 事务、ADC、电压、电气保护、观测器、
+ * 编码器完成、故障检查、关断检查、控制、预载和发布。 */
 static void expect_fast_tick_order(const char *expected)
 {
     unsigned prior_reads = fast_frame_reads;
@@ -741,33 +776,47 @@ static void prepare_fast_tick_order(MotorState state, MotorControlMode mode)
 static void test_fast_tick_order(void)
 {
     initialize();
-    expect_fast_tick_order("BAVEFSTS");
+    expect_fast_tick_order(MOTOR_FIVE_PROTECTIONS_ENABLED ? "BAVDEFSTS" : "BAVEFSTS");
 
     prepare_fast_tick_order(MOTOR_STATE_RUNNING, MOTOR_CONTROL_CURRENT);
-    expect_fast_tick_order("BAVOEFSCTS");
+    expect_fast_tick_order(MOTOR_FIVE_PROTECTIONS_ENABLED ? "BAVDOEFSCTS" : "BAVOEFSCTS");
     prepare_fast_tick_order(MOTOR_STATE_RUNNING, MOTOR_CONTROL_SPEED);
-    expect_fast_tick_order("BAVEFSCTS");
+    expect_fast_tick_order(MOTOR_FIVE_PROTECTIONS_ENABLED ? "BAVDEFSCTS" : "BAVEFSCTS");
     prepare_fast_tick_order(MOTOR_STATE_RUNNING, MOTOR_CONTROL_POSITION);
-    expect_fast_tick_order("BAVEFSCTS");
+    expect_fast_tick_order(MOTOR_FIVE_PROTECTIONS_ENABLED ? "BAVDEFSCTS" : "BAVEFSCTS");
     prepare_fast_tick_order(MOTOR_STATE_IDLE, MOTOR_CONTROL_NONE);
-    expect_fast_tick_order("BAVOEFSPTS");
+    expect_fast_tick_order(MOTOR_FIVE_PROTECTIONS_ENABLED ? "BAVDOEFSPTS" : "BAVOEFSPTS");
 
     /* 故障前后均保留采样收尾；执行中新故障必须由末尾的关断检查接住。 */
     prepare_fast_tick_order(MOTOR_STATE_RUNNING, MOTOR_CONTROL_CURRENT);
     output_off = false;
     axis.motor.fault_code = MOTOR_FAULT_ENCODER;
-    expect_fast_tick_order("BAVOEFSTS");
+    expect_fast_tick_order(MOTOR_FIVE_PROTECTIONS_ENABLED ? "BAVDOEFSTS" : "BAVOEFSTS");
     assert(output_off && axis.motor.fault_code == MOTOR_FAULT_ENCODER);
     prepare_fast_tick_order(MOTOR_STATE_RUNNING, MOTOR_CONTROL_CURRENT);
     output_off = false;
     inject_control_fault = true;
-    expect_fast_tick_order("BAVOEFSCTS");
+    expect_fast_tick_order(MOTOR_FIVE_PROTECTIONS_ENABLED ? "BAVDOEFSCTS" : "BAVOEFSCTS");
     assert(output_off && axis.motor.fault_code == MOTOR_FAULT_OVERCURRENT);
+
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    prepare_fast_tick_order(MOTOR_STATE_RUNNING, MOTOR_CONTROL_CURRENT);
+    expect_fast_tick_order("BAVDOEFSCTS");
+    output_off = false;
+    encoder_frame_available = false;
+    expect_fast_tick_order("BAVDOEXFSTS");
+    assert(output_off && axis.motor.fault_code == MOTOR_FAULT_ENCODER);
+    assert(axis.rotor_encoder.has_valid_sample && !Encoder_IsOnline(&axis.rotor_encoder));
+#endif
 }
 
 static void test_offset_limits(void)
 {
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    const uint16_t raw_sums[] = {1948U * 4U, 2148U * 4U, 1948U * 4U - 1U, 2148U * 4U + 1U};
+#else
     const uint16_t raw_sums[] = {1748U * 4U + 1U, 2348U * 4U - 1U, 1748U * 4U, 2348U * 4U};
+#endif
     for (unsigned test = 0U; test < sizeof(raw_sums) / sizeof(raw_sums[0]); ++test)
     {
         initialize();
@@ -797,7 +846,7 @@ static void test_bus_offset_limits(void)
     {
         return;
     }
-    const float bus_offsets[] = {1749.0f, 2347.0f, 1748.0f, 2348.0f};
+    const float bus_offsets[] = {1948.0f, 2148.0f, 1947.0f, 2149.0f};
     for (unsigned test = 0U; test < sizeof(bus_offsets) / sizeof(bus_offsets[0]); ++test)
     {
         initialize();
@@ -1050,10 +1099,9 @@ int main(void)
     assert(offsetof(CurrentOffsetCalibration, complete) == 20U);
     assert(offsetof(CurrentOffsetCalibration, failed) == 21U);
     assert(CURRENT_OFFSET_SAMPLE_COUNT == 2048U);
-    assert(MOTOR_CURRENT_OFFSET_SAMPLE_TIME_MS == 103U);
     test_full_window();
     test_rejections();
-    test_idle_only();
+    test_startup_offset_states();
     test_offset_limits();
     test_bus_offset_limits();
     test_voltage_limits_refresh_only();
@@ -1091,7 +1139,7 @@ int main(void)
     frame_available = false;
     output_off = false;
     unsigned prior_reads = fast_frame_reads;
-    expect_fast_tick_order("BAVOEFSPTS");
+    expect_fast_tick_order(MOTOR_FIVE_PROTECTIONS_ENABLED ? "BAVDEFSTS" : "BAVOEFSPTS");
     assert(fast_frame_reads == prior_reads + 1U && !output_off);
     assert(axis.motor.fault_code == MOTOR_FAULT_NONE);
     assert(isnan(axis.foc.phase_current_a.a) && isnan(axis.foc.phase_current_a.b) &&
@@ -1099,7 +1147,7 @@ int main(void)
     test_calibration_dispatch_and_publication();
     test_output_encoder_startup();
     puts("PASS FastTick order: channel ADC, SPI overlap, core dispatch and two fault stops");
-    puts("PASS IDLE-only shared current-offset window, phase/bus scale, atomic publish and failure "
+    puts("PASS startup current-offset window, phase/bus scale, atomic publish and failure "
          "freeze");
     puts("PASS startup offset/PI initialization and sampled voltage limits preserve PI state");
     return 0;

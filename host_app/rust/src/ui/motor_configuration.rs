@@ -7,6 +7,7 @@ impl HostApp {
         let c = Palette::from_ctx(ui.ctx());
         let identity = self.connected && self.snapshot.compatible(&self.target, &self.bound_uid);
         let supported = identity && self.snapshot.features & config::FEATURE != 0;
+        let writable = crate::device::feedback_v2_2(self.snapshot.hardware, self.snapshot.app_version);
         let active = self.snapshot.active_configuration.clone();
         let saved = self.snapshot.saved_configuration.clone();
         let available = supported
@@ -77,7 +78,7 @@ impl HostApp {
                         });
                     if previous!=self.motor_draft.model {
                         self.motor_draft.node=self.motor_draft.model.nodes()[0];
-                        self.motor_thermal.clear(); self.motor_acknowledged=false;
+                        self.motor_acknowledged=false;
                     }
                     ui.label("轴位置 / 节点");
                     egui::ComboBox::from_id_salt("motor_axis")
@@ -93,27 +94,19 @@ impl HostApp {
                     if ui.add(egui::DragValue::new(&mut self.motor_draft.speed_rad_s).range(0.001..=1000.0).speed(0.01).fixed_decimals(3).suffix(" rad/s")).changed() { self.motor_acknowledged=false; }
                     widgets::hint(ui,"固件按所选轴的产品上限校验");
                 });
-                ui.add_space(4.0);
-                ui.label("绕组热参数：持续电流 A、峰值电流 A、时间常数 s、进入比、退出比、跳闸比、清除比");
-                if ui.add_sized([ui.available_width(),28.0],egui::TextEdit::singleline(&mut self.motor_thermal)
-                    .hint_text(if self.motor_draft.model==Model::Ht8115 {"留空使用 HT8115-4 已登记热参数"}else{"YQ 型号必须填写七项已核实值，空格分隔"})).changed() { self.motor_acknowledged=false; }
-                if let Some(info)=active.as_ref().filter(|info|supported && info.model==self.motor_draft.model.id())
-                    && ui.small_button("使用当前型号已保存的热参数").clicked() {
-                    self.motor_thermal=info.thermal.iter().map(|v|format!("{v:.6}")).collect::<Vec<_>>().join(" ");
-                    self.motor_acknowledged=false;
-                }
             });
             ui.add_space(8.0);
             ui.label(RichText::new("此操作重建配套参数并清除旧编码器、Hall 和输出轴标定；节点随所选轴位置改变。保存后须重启并重新标定。").color(c.warning));
             ui.checkbox(
                 &mut self.motor_acknowledged,
-                "已核对实物型号、目标节点和热参数，允许清除旧标定",
+                "已核对实物型号、目标节点和速度上限，允许清除旧标定",
             );
             let revision = active.as_ref().map_or(0, |info| info.revision);
-            let payload = self.motor_draft.payload(revision, &self.motor_thermal);
+            let payload = self.motor_draft.payload(revision);
             ui.horizontal_wrapped(|ui| {
                 let save = ui.add_enabled(
                     available
+                        && writable
                         && active.is_some()
                         && saved.is_none()
                         && self.motor_acknowledged
@@ -158,6 +151,8 @@ impl HostApp {
                 "先连接并识别兼容设备"
             } else if !supported {
                 "设备未声明型号配置服务；需先升级支持命令 190–193 的配套 APP并重新识别"
+            } else if !writable {
+                "当前版本仅支持读取；保存需 AT32 APP 1.12.0 / STM32 APP 1.8.0 或更新版本"
             } else if active.as_ref().is_some_and(|info| info.flags & 16 != 0) {
                 "保存失败且启动已锁定；请检查 Flash 故障，复位后重新识别配置"
             } else if saved.is_some() {

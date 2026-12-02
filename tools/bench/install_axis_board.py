@@ -40,8 +40,6 @@ AXES = (
     Axis("YAW", 7, 3, "YQ-5708", math.tau),
     Axis("Lift", 8, 6, "YQ-5740", 30.0),
 )
-# 仅为空板生成未确认型号记录。沿用 PITCH 空板台架的热配置占位值。
-BENCH_THERMAL = (3, 3, 3600, 0.8, 0.7, 1, 0.5)
 BASE, APP, PARAM = 0x08000000, 0x08004000, 0x0801C000
 
 
@@ -104,7 +102,7 @@ def load_factory(path):
     )
 
 
-def make_record(axis, folder, speed, thermal):
+def make_record(axis, folder, speed):
     output = folder / "parameters.bin"
     args = [
         sys.executable,
@@ -119,10 +117,6 @@ def make_record(axis, folder, speed, thermal):
         "--output",
         str(output),
     ]
-    if thermal is not None or axis.node in (6, 7, 8):
-        values = thermal if thermal is not None else BENCH_THERMAL
-        print(f"热参数 {values}" + ("（升级测试空板占位）" if thermal is None else ""))
-        args += ["--thermal", *map(str, values)]
     subprocess.run(args, check=True)
     raw = output.read_bytes()
     info = maintenance.validate_parameters(raw.ljust(16384, b"\xff"))
@@ -299,7 +293,7 @@ def connected_probe(target, serial, dll):
 
 def run_axis(args, bundle, axis):
     with TemporaryDirectory() as temp:
-        record = make_record(axis, Path(temp), args.speed, args.thermal)
+        record = make_record(axis, Path(temp), args.speed)
     with connected_probe(bundle.target, args.probe, args.jlink_dll) as probe:
         process_board(probe, bundle, axis, record, args.out, args.verify_only)
 
@@ -310,14 +304,11 @@ def main():
     parser.add_argument("--axis", help="单板执行；省略则逐板输入轴名或节点")
     parser.add_argument("--verify-only", action="store_true", help="只读验证已装板")
     parser.add_argument("--speed", type=float, help="输出轴速度上限 rad/s，单板可选")
-    parser.add_argument(
-        "--thermal", type=float, nargs=7, help="单板热参数，顺序同 make_axis_record"
-    )
     parser.add_argument("--probe", type=int)
     parser.add_argument("--jlink-dll", type=Path)
     parser.add_argument("--out", type=Path, default=ROOT / "outputs/axis-board-install")
     args = parser.parse_args()
-    if not args.axis and (args.speed is not None or args.thermal is not None):
+    if not args.axis and args.speed is not None:
         parser.error("定制参数请用 --axis 指定所属板")
     path = args.bundle or Path(input("输入工厂包目录或 FULL HEX 路径：").strip().strip('"'))
     bundle = load_factory(path)

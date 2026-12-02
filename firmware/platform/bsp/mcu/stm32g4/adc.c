@@ -95,10 +95,8 @@ float BspAdc_ReadRawChannel(BspAdcChannel channel)
     case BSP_ADC_BUS_VOLTAGE:
         return (float)MCU_ADC_BUS_VOLTAGE_RESULT * BSP_ADC_SUM_TO_COUNTS;
 #if BSP_ENABLED_INTERNAL_ANALOG_SAMPLING
-    case BSP_ADC_MCU_TEMPERATURE:
     case BSP_ADC_ANALOG_SUPPLY_VOLTAGE:
-        return channel == BSP_ADC_MCU_TEMPERATURE ? (float)MCU_ADC_TEMPERATURE_RESULT
-                                                  : (float)MCU_ADC_REFERENCE_RESULT;
+        return (float)MCU_ADC_REFERENCE_RESULT;
 #endif
     default:
         return NAN;
@@ -141,18 +139,6 @@ float BspAdc_ReadChannel(BspAdcChannel channel)
             return NAN;
         }
         return 3.0f * (float)*VREFINT_CAL_ADDR / counts;
-    case BSP_ADC_MCU_TEMPERATURE:
-    {
-        float reference_counts = BspAdc_ReadRawChannel(BSP_ADC_ANALOG_SUPPLY_VOLTAGE);
-        float cal30 = (float)*TEMPSENSOR_CAL1_ADDR;
-        float cal130 = (float)*TEMPSENSOR_CAL2_ADDR;
-        if (reference_counts == 0.0f || cal130 == cal30)
-        {
-            return NAN;
-        }
-        float normalized = counts * (float)*VREFINT_CAL_ADDR / reference_counts;
-        return 30.0f + (normalized - cal30) * 100.0f / (cal130 - cal30);
-    }
     default:
         return NAN;
     }

@@ -32,7 +32,9 @@ typedef char
                     sizeof(InterfaceParam) == CAN_BITRATE_BASE_RECORD_BYTES &&
                     offsetof(InterfaceParam, hall_sin_off_counts) == 2188U &&
                     offsetof(InterfaceParam, hall_tag_status) == 2204U &&
-                    offsetof(InterfaceParam, thermal) == 2240U && sizeof(InterfaceParam) == 2288U)
+                    offsetof(InterfaceParam, reserved) == 2240U &&
+                    offsetof(InterfaceParam, speed_feedforward_enabled) == 2268U &&
+                    sizeof(InterfaceParam) == 2288U)
                        ? 1
                        : -1];
 
@@ -243,7 +245,6 @@ static void bind_preset(MotorConfiguration *configuration, const MotorAxisPreset
 void Param_Return_Default(MotorConfiguration *configuration)
 {
     configuration->preset = NULL;
-    MotorWindingThermal_Default(&configuration->model.thermal);
     configuration->application.speed_feedforward =
         (SpeedFeedforwardConfig)PARAM_APP_FEEDFORWARD_INITIALIZER;
     memset(&configuration->application.axis_profile,
@@ -303,7 +304,6 @@ bool Param_CreateAxis(uint8_t node_id,
                       float minimum_rad,
                       float maximum_rad,
                       float speed_rad_s,
-                      const MotorWindingThermalConfig *thermal,
                       MotorConfiguration *configuration)
 {
     if (configuration == NULL)
@@ -319,22 +319,14 @@ bool Param_CreateAxis(uint8_t node_id,
     {
         return false;
     }
-    if (thermal == NULL)
-    {
-        thermal = p->electrical->default_thermal;
-    }
-    if (!MotorWindingThermal_Valid(thermal))
-    {
-        return false;
-    }
     bind_preset(configuration, p);
-    configuration->model.thermal = *thermal;
     configuration->model.calibration_current_a = p->calibration_limit_a;
     configuration->device.node_id = node_id;
     MotorApplicationConfig *app = &configuration->application;
     app->axis_profile = axis;
     app->axis_profile_valid = true;
-    app->current_limit_a = fminf(p->control.maximum_current_a, thermal->peak_a);
+    app->current_limit_a =
+        fminf(p->control.maximum_current_a, CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A);
     app->speed_ceiling_rad_s = app->speed_limit_rad_s = speed_rad_s;
     app->speed_feedforward.current_limit_a =
         fminf(app->current_limit_a, app->speed_feedforward.current_limit_a);
@@ -401,7 +393,6 @@ void Param_Upload(InterfaceParam *param, const MotorConfiguration *configuration
     param->magic_word = MAGIC_WORD;
     param->configuration_flags = configuration->configuration_confirmed ? 1U : 0U;
     param->axis_profile = configuration->application.axis_profile;
-    param->thermal = configuration->model.thermal;
     param->speed_feedforward_enabled =
         configuration->application.speed_feedforward.enabled ? 1U : 0U;
     param->speed_feedforward_gain_a_per_rad_s2 =
@@ -489,21 +480,19 @@ void Param_Download(const void *record, uint32_t size_bytes, MotorConfiguration 
         return;
     }
 
-    /* 当前记录完整校验后，直接读取热模型和速度前馈。 */
+    /* 完整校验后读取速度前馈；保留槽内容仍参与原记录 CRC。 */
     {
         SpeedFeedforwardConfig feedforward = {param->speed_feedforward_enabled == 1U,
                                               param->speed_feedforward_gain_a_per_rad_s2,
                                               param->speed_feedforward_acceleration_rad_s2,
                                               param->speed_feedforward_jerk_rad_s3,
                                               param->speed_feedforward_current_limit_a};
-        if (param->speed_feedforward_enabled > 1U || !MotorWindingThermal_Valid(&param->thermal) ||
-            !SpeedFeedforward_IsValid(&feedforward))
+        if (param->speed_feedforward_enabled > 1U || !SpeedFeedforward_IsValid(&feedforward))
         {
             Param_Return_Default(configuration);
             configuration->configuration_source = MOTOR_CONFIGURATION_CORRUPT;
             return;
         }
-        configuration->model.thermal = param->thermal;
         configuration->application.speed_feedforward = feedforward;
     }
 
@@ -687,7 +676,6 @@ void Param_Download(const void *record, uint32_t size_bytes, MotorConfiguration 
                 fminf(app->axis_profile.maximum_speed_rad_s,
                       fminf(app->speed_limit_rad_s, param->position_maximum_speed_rad_s));
         }
-        app->current_limit_a = fminf(app->current_limit_a, configuration->model.thermal.peak_a);
         app->speed_feedforward.current_limit_a =
             fminf(app->current_limit_a, app->speed_feedforward.current_limit_a);
         app->speed_feedforward.acceleration_limit_rad_s2 =

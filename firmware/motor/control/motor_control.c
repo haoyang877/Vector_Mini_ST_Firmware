@@ -85,6 +85,7 @@ static bool position_plan_sample(MotorOuterLoop *outer,
         }
         *otg = outer->plan.work.trajectory;
         outer->plan.state = PLAN_IDLE;
+        outer->plan.missed_deadline = false;
     }
     if (outer->plan.state == PLAN_IDLE &&
         (!otg->has_plan || target_rad != otg->target_rad ||
@@ -154,23 +155,25 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
     config.call_divider = 1U;
     float acceleration = configuration->application.position_acceleration_rad_s2;
     float deceleration = configuration->application.position_deceleration_rad_s2;
-    if (!isfinite(acceleration) || !isfinite(deceleration))
-    {
-        return false;
-    }
     float limit = fminf(acceleration, deceleration);
     PositionOtgLimits limits = {
         position_mode_maximum_speed(configuration), limit, limit / POSITION_OTG_ACCEL_RISE_TIME_S};
+    if (!isfinite(acceleration) || !isfinite(deceleration) || !(limit > 0.0f) ||
+        !isfinite(limits.jerk_rad_s3))
+    {
+        outer->plan.missed_deadline = false;
+        return false;
+    }
     if (!otg->initialized)
     {
         if (!PositionOtg_Reset(otg, (PositionOtgReference){position_rad, speed_rad_s, 0.0f}))
         {
+            outer->plan.missed_deadline = false;
             return false;
         }
         outer->plan.initial_position_rad = position_rad;
     }
-    if (!(limit > 0.0f) || !isfinite(limits.jerk_rad_s3) ||
-        !position_plan_sample(outer,
+    if (!position_plan_sample(outer,
                               otg,
                               limits,
                               motor->position_target_rad,
@@ -194,7 +197,6 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
     config.speed_kp = configuration->application.speed_kp;
     config.speed_ki = configuration->application.speed_ki;
     config.current_limit_a = configuration->application.current_limit_a;
-    float available_current_a = config.current_limit_a;
     if (config.roll_motion_enabled)
     {
         config.final_target_rad = motor->position_target_rad;
@@ -210,17 +212,13 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
         {
             config.damper_current_a = preset->damper_torque_nm / torque_per_amp;
         }
-        if (motor->thermal_limit_active)
-        {
-            available_current_a = motor->thermal_current_limit_a;
-        }
         if (otg->finished && otg->target_rad == motor->position_target_rad)
         {
             config.hold_confirm_ticks = ROLL_HOLD_CONFIRM_TICKS;
         }
     }
-    return PositionCascade_UpdateControlLimited(
-        &outer->cascade, &config, position_rad, speed_rad_s, available_current_a, output);
+    return PositionCascade_UpdateControl(
+        &outer->cascade, &config, position_rad, speed_rad_s, output);
 }
 
 /* OUTER_RUNTIME_BEGIN
@@ -363,9 +361,12 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         valid = valid && isfinite(output.iq_reference);
         if (!valid)
         {
-            MotorFault_Report(m,
-                              outer->plan.missed_deadline ? MOTOR_FAULT_CONTROL_OVERRUN
-                                                          : MOTOR_FAULT_INVALID_PARAMETERS);
+            if (outer->plan.missed_deadline)
+            {
+                /* 保持当前参考、积分器及虚拟轨迹拍号，等同一份计划完成。 */
+                return;
+            }
+            MotorFault_Report(m, MOTOR_FAULT_INVALID_PARAMETERS);
             m->id_target_a = 0.0f;
             m->iq_target_a = 0.0f;
             outer->ready = false;
@@ -417,6 +418,7 @@ MotorTaskResult MotorControl_Step(const MotorConfiguration *configuration,
     float d_reference = motor->id_target_a;
     float q_reference = motor->iq_target_a;
     FocControlLaw law = FOC_CONTROL_CURRENT;
+#if !MOTOR_FIVE_PROTECTIONS_ENABLED
     const MotorAxisPreset *preset = configuration->preset;
     if (motor->control_mode == MOTOR_CONTROL_POSITION && preset != NULL &&
         preset->joint == MOTOR_JOINT_ROLL &&
@@ -438,6 +440,7 @@ MotorTaskResult MotorControl_Step(const MotorConfiguration *configuration,
     {
         motor->roll_phase_overlimit_ticks = 0U;
     }
+#endif
     switch (motor->control_mode)
     {
     case MOTOR_CONTROL_CURRENT:

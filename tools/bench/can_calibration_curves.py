@@ -14,6 +14,7 @@ from typing import Any
 
 import five_axis_jlink as board
 from _calibration_curves import export_curves
+from can_motor_operations import fault_bitmap_version, is_hall_calibration_fault_candidate
 from hardware_check import Link
 
 ARCHIVE_TYPES = {3: "左轮电机", 4: "右轮电机", 5: "R轴电机", 6: "P轴电机", 7: "Y轴电机"}
@@ -104,21 +105,6 @@ def _configuration(record: bytes, info: dict) -> dict:
                 "crc32",
             ),
             axis,
-            strict=True,
-        )
-    )
-    config["thermal"] = dict(
-        zip(
-            (
-                "continuous_vector_a",
-                "peak_a",
-                "heating_tau_s",
-                "derating_enter_heat",
-                "derating_exit_heat",
-                "trip_heat",
-                "clear_heat",
-            ),
-            struct.unpack_from("<7f", record, 2240),
             strict=True,
         )
     )
@@ -263,6 +249,16 @@ def _read_record_can(link: Link, revision: int) -> bytes:
 def read_committed_calibration_fault(bus: Any, report: dict, out: Path) -> dict:
     """只读回本轮已提交的联合标定失败记录，核对身份、关相和保存修订。"""
     link = Link(bus, report["node"], timeout_s=0.5)
+    fault_version = dict(
+        app_version=report.get("app_version", 0), hardware=report.get("hardware", 0)
+    )
+    hall_candidate = is_hall_calibration_fault_candidate(
+        report.get("stop_faults", 0), **fault_version
+    )
+    if fault_bitmap_version(**fault_version) is None or (
+        report.get("stop_faults") != 0x20 and not hall_candidate
+    ):
+        raise ValueError("标定诊断需要已知固件版本及单一 Hall/编码器故障")
 
     def saved_revision() -> int:
         identity = link.request(1, page=0)
@@ -270,6 +266,11 @@ def read_committed_calibration_fault(bus: Any, report: dict, out: Path) -> dict:
         saved = link.request(123, bytes(4))
         if len(identity) != 32 or identity[:12].hex() != report["uid"]:
             raise ValueError("标定诊断回读时设备身份改变")
+        if (
+            int.from_bytes(identity[20:24], "little") != fault_version["app_version"]
+            or int.from_bytes(identity[16:18], "little") != fault_version["hardware"]
+        ):
+            raise ValueError("标定诊断回读时固件版本或硬件改变")
         if status[43:] not in (bytes((5, 0)), bytes((8, 0))):
             raise ValueError("标定诊断回读需要板端已关相")
         if len(saved) != 20 or saved[:6] != b"\0\0\0\0\0\x02":
@@ -308,7 +309,7 @@ def read_committed_calibration_fault(bus: Any, report: dict, out: Path) -> dict:
             node=report["node"],
         )
         diagnostic_hall = False
-        if report.get("stop_faults") == 0x4000:
+        if hall_candidate:
             try:
                 diagnostic_hall = _has_hall_diagnostic_lut(record, result["hall_fault_mask"])
             except (ValueError, struct.error) as error:

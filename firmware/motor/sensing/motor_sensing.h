@@ -62,34 +62,8 @@ void MotorVoltage_Update(FocState *foc);
  */
 void MotorCurrent_Update(FocState *foc);
 
-/* missed_ticks 以监督 tick（2 kHz，0.5 ms）计数；valid 为换算有效性标志。 */
-typedef struct
-{
-    uint32_t raw_ts, raw_vref, valid, missed_ticks, sample_count;
-    float vdda_mv, raw_celsius;
-} McuTemperatureTelemetry;
-
 /**
- * @brief  更新 MCU 温度换算与遥测。
- * @param  foc 测量对象，写入温度字段。
- * @param  motor_state 电机故障所有者；采样失效时锁存故障。
- * @note 2 kHz 监督任务调用，不得在 20 kHz 快速环调用。
- * @param temperature 调用方持有的实例状态。
- */
-void McuTemperature_Update(volatile McuTemperatureTelemetry *temperature,
-                           FocState *foc,
-                           MotorControlState *motor_state);
-
-/**
- * @brief 读取温度采样是否有效且未超时。
- * @return 监督拥有的温度来源有效且未超时返回 true。
- * @note 只读标量查询，不访问 ADC、不修改采样状态。
- * @param temperature 调用方持有的实例状态。
- */
-bool McuTemperature_IsFresh(const volatile McuTemperatureTelemetry *temperature);
-
-/**
- * @brief 检查 ADC 零偏是否处于启动校正允许范围。
+ * @brief 检查 ADC 零偏是否处于旧记录兼容范围。
  * @param counts 单路相电流或母线电流 ADC 偏置，counts。
  * @return 与 ADC 中点的偏差严格小于产测默认门限时返回 true。
  */
@@ -101,7 +75,7 @@ static inline bool MotorCurrentOffset_InRange(float counts)
 }
 
 /**
- * @brief 在无硬件 IO 的记录编解码及启动校正中验证三相偏置。
+ * @brief 在无硬件 IO 的记录编解码中验证三相偏置。
  * @param device 待检查的设备配置。
  * @return 三相偏置均有效返回 true。
  */

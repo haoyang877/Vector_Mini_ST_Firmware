@@ -5,34 +5,7 @@
 #include <stdint.h>
 
 #include "motor_control_mode.h"
-
-typedef enum
-{
-    MOTOR_FAULT_NONE = 0,
-    MOTOR_FAULT_CURRENT_OFFSET,
-    MOTOR_FAULT_ENCODER,
-    MOTOR_FAULT_POLE_PAIRS,
-    MOTOR_FAULT_CAN_DISCONNECTED,
-    MOTOR_FAULT_PHASE_RESISTANCE,
-    MOTOR_FAULT_PHASE_INDUCTANCE,
-    MOTOR_FAULT_OVERCURRENT,
-    MOTOR_FAULT_OVERVOLTAGE,
-    MOTOR_FAULT_UNDERVOLTAGE,
-    MOTOR_FAULT_OVERTEMPERATURE,
-    MOTOR_FAULT_ENCODER_NOT_CALIBRATED,
-    MOTOR_FAULT_INVALID_PARAMETERS,
-    MOTOR_FAULT_SENSORLESS,
-    MOTOR_FAULT_FRICTION_IDENTIFICATION,
-    MOTOR_FAULT_CONTROL_OVERRUN,
-    MOTOR_FAULT_COGGING_CALIBRATION,
-    MOTOR_FAULT_TEMPERATURE_SENSOR,
-    MOTOR_FAULT_SELF_TEST_TIMEOUT,
-    MOTOR_FAULT_WINDING_THERMAL,
-    MOTOR_FAULT_LINEAR_HALL_CALIBRATION,
-    MOTOR_FAULT_CALIBRATION_STORAGE,
-    MOTOR_FAULT_CALIBRATION_OVERSPEED,
-    MOTOR_FAULT_VOLTAGE_MODE_CURRENT_LIMIT,
-} MotorFaultCode;
+#include "../../shared/protocol/motor_fault_codes.h"
 
 /** @brief 单轴易失运行状态；不包含配置或配置指针，目标、故障和测量永不持久化。 */
 typedef struct
@@ -40,13 +13,9 @@ typedef struct
     MotorControlMode control_mode;
     /* 仅状态机发布/清除的上位机位置会话权限；外环只读，不属于配置或持久记录。 */
     bool host_position_unlimited;
-    /* 原子故障锁存字；保存MotorFaultCode值，不属于线上或持久化结构。 */
-    volatile uint32_t fault_code;
+    /* 原子首因锁存字；单码与通信同值，不属于持久化结构。 */
+    volatile MotorFaultCode fault_code;
     bool uses_sensorless_feedback;
-    /* 快环发布的动态热边界；配置值不被降额覆盖，保护层只读恢复事实。 */
-    float thermal_current_limit_a;
-    bool thermal_limit_active;
-    bool thermal_clear_ready;
 
     float id_target_a, iq_target_a, vq_target_v;
     bool uses_speed_ramp;

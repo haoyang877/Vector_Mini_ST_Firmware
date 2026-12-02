@@ -114,12 +114,11 @@ void PositionCascade_Reset(PositionCascadeState *instance)
     (void)instance;
     ++s_resets;
 }
-bool PositionCascade_UpdateControlLimited(PositionCascadeState *instance,
-                                          const PositionCascadeConfig *config,
-                                          float position,
-                                          float speed,
-                                          float available_current_a,
-                                          PositionCascadeControlOutput *output)
+bool PositionCascade_UpdateControl(PositionCascadeState *instance,
+                                   const PositionCascadeConfig *config,
+                                   float position,
+                                   float speed,
+                                   PositionCascadeControlOutput *output)
 {
     (void)instance;
     ++s_updates;
@@ -132,7 +131,7 @@ bool PositionCascade_UpdateControlLimited(PositionCascadeState *instance,
         (PositionCascadeControlOutput){config->target_position, 0.2f, speed, s_output_iq_a, false};
     if (isfinite(output->iq_reference))
     {
-        float limit_a = fminf(config->current_limit_a, available_current_a);
+        float limit_a = config->current_limit_a;
         output->iq_reference = fminf(fmaxf(output->iq_reference, -limit_a), limit_a);
     }
     CHECK(position == s_position_rad);
@@ -361,7 +360,7 @@ static void check_runtime(void)
     }
     CHECK(s_motor.position_target_reached && s_motor.position_reference_rad == -0.2f &&
           s_motor.position_trajectory_speed_rad_s == 0.0f);
-    /* 前台遗漏截止须故障关输出；上一运行的结果不得覆盖复位后的新请求。 */
+    /* 上一运行的结果不得覆盖复位后的新请求；计划延期时仍保留现有控制输出。 */
     setup(MOTOR_CONTROL_POSITION);
     tick_without_foreground();
     MotorPositionPlan stale;
@@ -376,8 +375,8 @@ static void check_runtime(void)
     {
         tick_without_foreground();
     }
-    CHECK(s_motor.fault_code == MOTOR_FAULT_CONTROL_OVERRUN && !MotorOuterLoop_IsReady(&outer) &&
-          s_motor.iq_target_a == 0.0f);
+    CHECK(outer.plan.missed_deadline);
+    CHECK(s_motor.fault_code == MOTOR_FAULT_NONE && MotorOuterLoop_IsReady(&outer));
     setup(MOTOR_CONTROL_CURRENT);
     FocState foc = {0};
     FluxObserverState observer = {0};
@@ -633,6 +632,71 @@ static void check_feedforward_runtime(void)
     CHECK(s_pi.proportional_gain == 0.5f && s_pi.integral_gain == 2.0f);
 }
 
+static void check_position_plan_deadline(void)
+{
+    setup(MOTOR_CONTROL_POSITION);
+    tick();
+    for (unsigned i = 0; i <= outer.plan.work.lead_ticks; ++i)
+    {
+        tick();
+    }
+    CHECK(outer.plan.state == PLAN_IDLE && MotorOuterLoop_IsReady(&outer));
+    s_motor.position_target_rad = 0.4f;
+    tick_without_foreground();
+    MotorPositionPlan plan;
+    CHECK(MotorOuterLoop_TakePositionPlan(&outer, &plan));
+    for (unsigned i = 0U; outer.plan.tick != outer.plan.apply_tick && i < plan.lead_ticks; ++i)
+    {
+        tick_without_foreground();
+    }
+    CHECK(outer.plan.tick == outer.plan.apply_tick);
+    PositionCascadeState cascade = outer.cascade;
+    PositionOtgReference reference = outer.position_otg.reference;
+    float iq_target_a = s_motor.iq_target_a;
+    uint32_t frozen_tick = outer.plan.tick;
+    tick_without_foreground();
+    CHECK(outer.plan.missed_deadline);
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        tick_without_foreground();
+    }
+    CHECK(s_motor.fault_code == MOTOR_FAULT_NONE && MotorOuterLoop_IsReady(&outer));
+    CHECK(outer.plan.tick == frozen_tick && s_motor.iq_target_a == iq_target_a);
+    CHECK(memcmp(&cascade, &outer.cascade, sizeof(cascade)) == 0);
+    CHECK(memcmp(&reference, &outer.position_otg.reference, sizeof(reference)) == 0);
+    CHECK(MotorOuterLoop_BuildPositionPlan(&plan));
+    CHECK(MotorOuterLoop_PublishPositionPlan(&outer, &plan, true));
+    tick_without_foreground();
+    CHECK(!outer.plan.missed_deadline && s_motor.fault_code == MOTOR_FAULT_NONE);
+    CHECK(outer.plan.tick == frozen_tick + 1U && outer.position_otg.target_rad == 0.4f);
+
+    s_motor.position_target_rad = 0.5f;
+    tick_without_foreground();
+    CHECK(MotorOuterLoop_TakePositionPlan(&outer, &plan));
+    for (unsigned i = 0U; outer.plan.tick != outer.plan.apply_tick && i < plan.lead_ticks; ++i)
+    {
+        tick_without_foreground();
+    }
+    CHECK(outer.plan.tick == outer.plan.apply_tick);
+    tick_without_foreground();
+    CHECK(outer.plan.missed_deadline);
+    CHECK(!MotorOuterLoop_PublishPositionPlan(&outer, &plan, false));
+    tick_without_foreground();
+    CHECK(!outer.plan.missed_deadline && s_motor.fault_code == MOTOR_FAULT_INVALID_PARAMETERS);
+
+    setup(MOTOR_CONTROL_POSITION);
+    tick_without_foreground();
+    for (unsigned i = 0U; i < outer.plan.work.lead_ticks; ++i)
+    {
+        tick_without_foreground();
+    }
+    tick_without_foreground();
+    CHECK(outer.plan.missed_deadline && s_motor.fault_code == MOTOR_FAULT_NONE);
+    s_configuration.application.position_acceleration_rad_s2 = NAN;
+    tick_without_foreground();
+    CHECK(!outer.plan.missed_deadline && s_motor.fault_code == MOTOR_FAULT_INVALID_PARAMETERS);
+}
+
 static void check_roll_sustained_phase_current(void)
 {
     static const MotorAxisPreset s_roll = {.joint = MOTOR_JOINT_ROLL};
@@ -646,6 +710,11 @@ static void check_roll_sustained_phase_current(void)
         (void)MotorControl_Step(&s_configuration, &foc, &s_motor, &s_encoder, &observer);
     }
     CHECK(s_motor.fault_code == MOTOR_FAULT_NONE);
+    if (MOTOR_FIVE_PROTECTIONS_ENABLED)
+    {
+        CHECK(s_motor.roll_phase_overlimit_ticks == 0U);
+        return;
+    }
     CHECK(s_motor.roll_phase_overlimit_ticks == 5U * FOC_FREQ - 1U);
     foc.phase_current_a.b = -7.0f;
     (void)MotorControl_Step(&s_configuration, &foc, &s_motor, &s_encoder, &observer);
@@ -688,6 +757,7 @@ int main(int argc, char **argv)
     {
         check_runtime();
         check_roll_position_hold();
+        check_position_plan_deadline();
         check_roll_sustained_phase_current();
     }
     printf("core outer %s: %s\n", argv[1], s_failures == 0U ? "PASS" : "FAIL");

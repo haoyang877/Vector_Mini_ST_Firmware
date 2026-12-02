@@ -246,6 +246,7 @@ void Encoder_SetReverse(EncoderCalibration *calibration, EncoderState *encoder, 
     encoder->directed_q15 = 0U;
     encoder->linearized_q15 = 0U;
     encoder->has_valid_sample = false;
+    encoder->sample_failed = false;
     encoder->electrical_angle_rad = 0.0f;
     encoder->shadow_q15 = 0;
     encoder->mechanical_zero_shadow_q15 = 0;
@@ -277,6 +278,7 @@ void Encoder_InitFeedback(EncoderCalibration *calibration,
     encoder->shadow_q15 = 0;
     encoder->mechanical_zero_shadow_q15 = (int64_t)calibration->mechanical_zero_q15;
     encoder->has_valid_sample = false;
+    encoder->sample_failed = false;
     encoder->electrical_angle_rad = 0.0f;
     encoder->mechanical_position_rad = 0.0f;
     encoder->sample_epoch = 0U;
@@ -286,10 +288,10 @@ void Encoder_InitFeedback(EncoderCalibration *calibration,
     encoder_reset_velocity_estimate(encoder);
 }
 
-/* 判断是否已取得首个角度样本，不提供硬件诊断。 */
+/* 保留首帧基准，同时允许采集失败撤销本拍的控制资格。 */
 bool Encoder_IsOnline(const EncoderState *encoder)
 {
-    return encoder->has_valid_sample;
+    return encoder->has_valid_sample && !encoder->sample_failed;
 }
 
 /* 写入指定的 Q15 电零位并置位电零位标定标志。
@@ -345,7 +347,7 @@ bool Encoder_SetMechanicalZero(EncoderCalibration *calibration, EncoderState *en
  *       -> 消费 velocity_restart_requested（以当前角重建观测器）
  *       -> 首个有效帧置 has_valid_sample 并请求重定多圈基准（由慢估计执行）
  *       -> sample_epoch++ -> 更新 electrical_angle_rad 与观测器速度。
- * 两板均不检查采集帧错误，本函数不写多圈/机械角。 */
+ * 无效帧保留最后可信角度与代际，下一有效帧重启 PLL。多圈位置由慢估计维护。 */
 void Encoder_Update(EncoderState *encoder)
 {
     const EncoderCalibration *calibration = encoder->calibration;
@@ -355,7 +357,14 @@ void Encoder_Update(EncoderState *encoder)
     int32_t configured_pole_pairs;
     uint32_t pole_pairs;
 
-    raw_q15 = (uint16_t)BspEncoder_ReadAngle(BSP_ENCODER_16BIT);
+    uint32_t reading = BspEncoder_ReadAngle(BSP_ENCODER_16BIT);
+    encoder->sample_failed = reading == BSP_ENCODER_ANGLE_INVALID;
+    if (encoder->sample_failed)
+    {
+        encoder->velocity_ready = false;
+        return;
+    }
+    raw_q15 = (uint16_t)reading;
 
     directed_q15 = encoder_apply_direction_q15(calibration, raw_q15);
     linearized_q15 = encoder_apply_linearization_q15(calibration, directed_q15);

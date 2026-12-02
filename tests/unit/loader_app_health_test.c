@@ -177,7 +177,8 @@ static void test_watchdog_requires_task_progress(void)
     process_at(100U);
     assert(feeds == 1U && last_healthy);
 
-    /* 其余两个任务继续运行，仍不能掩盖单个关键任务停止。 */
+    /* 已确认的 AT32 镜像继续喂狗，只有监督停滞需要复位。 */
+    uint32_t expected_feeds = 1U;
     for (unsigned task = 0U; task < 3U; ++task)
     {
         advance_progress();
@@ -194,26 +195,29 @@ static void test_watchdog_requires_task_progress(void)
             --model_progress.outer_ticks;
         }
         process_at(200U + task * 200U);
-        assert(feeds == 1U + task && !last_healthy);
+        bool healthy = MOTOR_FIVE_PROTECTIONS_ENABLED && task != 1U;
+        expected_feeds += healthy ? 1U : 0U;
+        assert(feeds == expected_feeds && last_healthy == healthy);
+        assert(g_app.loader.healthy_intervals == 0U);
         advance_progress();
         process_at(300U + task * 200U);
-        assert(feeds == 2U + task && last_healthy);
+        assert(feeds == ++expected_feeds && last_healthy);
     }
 
     advance_progress();
     model_link = false;
     process_at(800U);
-    assert(feeds == 4U && !last_healthy);
+    assert(feeds == expected_feeds && !last_healthy);
     model_link = true;
     g_app.communication_ready = false;
     advance_progress();
     process_at(900U);
-    assert(feeds == 4U && !last_healthy);
+    assert(feeds == expected_feeds && !last_healthy);
     g_app.communication_ready = true;
     model_runtime_healthy = false;
     advance_progress();
     process_at(1000U);
-    assert(feeds == 4U && !last_healthy);
+    assert(feeds == expected_feeds && !last_healthy);
     model_runtime_healthy = true;
 
     /* 毫秒、快环、监督和外环计数自然回绕后仍可证明新进展。 */
@@ -221,7 +225,7 @@ static void test_watchdog_requires_task_progress(void)
     g_app.loader.observed_progress = (MotorRuntimeProgress){UINT32_MAX, UINT32_MAX, UINT32_MAX};
     model_progress = (MotorRuntimeProgress){0};
     process_at(49U);
-    assert(feeds == 5U && last_healthy);
+    assert(feeds == expected_feeds + 1U && last_healthy);
 }
 
 static void test_confirmed_fault_preserves_watchdog(void)
@@ -250,6 +254,13 @@ static void test_confirmed_fault_preserves_watchdog(void)
 
 static void test_strict_confirmation_window(void)
 {
+    reset_health();
+    model_confirmed = false;
+    g_app.loader.supported = true;
+    /* 未确认时，即使监督健康也必须看到新的快拍和外环。 */
+    ++model_progress.supervisor_ticks;
+    process_at(100U);
+    assert(!last_healthy && g_app.loader.healthy_intervals == 0U);
     reset_health();
     model_confirmed = false;
     g_app.loader.supported = true;

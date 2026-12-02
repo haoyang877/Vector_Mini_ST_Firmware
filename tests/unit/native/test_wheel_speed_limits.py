@@ -98,17 +98,13 @@ int main(void) {
     saved=p;
     /* 常量归位不能改变已发布默认值；期望值固定为本轮基线。 */
     {
-        const MotorWindingThermalConfig *thermal=&configuration.model.thermal;
         const SpeedFeedforwardConfig *feedforward=&configuration.application.speed_feedforward;
-        const float actual[]={thermal->continuous_vector_a,thermal->peak_a,thermal->heating_tau_s,
-            thermal->derating_enter_heat,thermal->derating_exit_heat,thermal->trip_heat,thermal->clear_heat,
-            feedforward->gain_a_per_rad_s2,feedforward->acceleration_limit_rad_s2,
+        const float actual[]={feedforward->gain_a_per_rad_s2,feedforward->acceleration_limit_rad_s2,
             feedforward->jerk_limit_rad_s3,feedforward->current_limit_a,
             configuration.application.speed_limit_rad_s,configuration.application.speed_acceleration_rad_s2,
             configuration.application.speed_deceleration_rad_s2,configuration.application.position_acceleration_rad_s2,
             configuration.application.position_deceleration_rad_s2,configuration.application.position_maximum_speed_rad_s};
-        const float expected[]={3.0f,7.0f,65.98486785f,.8f,.7f,1.0f,.5f,
-            .028f,20.0f,200.0f,2.0f,.5f*_2PI,50.0f*_2PI,50.0f*_2PI,.125f*_2PI,.5f*_2PI,2.0f*_2PI};
+        const float expected[]={.028f,20.0f,200.0f,2.0f,.5f*_2PI,50.0f*_2PI,50.0f*_2PI,.125f*_2PI,.5f*_2PI,2.0f*_2PI};
         assert(!feedforward->enabled && memcmp(actual,expected,sizeof(expected))==0);
     }
     /* 原默认路径先赋值 float 相模型，再乘带宽；比较全部 PI 的位模式。 */
@@ -233,7 +229,8 @@ int main(void) {
         const uint8_t schema_bytes[] = {0x0e,0,0,0};
         const uint8_t magic_bytes[] = {0x32,0x43,0x4e,0x45};
         assert(sizeof(p)==2288 && offsetof(InterfaceParam,schema_version)==2160);
-        assert(offsetof(InterfaceParam,thermal)==2240);
+        assert(offsetof(InterfaceParam,reserved)==2240);
+        assert(offsetof(InterfaceParam,speed_feedforward_enabled)==2268);
         assert(offsetof(InterfaceParam,magic_word)==2164);
         assert(offsetof(InterfaceParam,can_hb)==2156);
         assert(offsetof(InterfaceParam,configuration_flags)==2136);
@@ -328,20 +325,24 @@ int main(void) {
     assert(configuration.configuration_source==MOTOR_CONFIGURATION_CORRUPT);
     assert(!configuration.configuration_confirmed);
     Param_Download(&p,sizeof(p),&configuration);
-    configuration.model.thermal.peak_a=6.0f;
     configuration.application.speed_feedforward.enabled=true;
     configuration.application.speed_feedforward.gain_a_per_rad_s2=.04f;
     Param_Upload(&p,&configuration);
-    assert(p.schema_version==14U && p.thermal.peak_a==6.0f && p.speed_feedforward_enabled==1U);
+    const uint32_t reserved_zero[7]={0};
+    assert(p.schema_version==14U && p.speed_feedforward_enabled==1U);
+    assert(memcmp(p.reserved,reserved_zero,sizeof(p.reserved))==0);
+    p.reserved[1]=0x7fc00000U; p.record_crc32=Param_RecordCrc(&p);
     Param_Return_Default(&configuration);
     Param_Download(&p,sizeof(p),&configuration);
-    assert(configuration.model.thermal.peak_a==6.0f);
+    assert(configuration.configuration_source==MOTOR_CONFIGURATION_STORED);
     assert(configuration.application.speed_feedforward.enabled);
     assert(configuration.application.speed_feedforward.gain_a_per_rad_s2==.04f);
-    p.thermal.peak_a=NAN; p.record_crc32=Param_RecordCrc(&p);
+    Param_Upload(&p,&configuration);
+    assert(memcmp(p.reserved,reserved_zero,sizeof(p.reserved))==0);
+    p.speed_feedforward_current_limit_a=NAN; p.record_crc32=Param_RecordCrc(&p);
     Param_Download(&p,sizeof(p),&configuration);
     assert(configuration.configuration_source==MOTOR_CONFIGURATION_CORRUPT && !configuration.configuration_confirmed);
-    puts("PASS schema14 bounded read and thermal/feedforward roundtrip; invalid extension rejected");
+    puts("PASS schema14 bounded read, ignored legacy slot and preserved feedforward validation");
     return 0;
 }
 """
@@ -381,8 +382,6 @@ def main():
         str(ROOT / "shared/checksum/crc32.c"),
         str(ROOT / "firmware/parameters/parameter_values.c"),
         str(ROOT / "firmware/motor/math/scaled_integer.c"),
-        str(ROOT / "firmware/motor/protection/motor_thermal.c"),
-        str(ROOT / "firmware/motor/protection/motor_thermal_config.c"),
         str(ROOT / "firmware/motor/control/speed_feedforward.c"),
         "-o",
         str(exe),

@@ -99,6 +99,7 @@ class QtProductionTests(unittest.TestCase):
             mode=0,
             faults=0,
             app_version=0x01080C,
+            hardware=2,
             loader_version=0x020304,
             checked_at=time.time(),
         )
@@ -127,6 +128,78 @@ class QtProductionTests(unittest.TestCase):
         self.assertIn("已过期", w.status_label.text())
         self.assertIn("未知模式", w.mode_label.text())
         self.assertIn("上次读取", w.fault_label.text())
+
+    def test_unknown_fault_encoding_shows_raw_until_identity_is_known(self):
+        self.bind()
+        w = self.window
+        w.current_motor.update(state=8, faults=0x4000, app_version=0x10B00)
+        w.current_motor.pop("hardware")
+        w.render_device()
+        self.assertIn("0x00004000", w.fault_label.text())
+        self.assertIn("故障编码版本未知", w.fault_label.text())
+        self.assertNotIn("标定", w.fault_label.text())
+        w.current_motor["hardware"] = 2
+        w.render_device()
+        self.assertIn("电机绕组热保护", w.fault_label.text())
+        self.assertNotIn("标定", w.fault_label.text())
+
+    def test_warning_feedback_displays_missing_measurements_without_stop(self):
+        self.bind()
+        w = self.window
+        w.current_motor.update(app_version=0x10A01, hardware=2)
+        w.on_event(
+            "motor_feedback",
+            dict(
+                target_rad_s=1.0,
+                actual_rad_s=None,
+                elapsed_s=0.1,
+                position_rad=None,
+                reference_iq_a=None,
+                iq_a=None,
+                reference_speed_rad_s=None,
+                reference_position_rad=None,
+                bus_voltage_v=None,
+                bus_current_a=None,
+                motor_temperature_c=None,
+                warnings=15,
+                faults=0,
+                state=6,
+                mode=2,
+            ),
+        )
+        self.assertIn("实际 —", w.speed_label.text())
+        self.assertIn("快采样停更", w.fault_label.text())
+        self.assertIn("电气测量无效", w.fault_label.text())
+        self.assertIn("外环延迟", w.fault_label.text())
+        self.assertEqual(self.controller.stops, 0)
+        w.current_motor.update(warnings=0, faults=0x10000)
+        w.render_device()
+        self.assertIn("母线过流", w.fault_label.text())
+        self.assertNotIn("告警", w.fault_label.text())
+
+    def test_v24_shows_retired_ntc_metadata_as_unknown_and_keeps_temperature(self):
+        self.bind()
+        w = self.window
+        w.current_motor.update(
+            hardware=2,
+            app_version=0x10C01,
+            faults=0x08000200,
+            warnings=12,
+            motor_temperature_c=36.25,
+        )
+        w.render_device()
+        self.assertIn("控制执行异常", w.fault_label.text())
+        self.assertIn("电机NTC持续无效", w.fault_label.text())
+        self.assertIn("电机NTC无效或过期、外环延迟", w.fault_label.text())
+        w.current_motor["app_version"] = 0x10C02
+        w.render_device()
+        self.assertIn("未知故障位0x08000200", w.fault_label.toolTip())
+        self.assertIn("外环延迟、未知告警位0x4", w.fault_label.text())
+        self.assertNotIn("电机NTC无效", w.fault_label.text())
+        self.assertEqual(w.temperature.text(), "36.25 °C")
+        w.current_motor["motor_temperature_c"] = None
+        w.render_device()
+        self.assertEqual(w.temperature.text(), "— °C")
 
     def test_local_firmware_version_refreshes_and_clears_stale_text(self):
         w = self.window

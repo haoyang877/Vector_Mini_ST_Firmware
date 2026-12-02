@@ -22,6 +22,7 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QStringList>
 #include <QTextEdit>
 #include <QTextDocument>
 #include <QTimer>
@@ -180,6 +181,7 @@ void MaintenanceWindow::build_shell()
     loader_value_ = value_label("deviceLoaderVersion");
     mode_value_ = value_label("deviceMode");
     fault_value_ = value_label("deviceFault");
+    fault_value_->setWordWrap(true);
     speed_value_ = value_label("deviceSpeed");
     iq_value_ = value_label("deviceIq");
     bus_value_ = value_label("deviceBus");
@@ -451,12 +453,9 @@ void MaintenanceWindow::refresh_workbench()
     sdk_path_->setEnabled(!device_reader_ && !upgrade_process_);
     device_bench_ack_->setEnabled(device_identity_matches() && feedback);
     const bool speed_supported = Device_SupportsSpeed(view);
-    const bool running =
-        speed_supported && device_identity_matches() && feedback && view.motor_state == 6 &&
-        view.control_mode == 2 && view.fault_bits == 0 && view.bus_voltage_v &&
-        *view.bus_voltage_v > 0 && *view.bus_voltage_v <= 33.0 && view.bus_current_a &&
-        std::abs(*view.bus_current_a) <= 3.0 && view.iq_a && std::abs(*view.iq_a) <= 6.0 &&
-        view.speed_rad_s && std::abs(*view.speed_rad_s) <= 31.416;
+    const bool running = speed_supported && device_identity_matches() && feedback &&
+                         view.motor_state == 6 && view.control_mode == 2 &&
+                         Device_RunningLimitsOk(view);
     device_start_button_->setEnabled(speed_supported && device_safe_idle() &&
                                      device_sequence_ready_ && device_sequence_storage_ok_ &&
                                      !device_motion_may_run_ && device_bench_ack_->isChecked() &&
@@ -477,8 +476,35 @@ void MaintenanceWindow::refresh_workbench()
                                           : view.control_mode == 2 ? "速度"
                                                                    : number(view.control_mode))
                  : "未知");
-    fault_value_->setText(feedback && view.fault_bits ? QString("0x%1").arg(*view.fault_bits, 0, 16)
-                                                      : "未知");
+    fault_value_->setText(
+        feedback && view.fault_bits
+            ? QString("0x%1 · %2")
+                  .arg(QString("%1").arg(*view.fault_bits, 8, 16, QChar('0')).toUpper(),
+                       Device_DescribeFaults(
+                           *view.fault_bits,
+                           view.hardware_revision.value_or(0),
+                           readable && view.role == 1 ? view.app_version.value_or(0) : 0))
+            : "未知");
+    if (feedback && view.warnings.value_or(0) != 0)
+    {
+        QStringList warnings;
+        const uint16_t known = Device_FeedbackWarningMask(view.hardware_revision.value_or(0),
+                                                          view.app_version.value_or(0));
+        const QStringList names = {"快采样停更", "电气测量无效", "电机NTC无效或过期", "外环延迟"};
+        for (int bit = 0; bit < names.size(); ++bit)
+        {
+            if ((*view.warnings & known & (1U << bit)) != 0U)
+            {
+                warnings.append(names[bit]);
+            }
+        }
+        const uint16_t unknown = *view.warnings & ~known;
+        if (unknown != 0U)
+        {
+            warnings.append("未知告警位0x" + QString::number(unknown, 16).toUpper());
+        }
+        fault_value_->setText(fault_value_->text() + " · 告警 " + warnings.join("、"));
+    }
     speed_value_->setText(
         feedback && view.speed_rad_s
             ? QString::number(*view.speed_rad_s * 60.0 / (2.0 * 3.141592653589793), 'f', 1) + " rpm"

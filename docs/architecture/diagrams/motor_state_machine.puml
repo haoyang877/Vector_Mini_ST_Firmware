@@ -29,11 +29,11 @@ FAULT : 保留 fault_code；拒绝普通启动
 
 IDLE --> RUNNING : ADC_TICK\n[许可、准入复核及启相读回成功]\n/ 清 start_pending，提交 RUN
 IDLE --> CALIBRATION : CALIBRATE\n[类型、配置、输入及关相满足准入]\n/ epoch++，登记标定与功率许可
-RUNNING --> IDLE : STOP提交\n[无故障且关相收尾成功]\n/ 撤销会话，清目标和控制器
-CALIBRATION --> IDLE : STOP提交 或 COMPLETE\n[收尾成功]\n/ 结束标定会话，保持关相
+RUNNING --> IDLE : STOP提交（含异常退出）\n[无真实故障]\n/ 撤销会话，清目标和控制器
+CALIBRATION --> IDLE : STOP提交（含异常退出）或 COMPLETE\n[无真实故障]\n/ 结束会话，记录成功、失败或取消结果
 IDLE --> FAULT : FAULT提交\n/ 关相并结束会话
-RUNNING --> FAULT : FAULT提交 或 STOP关相失败\n/ 关相并结束会话，保留故障
-CALIBRATION --> FAULT : FAULT提交\n或 STOP/COMPLETE关相失败\n/ 终止标定，保留失败原因
+RUNNING --> FAULT : 真实故障提交\n/ 关相并结束会话，保留故障
+CALIBRATION --> FAULT : 真实故障提交\n/ 终止标定，保留失败原因
 FAULT --> IDLE : CLEAR\n[恢复检查通过且原子清错成功]\n/ 保持关相，不恢复旧模式或目标
 
 note right of SELF_TEST
@@ -54,7 +54,7 @@ note bottom of FAULT
   fault_code 可先于主状态写入。
   快拍发现故障先关相；监督/外环提交 FAULT。
   CLEAR 还要求采样和配置有效、任务空闲、故障源恢复，
-  且没有 fault_locked 或启停/维护冲突。
+  且没有启停/维护冲突；清错不解除会话代际耗尽限制。
 end note
 
 legend bottom

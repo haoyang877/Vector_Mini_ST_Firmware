@@ -38,14 +38,4 @@ static inline bool MotorControlMode_IsOpenLoop(MotorControlMode mode)
     return mode == MOTOR_CONTROL_OPEN_VOLTAGE || mode == MOTOR_CONTROL_OPEN_CURRENT;
 }
 
-/**
- * @brief 判断电压给定模式，用于保持不可按电流参考降额的保护策略。
- * @param mode 内部模式值。
- * @return 直接给定电压的模式返回true。
- */
-static inline bool MotorControlMode_IsVoltage(MotorControlMode mode)
-{
-    return mode == MOTOR_CONTROL_VQ || mode == MOTOR_CONTROL_OPEN_VOLTAGE;
-}
-
 #endif

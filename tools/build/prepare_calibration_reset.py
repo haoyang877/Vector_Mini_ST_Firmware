@@ -18,7 +18,6 @@ EXTENSION_OFFSET = 2240
 CRC_OFFSET = 2140
 SCHEMA_OFFSET = 2160
 IDENTITY_OFFSET = 0x3800
-THERMAL_DEFAULT = (3.0, 7.0, 65.98486785, 0.8, 0.7, 1.0, 0.5)
 FEEDFORWARD_DEFAULT = (0, 0.028, 20.0, 200.0, 2.0)
 
 
@@ -74,28 +73,21 @@ def prepare(
     else:
         record[:EXTENSION_OFFSET] = raw[:EXTENSION_OFFSET]
         record[2136:2140] = bytes(4)
-    thermal = struct.pack("<7f", *THERMAL_DEFAULT)
     feedforward = struct.pack("<I4f", *FEEDFORWARD_DEFAULT)
     if schema == 10:
-        thermal = legacy_extension(raw, 2344, b"MTH1", 40) or thermal
         feedforward = legacy_extension(raw, 2312, b"SFF1", 32) or feedforward
     elif schema in (13, 14):
         offset = LEGACY12_BYTES if schema == 13 else EXTENSION_OFFSET
-        thermal, feedforward = raw[offset : offset + 28], raw[offset + 28 : offset + 48]
-    continuous, peak, tau, enter, leave, trip, clear = struct.unpack("<7f", thermal)
+        feedforward = raw[offset + 28 : offset + 48]
     enabled, gain, accel, jerk, ff_limit = struct.unpack("<I4f", feedforward)
     if not (
-        all(math.isfinite(x) for x in (continuous, peak, tau, enter, leave, trip, clear))
-        and float32(0.01) <= continuous <= peak <= 100.0
-        and float32(0.1) <= tau <= 86400.0
-        and 0 <= clear < leave < enter < trip <= 1
-        and enabled in (0, 1)
+        enabled in (0, 1)
         and 0 <= gain <= float32(0.2)
         and float32(0.1) <= accel <= 100
         and 1 <= jerk <= 2000
         and 0 <= ff_limit <= 10
     ):
-        raise ValueError("热配置或速度前馈配置不合法")
+        raise ValueError("速度前馈配置不合法")
     actual_node = struct.unpack_from("<f", record)[0]
     if node is not None:
         actual_node = node
@@ -145,10 +137,7 @@ def prepare(
         record[44:2092] = bytes(2048)
     record[2136:2144] = bytes(8)  # 清配置确认，测试前显式核对并确认。
     struct.pack_into("<II", record, SCHEMA_OFFSET, 14, 0x454E4332)
-    (
-        record[EXTENSION_OFFSET : EXTENSION_OFFSET + 28],
-        record[EXTENSION_OFFSET + 28 : RECORD_BYTES],
-    ) = thermal, feedforward
+    record[EXTENSION_OFFSET + 28 : RECORD_BYTES] = feedforward
     struct.pack_into("<I", record, 2140, record_crc(record, RECORD_BYTES))
     result = bytes(record) + raw[RECORD_BYTES:]
     if result[IDENTITY_OFFSET:] != raw[IDENTITY_OFFSET:]:

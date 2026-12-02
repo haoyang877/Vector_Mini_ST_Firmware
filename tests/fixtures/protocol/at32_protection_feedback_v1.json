@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "app_version_min": "1.10.0",
+  "hardware": 2,
+  "request_type": 108,
+  "feedback_type": 124,
+  "byte_order": "little",
+  "vectors": [
+    {
+      "name": "phase_overcurrent",
+      "fault_bits": 1,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000001000000000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    },
+    {
+      "name": "overvoltage",
+      "fault_bits": 2,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000002000000000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    },
+    {
+      "name": "undervoltage",
+      "fault_bits": 4,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000004000000000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    },
+    {
+      "name": "bus_overcurrent",
+      "fault_bits": 65536,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000000000100000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    },
+    {
+      "name": "motor_overtemperature",
+      "fault_bits": 131072,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000000000200000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    },
+    {
+      "name": "all_five",
+      "fault_bits": 196615,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000007000300000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010801"
+    }
+  ]
+}

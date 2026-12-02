@@ -79,8 +79,8 @@ typedef struct
     uint32_t hall_tag_status;
     /* Optional AXS1 extension; legacy schema/calibration offsets are unchanged. */
     MotorAxisProfile axis_profile;
-    /* schema14的热模型和速度前馈。 */
-    MotorWindingThermalConfig thermal;
+    /* schema14的保留槽和速度前馈，后续字段偏移不变。 */
+    uint32_t reserved[7]; /* 保留旧记录的 28 字节槽，当前写零。 */
     uint32_t speed_feedforward_enabled;
     float speed_feedforward_gain_a_per_rad_s2;
     float speed_feedforward_acceleration_rad_s2;
@@ -160,7 +160,6 @@ void Param_Return_Default(MotorConfiguration *configuration);
  * @param minimum_rad 电机轴行程下界，车轮填零。
  * @param maximum_rad 电机轴行程上界，车轮填零。
  * @param speed_rad_s 电机轴运行速度上限。
- * @param thermal YQ 必须提供有效热输入，HT 可用 NULL 选型号默认值。
  * @param configuration 输出配置，失败时不能用于运行。
  * @return 成功返回 true。
  */
@@ -168,7 +167,6 @@ bool Param_CreateAxis(uint8_t node_id,
                       float minimum_rad,
                       float maximum_rad,
                       float speed_rad_s,
-                      const MotorWindingThermalConfig *thermal,
                       MotorConfiguration *configuration);
 
 /**

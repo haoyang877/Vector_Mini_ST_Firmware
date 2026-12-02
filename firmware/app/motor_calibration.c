@@ -1,4 +1,5 @@
 #include "motor_calibration.h"
+#include "application_config.h"
 #include "bsp_system.h"
 #include "motor_fault.h"
 #include <math.h>
@@ -117,6 +118,12 @@ void MotorCalibration_PublishLutFast(MotorCalibration *calibration)
     {
         return;
     }
+    if (MOTOR_FIVE_PROTECTIONS_ENABLED &&
+        !MotorStateMachine_ArePhasesDisabled(calibration->state_machine))
+    {
+        MotorStateMachine_CompleteCalibrationPublication(calibration->state_machine, epoch, false);
+        return;
+    }
     if (!EncoderCalibration_PublishLut(&calibration->session,
                                        &calibration->drive.configuration->device.encoder,
                                        calibration->drive.encoder))
@@ -147,6 +154,14 @@ void MotorCalibration_ProcessPublication(MotorCalibration *calibration)
     bool publishing_lut = kind == MOTOR_CALIBRATION_ENCODER_LINEARIZATION;
     if (publishing_lut && calibration->lut_published_epoch != epoch)
     {
+        if (MOTOR_FIVE_PROTECTIONS_ENABLED &&
+            !MotorStateMachine_ArePhasesDisabled(calibration->state_machine))
+        {
+            MotorStateMachine_CompleteCalibrationPublication(
+                calibration->state_machine, epoch, false);
+            BspSystem_ExitControlCritical(mask);
+            return;
+        }
 #if BSP_ENABLED_LINEAR_HALL
         if (MotorAxisPreset_HasLinearHall(calibration->drive.configuration->preset))
         {
@@ -226,11 +241,17 @@ void MotorCalibration_ProcessPublication(MotorCalibration *calibration)
         pending_epoch == epoch &&
         MotorStateMachine_GetCalibrationType(calibration->state_machine) == kind)
     {
-        *calibration->output = output;
+        BspResult save = BSP_REJECTED;
+        if (!MOTOR_FIVE_PROTECTIONS_ENABLED ||
+            MotorStateMachine_ArePhasesDisabled(calibration->state_machine))
+        {
+            *calibration->output = output;
 #if BSP_ENABLED_LINEAR_HALL
-        *calibration->hall = *hall;
+            *calibration->hall = *hall;
 #endif
-        if (calibration->write_record(calibration->record, sizeof(*calibration->record)) != BSP_OK)
+            save = calibration->write_record(calibration->record, sizeof(*calibration->record));
+        }
+        if (save != BSP_OK)
         {
             fault = MOTOR_FAULT_CALIBRATION_STORAGE;
             if (calibration->parameters != NULL)
@@ -259,6 +280,10 @@ void MotorCalibration_ProcessPublication(MotorCalibration *calibration)
         if (fault != MOTOR_FAULT_NONE)
         {
             MotorFault_Report(calibration->drive.motor, fault);
+            if (MOTOR_FIVE_PROTECTIONS_ENABLED)
+            {
+                calibration->state_machine->drive.power->disable();
+            }
         }
     }
     BspSystem_ExitCritical(mask);

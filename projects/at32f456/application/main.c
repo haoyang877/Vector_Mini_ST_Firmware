@@ -84,12 +84,19 @@ void MCU_ADC_IRQ_HANDLER(void)
             }
             else
             {
+                g_app.axis.state_machine.outer_warnings = 0U;
                 s_outer_outstanding = true;
                 BspSystem_PendOuterTick();
             }
         }
 #endif
     }
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    else
+    {
+        MotorFault_BreakElectricalContinuity(&g_app.axis.state_machine.recovery);
+    }
+#endif
 }
 
 /** @brief 将监督定时器向量交给本板BSP。 */

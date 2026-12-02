@@ -58,11 +58,11 @@ class MotorStateMachineBoundaryTests(unittest.TestCase):
                         re.search(r"\bextern\b[^;{}]*\bs_context\b", source), relative
                     )
 
-    def test_runtime_does_not_implement_control_or_thermal_algorithms(self) -> None:
+    def test_runtime_does_not_implement_control_algorithms(self) -> None:
         """runtime调用motor能力，不能再拥有外环、当前模式或热保护计算的实现。"""
         implementations = (
             r"\b(?:void|bool|float|MotorTaskResult)\s+"
-            r"(?:MotorOuterLoop_\w+|MotorThermalControl_\w+|MotorCurrentOffsets_\w+|"
+            r"(?:MotorOuterLoop_\w+|MotorCurrentOffsets_\w+|"
             r"Foc_ConfigureControllers|Foc_UpdateCurrentLimits|"
             r"Task_(?:Current|Vq)_Mode|MotorControl_Step|MotorExecution_ControlStep)"
             r"\s*\([^;{}]*\)\s*\{"

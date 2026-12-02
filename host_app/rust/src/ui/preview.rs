@@ -363,7 +363,6 @@ impl PreviewRun {
                 Bitrates::default()
             };
             app.motor_draft = crate::motor_configuration::Draft::default();
-            app.motor_thermal.clear();
             app.parameter_state = parameters::State::preview(step.name);
             if step.name == "parameters-yq" {
                 app.motor_draft.model = crate::motor_configuration::Model::Yq5740;

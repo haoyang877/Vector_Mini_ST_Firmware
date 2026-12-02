@@ -67,23 +67,21 @@ static void check_bitrate(const InterfaceParam *original)
     }
 }
 
-/* 模拟电机轴范围和热参数，仅供离线测试。 */
+/* 模拟电机轴范围，仅供离线测试。 */
 int main(void)
 {
     const MotorJointType roles[] = {MOTOR_JOINT_WHEEL_LEFT, MOTOR_JOINT_WHEEL_RIGHT,
                                     MOTOR_JOINT_ROLL, MOTOR_JOINT_PITCH, MOTOR_JOINT_YAW, MOTOR_JOINT_LIFT};
-    MotorWindingThermalConfig heat = {3, 7, 66, .8f, .7f, 1, .5f};
     InterfaceParam record;
     Param_Return_Default(&configuration);
     assert(configuration.device.node_id == UINT8_MAX && !configuration.configuration_confirmed);
-    assert(!Param_CreateAxis(6, 0, 0, .5f, NULL, &configuration));
     for (unsigned node = 3; node <= 8; ++node)
     {
         bool wheel = node < 5, ht = node <= 5, pitch_parameters = node == 6 || node == 8;
         bool continuous = node <= 7;
         bool unrestricted = continuous || MOTOR_DEBUG_JOINT_NO_TRAVEL_LIMITS ||
                             MOTOR_DEBUG_PITCH_NO_TRAVEL_LIMITS;
-        assert(Param_CreateAxis(node, continuous ? 0 : -1, continuous ? 0 : 1, .5f, &heat, &configuration));
+        assert(Param_CreateAxis(node, continuous ? 0 : -1, continuous ? 0 : 1, .5f, &configuration));
         Param_Upload(&record, &configuration);
         assert(record.record_crc32 == five_axis_crc[node - 3]);
         check_bitrate(&record);
@@ -102,7 +100,6 @@ int main(void)
         assert(configuration.model.motor_phase_resistance_ohm == (ht ? 1.905f : .55f));
         assert(configuration.model.calibration_current_a == (node == 5 ? 5.f : ht ? 3.f : 1.6f));
         assert(configuration.application.current_limit_a == 7);
-        assert(configuration.model.thermal.continuous_vector_a == 3);
         if (node == 5)
         {
             assert(fabsf(p->speed_ceiling_rad_s - 5.0f * CONFIG_TWO_PI) < 1e-6f);
@@ -122,8 +119,8 @@ int main(void)
             assert(fabsf(p->control.deceleration_rad_s2 / ratio - 2.094395102f) < 1e-6f);
             MotorConfiguration full;
             const float travel = continuous ? 0.0f : 1.0f;
-            assert(Param_CreateAxis(node, -travel, travel, output_limit * ratio, &heat, &full));
-            assert(!Param_CreateAxis(node, -travel, travel, (output_limit + 0.001f) * ratio, &heat, &full));
+            assert(Param_CreateAxis(node, -travel, travel, output_limit * ratio, &full));
+            assert(!Param_CreateAxis(node, -travel, travel, (output_limit + 0.001f) * ratio, &full));
         }
         assert(configuration.application.speed_kp == (node == 5 ? .55f : ht ? .05f : .048f));
         assert(configuration.application.speed_ki == (node == 5 ? 2.5f : .5f));
@@ -243,7 +240,7 @@ int main(void)
             old.record_crc32 = Param_RecordCrc(&old);
             InterfaceParam unchanged = old;
             MotorConfiguration restored;
-            assert(!Param_CreateAxis(node, -1, 1, .5f, &heat, &restored));
+            assert(!Param_CreateAxis(node, -1, 1, .5f, &restored));
             Param_Download(&old, sizeof(old), &restored);
             const MotorAxisProfile *axis = &restored.application.axis_profile;
             assert(restored.configuration_confirmed && restored.application.axis_profile_valid);
@@ -258,7 +255,7 @@ int main(void)
             assert(fabsf(p->output_travel_limit_rad - 30.0f * 0.01745329252f) < 1e-6f);
             const float limit = p->output_travel_limit_rad * p->gear_ratio;
             MotorConfiguration full;
-            assert(Param_CreateAxis(node, -limit, limit, .5f, &heat, &full));
+            assert(Param_CreateAxis(node, -limit, limit, .5f, &full));
             const MotorAxisProfile *axis = &full.application.axis_profile;
             assert(MotorAxisProfile_AllowsPosition(axis, true, 0, limit));
             assert(MotorAxisProfile_AllowsPosition(axis, true, 0, -limit));
@@ -287,7 +284,7 @@ int main(void)
             old.record_crc32 = Param_RecordCrc(&old);
             Param_Download(&old, sizeof(old), &full);
             assert(full.preset == NULL);
-            assert(!Param_CreateAxis(node, -limit, limit + 0.001f, .5f, &heat, &full));
+            assert(!Param_CreateAxis(node, -limit, limit + 0.001f, .5f, &full));
         }
         printf("node %u role %s iq PI %.4f/%.2f speed PI %.4f/%.2f run/cal %.1f/%.1f A\n",
                node, MotorJointType_Name(p->joint), configuration.model.iq_kp, configuration.model.iq_ki,

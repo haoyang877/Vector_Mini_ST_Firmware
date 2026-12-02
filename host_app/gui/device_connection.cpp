@@ -280,10 +280,7 @@ void MaintenanceWindow::queue_device_command(const QString &operation, int rpm)
              device_motion_may_run_ && device_identity_matches() && Device_SupportsSpeed(view) &&
              device_sequence_ready_ && device_sequence_storage_ok_ && view.feedback_fresh &&
              view.motor_state == 6 && view.control_mode == 2 && view.fault_bits == 0 &&
-             view.bus_voltage_v && *view.bus_voltage_v > 0 && *view.bus_voltage_v <= 33.0 &&
-             view.bus_current_a && std::abs(*view.bus_current_a) <= 3.0 && view.iq_a &&
-             std::abs(*view.iq_a) <= 6.0 && view.speed_rad_s &&
-             std::abs(*view.speed_rad_s) <= 31.416 && device_bench_ack_->isChecked() && rpm >= 0 &&
+             Device_RunningLimitsOk(view) && device_bench_ack_->isChecked() && rpm >= 0 &&
              rpm <= 300)
     {
         device_command_queued_ = operation;
@@ -475,11 +472,7 @@ void MaintenanceWindow::consume_device_stdout()
                         return;
                     }
                 }
-                if (device_motion_may_run_ &&
-                    (!view.feedback_fresh || !view.bus_voltage_v || *view.bus_voltage_v > 33.0 ||
-                     !view.bus_current_a || std::abs(*view.bus_current_a) > 3.0 || !view.iq_a ||
-                     std::abs(*view.iq_a) > 6.0 || !view.speed_rad_s ||
-                     std::abs(*view.speed_rad_s) > 31.416 || view.fault_bits != 0))
+                if (device_motion_may_run_ && !Device_RunningLimitsOk(view))
                 {
                     queue_device_command("stop");
                     device_control_result_ =

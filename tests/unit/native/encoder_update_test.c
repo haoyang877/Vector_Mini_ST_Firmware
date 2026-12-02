@@ -10,7 +10,7 @@
 #include "bsp_encoder.h"
 #include "application_config.h"
 
-static uint16_t s_raw_q15;
+static uint32_t s_raw_q15;
 
 uint32_t BspEncoder_ReadAngle(BspEncoderResolution resolution)
 {
@@ -118,8 +118,46 @@ static void test_slow_estimate(void)
     assert(encoder.shadow_q15 == 65000 && encoder.mechanical_zero_shadow_q15 == 0);
 }
 
+static void test_invalid_sample_preserves_position(void)
+{
+    MotorConfiguration configuration = {0};
+    configuration.model.motor_pole_pairs = 7;
+    EncoderState encoder = {0};
+    Encoder_InitFeedback(&configuration.device.encoder,
+                         &configuration.model.motor_pole_pairs,
+                         &configuration.application.axis_profile,
+                         &configuration.application.axis_profile_valid,
+                         &encoder);
+    s_raw_q15 = BSP_ENCODER_ANGLE_INVALID;
+    Encoder_Update(&encoder);
+    assert(!Encoder_IsOnline(&encoder) && encoder.sample_epoch == 0U);
+    s_raw_q15 = 65000U;
+    Encoder_Update(&encoder);
+    Encoder_UpdateSlowEstimate(&encoder);
+    assert(Encoder_IsOnline(&encoder) && !encoder.rebase_requested);
+
+    int64_t previous_position = encoder.shadow_q15;
+    const float previous_angle = encoder.electrical_angle_rad;
+    uint32_t previous_epoch = encoder.sample_epoch;
+    s_raw_q15 = BSP_ENCODER_ANGLE_INVALID;
+    Encoder_Update(&encoder);
+    Encoder_UpdateSlowEstimate(&encoder);
+    assert(!Encoder_IsOnline(&encoder) && encoder.has_valid_sample);
+    assert(encoder.raw_q15 == 65000U && encoder.electrical_angle_rad == previous_angle);
+    assert(encoder.sample_epoch == previous_epoch && encoder.shadow_q15 == previous_position);
+    assert(!encoder.velocity_ready);
+
+    s_raw_q15 = 10U;
+    Encoder_Update(&encoder);
+    assert(Encoder_IsOnline(&encoder) && encoder.sample_epoch == previous_epoch + 1U);
+    assert(!encoder.rebase_requested);
+    Encoder_UpdateSlowEstimate(&encoder);
+    assert(encoder.shadow_q15 == previous_position + 546);
+}
+
 int main(void)
 {
+    test_invalid_sample_preserves_position();
     MotorConfiguration first_configuration = {0};
     MotorConfiguration second_configuration = {0};
     EncoderState first = {0};

@@ -279,7 +279,7 @@ static void motion_sample(int32_t rotor, int32_t actual, int override)
 
 static void motion_cases(void)
 {
-    for (unsigned k = 0; k < 24; ++k)
+    for (unsigned k = 0; k < 25; ++k)
     {
         begin(2U, k == 4 ? 0 : 1);
         s_axis.output_encoder.params.status = OUTPUT_ENCODER_CAL_OK;
@@ -337,9 +337,14 @@ static void motion_cases(void)
                     rotor += 10000;
                 }
                 motion_sample(rotor, angle, -1);
-                if (k == 19 && j == 12000U)
+                if ((k == 19 || k == 24) && j == 12000U)
                 {
                     s_frame ^= 1U;
+                    if (k == 24)
+                    {
+                        /* 同拍轴层已锁存保护，产测仍记录对应转子检查失败。 */
+                        s_axis.motor.fault_code = MOTOR_FAULT_ENCODER;
+                    }
                     tick(true);
                 }
             }
@@ -353,7 +358,7 @@ static void motion_cases(void)
                 motion_sample(rotor, angle, -1);
             }
         }
-        if (k == 5 || k == 19)
+        if (k == 5 || k == 19 || k == 24)
         {
             ProtocolHardwareReport aborted = report();
             assert(aborted.stage == 5 && s_stops == (k == 5 ? 0U : 1U));
@@ -695,6 +700,39 @@ static void resistance_cases(void)
     tick(true);
     assert(report().stage == 5U && s_stops > 0U);
     s_axis.state_machine.stop_pending = false;
+
+    /* 同拍母线样本无效时，仅保留当前轮已经结算的测阻错误。 */
+    for (unsigned current_run = 0U; current_run < 2U; ++current_run)
+    {
+        begin(3U, 1);
+        window();
+        assert(report().stage == 6U);
+        s_axis.calibration.resistance_epoch = s_axis.state_machine.epoch - (1U - current_run);
+        s_axis.calibration.workspace.resistance.done = true;
+        s_axis.calibration.workspace.resistance.report.failure = 4U;
+        s_axis.state_machine.calibration_result = MOTOR_CALIBRATION_RESULT_COMPLETED;
+        s_axis.state_machine.state = MOTOR_STATE_IDLE;
+        ++s_axis.state_machine.epoch;
+        s_off = true;
+        s_axis.foc.bus_voltage_filtered_v = NAN;
+        tick(true);
+        ProtocolHardwareResistance values;
+        assert(report().stage == 5U && s_stops == 0U);
+        assert(s_check.resistance(&s_axis, s_run, &values) == PROTOCOL_RESULT_OK);
+        assert(values.failure == (current_run != 0U ? 4U : 7U));
+    }
+
+    begin(3U, 1);
+    window();
+    assert(report().stage == 6U);
+    s_ticks += 25U * FOC_FREQ;
+    s_axis.motor_temperature.sample_ms = BspSystem_TimeMs();
+    HardwareCheck_Process(&s_axis);
+    assert(report().stage == 6U && s_stops == 0U);
+    s_ticks += FOC_FREQ / 1000U;
+    s_axis.motor_temperature.sample_ms = BspSystem_TimeMs();
+    HardwareCheck_Process(&s_axis);
+    assert(report().stage == 5U && s_stops == 1U);
 }
 
 /* 同轮逐项冻结；后项异常不能抹去前项结果，也不能提前进入动力阶段。 */
@@ -791,6 +829,10 @@ int main(void)
     assert(s_check.handle(&s_axis, 1U, ++s_seq, saved.run_id, &rejected) == PROTOCOL_RESULT_BUSY);
     assert(!g_hardware_check_capture);
     s_axis.state_machine.calibration_type = MOTOR_CALIBRATION_NONE;
+    s_axis.state_machine.epoch_exhausted = true;
+    assert(s_check.handle(&s_axis, 1U, ++s_seq, saved.run_id, &rejected) == PROTOCOL_RESULT_BUSY);
+    assert(!s_axis.state_machine.maintenance_capture && !g_hardware_check_capture);
+    s_axis.state_machine.epoch_exhausted = false;
     memset(&s_axis.calibration.storage, 0x5a, sizeof(s_axis.calibration.storage));
     ProtocolHardwareReport retained = report();
     assert(retained.run_id == saved.run_id && retained.stage == saved.stage);

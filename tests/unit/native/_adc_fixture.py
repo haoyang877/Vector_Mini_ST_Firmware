@@ -19,9 +19,7 @@ static volatile float s_bus_offset = NAN;
 """
     if board == 1:
         setup += r"""
-static uint16_t trim30=1000,trim130=1400,vrefcal=1500;
-#define TEMPSENSOR_CAL1_ADDR (&trim30)
-#define TEMPSENSOR_CAL2_ADDR (&trim130)
+static uint16_t vrefcal=1500;
 #define VREFINT_CAL_ADDR (&vrefcal)
 """
     return (

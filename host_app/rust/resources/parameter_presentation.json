@@ -421,90 +421,6 @@
       "source": "parameter_catalog_v1.json"
     },
     {
-      "key": "p-96",
-      "id": 96,
-      "name": "持续向量电流",
-      "category": "threshold",
-      "group": "thermal",
-      "field": "model.thermal.continuous_vector_a",
-      "unit": "A",
-      "origin": "catalog",
-      "access": "停机可写",
-      "source": "parameter_catalog_v1.json"
-    },
-    {
-      "key": "p-97",
-      "id": 97,
-      "name": "绕组峰值电流",
-      "category": "threshold",
-      "group": "thermal",
-      "field": "model.thermal.peak_a",
-      "unit": "A",
-      "origin": "catalog",
-      "access": "停机可写",
-      "source": "parameter_catalog_v1.json"
-    },
-    {
-      "key": "p-98",
-      "id": 98,
-      "name": "绕组升温时间常数",
-      "category": "threshold",
-      "group": "thermal",
-      "field": "model.thermal.heating_tau_s",
-      "unit": "s",
-      "origin": "catalog",
-      "access": "停机可写",
-      "source": "parameter_catalog_v1.json"
-    },
-    {
-      "key": "p-99",
-      "id": 99,
-      "name": "热降额进入阈值",
-      "category": "threshold",
-      "group": "thermal",
-      "field": "model.thermal.derating_enter_heat",
-      "unit": "1（无量纲）",
-      "origin": "catalog",
-      "access": "停机可写",
-      "source": "parameter_catalog_v1.json"
-    },
-    {
-      "key": "p-100",
-      "id": 100,
-      "name": "热降额退出阈值",
-      "category": "threshold",
-      "group": "thermal",
-      "field": "model.thermal.derating_exit_heat",
-      "unit": "1（无量纲）",
-      "origin": "catalog",
-      "access": "停机可写",
-      "source": "parameter_catalog_v1.json"
-    },
-    {
-      "key": "p-101",
-      "id": 101,
-      "name": "热保护跳闸阈值",
-      "category": "threshold",
-      "group": "thermal",
-      "field": "model.thermal.trip_heat",
-      "unit": "1（无量纲）",
-      "origin": "catalog",
-      "access": "停机可写",
-      "source": "parameter_catalog_v1.json"
-    },
-    {
-      "key": "p-102",
-      "id": 102,
-      "name": "热保护清除阈值",
-      "category": "threshold",
-      "group": "thermal",
-      "field": "model.thermal.clear_heat",
-      "unit": "1（无量纲）",
-      "origin": "catalog",
-      "access": "停机可写",
-      "source": "parameter_catalog_v1.json"
-    },
-    {
       "key": "p-104",
       "id": 104,
       "name": "速度前馈使能",
@@ -1561,30 +1477,6 @@
       "source": "application_config.h / linear_hall.h"
     },
     {
-      "key": "x-129",
-      "id": null,
-      "name": "MCU 过温阈值",
-      "category": "threshold",
-      "group": "temperature",
-      "field": "MCU_TEMPERATURE_TRIP_C",
-      "unit": "°C",
-      "origin": "compile",
-      "access": "编译配置",
-      "source": "application_config.h / linear_hall.h"
-    },
-    {
-      "key": "x-130",
-      "id": null,
-      "name": "MCU 测温失效时间",
-      "category": "threshold",
-      "group": "temperature",
-      "field": "MCU_TEMPERATURE_TIMEOUT_MS",
-      "unit": "ms",
-      "origin": "compile",
-      "access": "编译配置",
-      "source": "application_config.h / linear_hall.h"
-    },
-    {
       "key": "x-131",
       "id": null,
       "name": "Hall 最小有效 ADC 值",
@@ -1639,7 +1531,6 @@
     },
     "threshold": {
       "motion": "电流、速度与行程",
-      "thermal": "绕组热保护",
       "voltage": "母线电压保护",
       "temperature": "温度与时效",
       "sampling": "采样有效范围"

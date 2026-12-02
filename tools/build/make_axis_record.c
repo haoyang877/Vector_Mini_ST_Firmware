@@ -7,22 +7,11 @@
 
 int main(int argc, char **argv)
 {
-    if (argc != 9 && argc != 16)
+    if (argc != 9)
     {
         return 2;
     }
     uint8_t node = (uint8_t)strtoul(argv[1], NULL, 10);
-    MotorWindingThermalConfig heat = {0};
-    if (argc == 16)
-    {
-        heat = (MotorWindingThermalConfig){strtof(argv[9], NULL),
-                                           strtof(argv[10], NULL),
-                                           strtof(argv[11], NULL),
-                                           strtof(argv[12], NULL),
-                                           strtof(argv[13], NULL),
-                                           strtof(argv[14], NULL),
-                                           strtof(argv[15], NULL)};
-    }
     MotorConfiguration configuration = {0};
     const MotorAxisPreset *p = MotorAxisProfile_ForNode(node);
     if (p == NULL)
@@ -47,17 +36,9 @@ int main(int argc, char **argv)
                         : strtof(argv[2], NULL) * ratio;
     float maximum =
         strcmp(argv[3], "default") == 0 ? maximum_travel : strtof(argv[3], NULL) * ratio;
-    if (!Param_CreateAxis(node,
-                          minimum,
-                          maximum,
-                          strtof(argv[4], NULL) * ratio,
-                          argc == 16 ? &heat : NULL,
-                          &configuration))
+    if (!Param_CreateAxis(node, minimum, maximum, strtof(argv[4], NULL) * ratio, &configuration))
     {
-        fputs(argc == 9 && p->electrical->default_thermal == NULL
-                  ? "this motor requires seven verified --thermal values\n"
-                  : "invalid travel, speed or winding thermal configuration\n",
-              stderr);
+        fputs("invalid travel or speed configuration\n", stderr);
         return 2;
     }
     configuration.configuration_confirmed = argv[5][0] == '1';

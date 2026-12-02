@@ -4,8 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "at32f45x.h"
+/* 公共头先于板级与应用配置，核对周期接口不依赖配置包含顺序。 */
 #include "bsp_system.h"
+#include "at32f45x.h"
 #include "bsp_pwm.h"
 #include "application_config.h"
 #include "../../../firmware/platform/bsp/bsp_internal.h"
@@ -242,6 +243,18 @@ void __set_PRIMASK(unsigned value)
 
 int main(void)
 {
+    /* 未装配 APP 状态机时仍有真实周期 API，并保留计数及其他控制位。 */
+    foundation_core_debug.DEMCR = 0x80U;
+    foundation_dwt.CTRL = 0x10U;
+    foundation_dwt.CYCCNT = UINT32_MAX - 3U;
+    BspSystem_StartCycleCounter();
+    assert(foundation_core_debug.DEMCR == (0x80U | (1U << 24)));
+    assert(foundation_dwt.CTRL == 0x11U);
+    assert(BspSystem_CycleCount() == UINT32_MAX - 3U);
+    BspSystem_StartCycleCounter();
+    assert(BspSystem_CycleCount() == UINT32_MAX - 3U);
+    foundation_dwt.CYCCNT = 7U;
+    assert(BspSystem_CycleCount() == 7U);
     McuSystem_Init();
     assert((fake_gpioa.output & 0xE00U) == 0U);
     assert((fake_gpiob.output & 0x13U) == 0U);

@@ -76,8 +76,6 @@ def main() -> None:
             "firmware/parameters/parameter_values.c",
             "firmware/motor/math/scaled_integer.c",
             "firmware/parameters/motor_axis_profile.c",
-            "firmware/motor/protection/motor_thermal.c",
-            "firmware/motor/protection/motor_thermal_config.c",
             "firmware/motor/control/speed_feedforward.c",
             "shared/checksum/crc32.c",
         )

@@ -54,13 +54,6 @@ static const ScalarField s_fields[] = {
     CAL_FIELD(0x44U, device.phase_a_offset_counts, 1000U),
     CAL_FIELD(0x45U, device.phase_b_offset_counts, 1000U),
     CAL_FIELD(0x46U, device.phase_c_offset_counts, 1000U),
-    WRITE_FIELD(0x60U, model.thermal.continuous_vector_a, 1000U),
-    WRITE_FIELD(0x61U, model.thermal.peak_a, 1000U),
-    WRITE_FIELD(0x62U, model.thermal.heating_tau_s, 1000U),
-    WRITE_FIELD(0x63U, model.thermal.derating_enter_heat, 1000000U),
-    WRITE_FIELD(0x64U, model.thermal.derating_exit_heat, 1000000U),
-    WRITE_FIELD(0x65U, model.thermal.trip_heat, 1000000U),
-    WRITE_FIELD(0x66U, model.thermal.clear_heat, 1000000U),
     WRITE_FIELD(0x69U, application.speed_feedforward.gain_a_per_rad_s2, 1000000U),
     WRITE_FIELD(0x6AU, application.speed_feedforward.acceleration_limit_rad_s2, 1000U),
     WRITE_FIELD(0x6BU, application.speed_feedforward.jerk_limit_rad_s3, 1000U),
@@ -70,7 +63,6 @@ static const ScalarField s_fields[] = {
 bool ParameterValue_ConfigurationValid(const MotorConfiguration *configuration)
 {
     return configuration != NULL && configuration->application.axis_profile_valid &&
-           MotorWindingThermal_Valid(&configuration->model.thermal) &&
            SpeedFeedforward_IsValid(&configuration->application.speed_feedforward) &&
            configuration->model.motor_pole_pairs > 0 &&
            isfinite(configuration->model.motor_phase_resistance_ohm) &&
@@ -87,8 +79,7 @@ bool ParameterValue_ConfigurationValid(const MotorConfiguration *configuration)
                CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A &&
            isfinite(configuration->model.calibration_current_a) &&
            configuration->model.calibration_current_a > 0.0f &&
-           configuration->model.calibration_current_a <=
-               CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A &&
+           configuration->model.calibration_current_a <= CURRENT_SENSE_PROFILE_CALIB_LIMIT_MAX_A &&
            isfinite(configuration->application.speed_limit_rad_s) &&
            configuration->application.speed_limit_rad_s > 0.0f &&
            isfinite(configuration->model.id_kp) && configuration->model.id_kp >= 0.0f &&
@@ -405,19 +396,6 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
     {
         return PARAMETER_OUT_OF_RANGE;
     }
-    if (request->parameter_id >= 0x60U && request->parameter_id <= 0x66U)
-    {
-        MotorWindingThermalConfig candidate = configuration->model.thermal;
-        /* 只访问已登记字段；候选完整验证后才替换唯一活动配置。 */
-        size_t offset = field->offset - offsetof(MotorConfiguration, model.thermal);
-        memcpy((uint8_t *)&candidate + offset, &si_value, sizeof(si_value));
-        if (!MotorWindingThermal_Valid(&candidate))
-        {
-            return PARAMETER_OUT_OF_RANGE;
-        }
-        configuration->model.thermal = candidate;
-        return PARAMETER_OK;
-    }
     if (request->parameter_id >= 0x69U && request->parameter_id <= 0x6CU)
     {
         SpeedFeedforwardConfig candidate = configuration->application.speed_feedforward;
@@ -481,10 +459,6 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
                 return PARAMETER_OUT_OF_RANGE;
             }
             limit = fminf(limit, config.maximum_current_a);
-            if (configuration->preset != NULL)
-            {
-                limit = fminf(limit, configuration->model.thermal.peak_a);
-            }
         }
         if (si_value <= 0.0f || si_value > limit)
         {

@@ -131,7 +131,10 @@ def upgrade_motor_status(motor):
         return "APP · 已确认"
     states = {3: "自检", 4: "标定", 5: "空闲", 6: "运行", 8: "故障"}
     state = states.get(motor["state"], f"未知状态 {motor['state']}")
-    return f"APP · {state}　{describe_faults(motor['faults'])}（0x{motor['faults']:08X}）"
+    fault_text = describe_faults(
+        motor["faults"], app_version=motor.get("app_version", 0), hardware=motor.get("hardware", 0)
+    )
+    return f"APP · {state}　{fault_text}（0x{motor['faults']:08X}）"
 
 
 def parse_raw(identifier: str, payload: str) -> tuple[int, bool, bytes]:

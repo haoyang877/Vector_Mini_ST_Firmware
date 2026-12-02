@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "app_version_min": "1.10.0",
+  "hardware": 2,
+  "request_type": 108,
+  "feedback_type": 124,
+  "byte_order": "little",
+  "vectors": [
+    {
+      "name": "normal",
+      "fault_bits": 0,
+      "warnings": 0,
+      "valid_bits": 3578,
+      "payload_hex": "0000000000000000000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010601"
+    },
+    {
+      "name": "all_warnings",
+      "fault_bits": 0,
+      "warnings": 15,
+      "valid_bits": 0,
+      "payload_hex": "00000000000000000000008000000080000000800000008000f000800080008000800080008000800080010601"
+    },
+    {
+      "name": "electrical",
+      "fault_bits": 0,
+      "warnings": 2,
+      "valid_bits": 266,
+      "payload_hex": "0000000000000000000000801efbffff00000080c40900000a210080008000800080f609008000800080010601"
+    },
+    {
+      "name": "motor_ntc",
+      "fault_bits": 0,
+      "warnings": 4,
+      "valid_bits": 3578,
+      "payload_hex": "0000000000000000000000801efbffff00000080c4090000fa4dea0b7d0006ff07fff609008024fa3f00010601"
+    },
+    {
+      "name": "outer_delay",
+      "fault_bits": 0,
+      "warnings": 8,
+      "valid_bits": 3578,
+      "payload_hex": "0000000000000000000000801efbffff00000080c4090000fa8dea0b7d0006ff07fff609008024fa3f00010601"
+    }
+  ]
+}

@@ -13,7 +13,6 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / path) for path in ("tools/bench", "tools/build", "tools")]
 from commission_motor import (  # noqa: E402
-    GEARED,
     GENERATOR_NAME,
     PARAMETER_VERSION,
     TOOL_NAME,
@@ -23,7 +22,7 @@ from commission_motor import (  # noqa: E402
     parameter_filename,
 )
 from harness.common import zig_path  # noqa: E402
-from install_axis_board import AXES, BENCH_THERMAL, load_factory  # noqa: E402
+from install_axis_board import AXES, load_factory  # noqa: E402
 from make_axis_record import build_generator  # noqa: E402
 
 
@@ -54,8 +53,7 @@ def main():
         build_generator(kit / "bin" / GENERATOR_NAME, compiler)
         (kit / "parameters").mkdir()
         for axis in AXES:
-            thermal = BENCH_THERMAL if axis.node in GEARED else ()
-            raw = new_record(kit, axis, default_speed(axis), thermal)
+            raw = new_record(kit, axis, default_speed(axis))
             (kit / "parameters" / parameter_filename(axis)).write_bytes(raw)
         version_tuple = (*map(int, VERSION.split(".")), 0)
         version_file = work / "windows-version.txt"

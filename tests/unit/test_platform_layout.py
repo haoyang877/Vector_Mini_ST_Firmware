@@ -31,9 +31,7 @@ class PlatformLayoutTests(unittest.TestCase):
             },
         )
         resource = (config / "board_config.h").read_text(encoding="utf8")
-        self.assertNotRegex(
-            resource, r"BSP_REQUIRED_|AT32_APP_(?:PHASE_LOCK|BOUNDED_TEST)|PARAM_MOTOR_THERMAL_"
-        )
+        self.assertNotRegex(resource, r"BSP_REQUIRED_|AT32_APP_(?:PHASE_LOCK|BOUNDED_TEST)")
         app = (config / "application_config.h").read_text(encoding="utf8")
         self.assertIn("CURRENT_SENSE_PROFILE_OVERCURRENT_TRIP_A", app)
 

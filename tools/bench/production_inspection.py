@@ -8,7 +8,13 @@ from pathlib import Path
 from _calibration_curves import export_raw_hall_waveform
 from can_calibration_capture import HallRawCapture
 from can_calibration_curves import export_calibration_curves, read_committed_calibration_fault
-from can_motor_operations import STAGES, describe_faults, run_angle_calibration
+from can_motor_operations import (
+    STAGES,
+    describe_faults,
+    fault_bitmap_version,
+    is_hall_calibration_fault_candidate,
+    run_angle_calibration,
+)
 from hall_waveform_check import ADC_MAX_COUNTS, hall_signal_limits, inspect_hall_waveform
 from hardware_check import run_check
 from inspection_waveforms import export_waveform_overview
@@ -93,12 +99,19 @@ def run_motor_calibration(
 def _annotate_calibration_failure(bus, report: dict, out: Path) -> None:
     stage = report.get("last_calibration_stage")
     parts = [f"失败阶段 {STAGES[stage]}"] if stage in STAGES else []
+    fault_version = dict(
+        app_version=report.get("app_version", 0), hardware=report.get("hardware", 0)
+    )
     if (
         stage == 0x1004
         and report.get("phase") == 5
         and report.get("effects") == 2
         and report.get("stop_confirmed")
-        and report.get("stop_faults") in (0x20, 0x4000)
+        and fault_bitmap_version(**fault_version) is not None
+        and (
+            report.get("stop_faults") == 0x20
+            or is_hall_calibration_fault_candidate(report.get("stop_faults", 0), **fault_version)
+        )
         and report.get("capabilities", 0) & (1 << 24)
     ):
         try:
@@ -116,8 +129,15 @@ def _annotate_calibration_failure(bus, report: dict, out: Path) -> None:
         parts.append(failure)
     observed = report.get("observed_stop_faults", 0)
     if observed & ~report.get("stop_faults", 0):
-        parts.append(f"关相核对期间读到 {describe_faults(observed)}（0x{observed:08X}）")
-    if report.get("stop_faults") in (0x20, 0x4000) and not report.get("saved_calibration_fault"):
+        name = describe_faults(
+            observed, app_version=report.get("app_version", 0), hardware=report.get("hardware", 0)
+        )
+        parts.append(f"关相核对期间读到 {name}（0x{observed:08X}）")
+    if (
+        fault_bitmap_version(**fault_version) == 1
+        and report.get("stop_faults") in (0x20, 0x4000)
+        and not report.get("saved_calibration_fault")
+    ):
         parts.append("固件共用故障位，板端细项未确认")
     parts.append(report.get("fatal") or "标定未完成")
     report["fatal"] = " · ".join(parts)
@@ -125,8 +145,12 @@ def _annotate_calibration_failure(bus, report: dict, out: Path) -> None:
 
 def _verified_hall_only_fault(calibration: dict) -> int:
     """只接受本票据提交且已回读编码器、电零位与 Hall 类细项的故障。"""
+    fault_version = dict(
+        app_version=calibration.get("app_version", 0), hardware=calibration.get("hardware", 0)
+    )
     if not (
-        calibration.get("phase") == 5
+        fault_bitmap_version(**fault_version) is not None
+        and calibration.get("phase") == 5
         and calibration.get("effects") == 2
         and calibration.get("stop_confirmed")
         and calibration.get("communication_reliability_passed")
@@ -136,7 +160,9 @@ def _verified_hall_only_fault(calibration: dict) -> int:
     if diagnostic.get("calibration_flags", 0) & 3 != 3 or not diagnostic.get("saved_revision"):
         return 0
     faults = calibration.get("stop_faults")
-    if faults == 0x4000 and diagnostic.get("hall_fault_mask"):
+    if is_hall_calibration_fault_candidate(faults, **fault_version) and diagnostic.get(
+        "hall_fault_mask"
+    ):
         return faults
     if faults == 0x20 and diagnostic.get("output_status"):
         return faults

@@ -28,7 +28,7 @@ static void roundtrip(OutputEncoder *encoder)
     MotorAxisRecord record = {0};
     MotorConfiguration config;
 #if BSP_BOARD == 2
-    assert(Param_CreateAxis(3, 0, 0, 2, NULL, &config));
+    assert(Param_CreateAxis(3, 0, 0, 2, &config));
 #else
     Param_Return_Default(&config);
 #endif

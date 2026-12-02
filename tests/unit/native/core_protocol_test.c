@@ -20,6 +20,8 @@ static unsigned calibration_requests;
 static MotorControlResult start_result = MOTOR_CONTROL_ACCEPTED;
 static MotorControlResult calibration_result = MOTOR_CONTROL_ACCEPTED;
 static MotorCalibrationType requested_calibration_type;
+static bool use_feedback_sample;
+static MotorStatus feedback_sample;
 static void print_vector(const char *name, const uint8_t *data, size_t length)
 {
     printf("VECTOR %s ", name);
@@ -43,6 +45,11 @@ bool MotorStateMachine_ArePhasesDisabled(const MotorStateMachine *machine)
 bool MotorStateMachine_ReadStatus(const MotorStateMachine *instance, MotorStatus *status)
 {
     (void)instance;
+    if (use_feedback_sample)
+    {
+        *status = feedback_sample;
+        return true;
+    }
     *status = (MotorStatus){.state = MOTOR_STATE_IDLE,
                             .mode = reported_mode,
                             .fault = MOTOR_FAULT_NONE,
@@ -57,6 +64,8 @@ void MotorStateMachine_ReadStatusMetadata(const MotorStateMachine *instance, Mot
     status->state = MOTOR_STATE_IDLE;
     status->mode = MOTOR_CONTROL_NONE;
     status->fault = MOTOR_FAULT_NONE;
+    status->latched_faults = 0U;
+    status->warnings = 0U;
 }
 
 bool MotorStateMachine_ReadOutputCoordinates(const MotorStateMachine *instance,
@@ -279,6 +288,225 @@ uint32_t BspSystem_TimeMs(void)
     return 0U;
 }
 
+static void print_feedback_vector(const char *name)
+{
+    yg_protocol_message_t request = {.message_type = PROTOCOL_GET_MOTOR_STATE,
+                                     .destination_node = 1U};
+    ProtocolResponse response = {0};
+    assert(encode_feedback_reply(&endpoint, &request, PROTOCOL_RESULT_OK, &response) ==
+           YG_PROTOCOL_OK);
+    assert(response.length == 45U);
+    print_vector(name, response.data, response.length);
+    request.message_type = PROTOCOL_CONTROL;
+    request.sequence = 321U;
+    ProtocolResponse correlated = {0};
+    assert(encode_feedback_reply(&endpoint, &request, PROTOCOL_RESULT_OK, &correlated) ==
+           YG_PROTOCOL_OK);
+    assert(YgProtocol_ReadU16Le(correlated.data + 2U) == 321U);
+    assert(!memcmp(response.data + 4U, correlated.data + 4U, 41U));
+}
+
+static void test_warning_feedback(void)
+{
+    use_feedback_sample = true;
+    feedback_sample = (MotorStatus){.state = MOTOR_STATE_RUNNING,
+                                    .mode = MOTOR_CONTROL_CURRENT,
+                                    .measurements_valid = true,
+                                    .position_reference_rad = NAN,
+                                    .position_rad = -1.25f,
+                                    .speed_reference_rad_s = NAN,
+                                    .speed_rad_s = 2.5f,
+                                    .bus_voltage_v = 30.5f,
+                                    .bus_current_a = 0.125f,
+                                    .iq_reference_a = -0.250f,
+                                    .iq_a = -0.249f,
+                                    .vq_v = -1.5f,
+                                    .vd_v = 0.063f,
+                                    .output = {.flags = 2U,
+                                               .gear_ratio = 1.0f,
+                                               .direction = 1,
+                                               .tracked_position_rad = -1.25f,
+                                               .speed_rad_s = 2.5f}};
+    print_feedback_vector("normal");
+    feedback_sample.warnings = 15U;
+    feedback_sample.measurements_valid = false;
+    print_feedback_vector("all_warnings");
+    feedback_sample.warnings = 1U;
+    print_feedback_vector("retired_fast_warning_missing");
+    feedback_sample.measurements_valid = true;
+    print_feedback_vector("retired_fast_warning_valid");
+    feedback_sample.warnings = 4U;
+    print_feedback_vector("retired_motor_ntc_warning");
+    feedback_sample.warnings = 8U;
+    print_feedback_vector("outer_delay");
+    feedback_sample.warnings = 2U;
+    feedback_sample.bus_voltage_v = feedback_sample.bus_current_a = NAN;
+    feedback_sample.iq_reference_a = feedback_sample.iq_a = NAN;
+    feedback_sample.vq_v = feedback_sample.vd_v = NAN;
+    print_feedback_vector("retired_electrical_warning");
+    use_feedback_sample = false;
+}
+
+static void print_fault_feedback(const char *name, uint32_t bits)
+{
+    adapter.last_target = (ProtocolCommand){0};
+    uint8_t state = bits == 0U ? 6U : 8U;
+    uint16_t result = bits == 0U ? PROTOCOL_RESULT_OK : PROTOCOL_RESULT_FAULT;
+    char vector_name[80];
+    uint8_t target[PROTOCOL_CONTROL_SIZE] = {1U};
+    ProtocolExchange exchange = {.request = {.source_node = PROTOCOL_MASTER_ID,
+                                             .destination_node = 1U,
+                                             .message_type = PROTOCOL_GET_MOTOR_STATE}};
+    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(exchange.reply.length == 45U && exchange.reply.data[43] == state);
+    assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_OK);
+    assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == bits);
+    int length = snprintf(vector_name, sizeof(vector_name), "fault_%s", name);
+    assert(length > 0 && (size_t)length < sizeof(vector_name));
+    print_vector(vector_name, exchange.reply.data, exchange.reply.length);
+
+    exchange.request.message_type = PROTOCOL_CONTROL;
+    exchange.request.sequence = 0x1234U;
+    exchange.request.payload_length = sizeof(target);
+    exchange.request.payload = target;
+    assert(handle_target_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(YgProtocol_ReadU16Le(exchange.reply.data) == result);
+    assert(endpoint.messages.feedback_pending);
+    assert(queue_pending_feedback(&endpoint) == YG_PROTOCOL_OK);
+    BspCanFrame frame;
+    assert(queue_pop(&endpoint.tx_queue, &frame));
+    yg_protocol_message_t feedback;
+    assert(decode_can_frame(&frame, PROTOCOL_MASTER_ID, &feedback) == YG_PROTOCOL_OK);
+    assert(feedback.message_type == PROTOCOL_MOTION_FEEDBACK && feedback.payload_length == 45U &&
+           feedback.payload[43] == state);
+    assert(YgProtocol_ReadU16Le(feedback.payload) == result &&
+           YgProtocol_ReadU16Le(feedback.payload + 2U) == 0x1234U &&
+           YgProtocol_ReadU32Le(feedback.payload + 4U) == bits);
+    length = snprintf(vector_name, sizeof(vector_name), "fault_%s_motion", name);
+    assert(length > 0 && (size_t)length < sizeof(vector_name));
+    print_vector(vector_name, feedback.payload, feedback.payload_length);
+}
+
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+/* 保护模块的恢复入口未参与本用例，只模拟外部编码器和零偏资格。 */
+bool Encoder_IsOnline(const EncoderState *encoder)
+{
+    return encoder->has_valid_sample;
+}
+
+bool MotorCurrentOffsets_IsValid(const MotorConfiguration *configuration)
+{
+    (void)configuration;
+    return true;
+}
+
+static void test_calibration_fault_with_latches(void)
+{
+    MotorFaultRecovery recovery = {0};
+    MotorControlState motor = {0};
+    FocState foc = {.bus_voltage_filtered_v = 39.0f,
+                    .phase_current_a = {16.0f, 0.0f, 0.0f},
+                    .bus_current_a = 11.0f};
+    MotorFault_Report(&motor, MOTOR_FAULT_CALIBRATION_STORAGE);
+    const uint32_t adc_period = AT32_CORE_HZ / FOC_FREQ;
+    for (unsigned i = 0U; i <= 20U; ++i)
+    {
+        MotorProtectionSample sample = {.kind = MOTOR_PROTECTION_SAMPLE_ELECTRICAL,
+                                        .value.electrical = {&foc, i * adc_period}};
+        assert(MotorFault_Update(&recovery, &motor, &sample) == (i == 20U));
+    }
+    for (unsigned i = 0U; i <= 500U; ++i)
+    {
+        MotorProtectionSample sample = {
+            .kind = MOTOR_PROTECTION_SAMPLE_TEMPERATURE,
+            .value.temperature = {.celsius = 86.0f, .time_ms = i * 10U}};
+        assert(MotorFault_Update(&recovery, &motor, &sample) == (i == 500U));
+    }
+    assert(motor.fault_code == MOTOR_FAULT_CALIBRATION_STORAGE);
+    feedback_sample.fault = motor.fault_code;
+    feedback_sample.latched_faults = MotorFault_GetProtectionBits(&recovery);
+    feedback_sample.warnings = MOTOR_WARNING_OUTER_DELAY;
+    print_fault_feedback("calibration_storage_and_latched_protection", 0x01030003U);
+}
+#endif
+
+static void test_fault_feedback(void)
+{
+    /* 内部首因与线路单故障同值；逐项校验，不能把码值再次当移位位号。 */
+    const struct
+    {
+        MotorFaultCode fault;
+        const char *name;
+        unsigned wire_bit;
+    } cases[] = {{MOTOR_FAULT_OVERCURRENT, "overcurrent", 0U},
+                 {MOTOR_FAULT_OVERVOLTAGE, "overvoltage", 1U},
+                 {MOTOR_FAULT_UNDERVOLTAGE, "undervoltage", 2U},
+                 {MOTOR_FAULT_ENCODER, "encoder", 5U},
+                 {MOTOR_FAULT_CAN_DISCONNECTED, "can_disconnected", 6U},
+                 {MOTOR_FAULT_SENSORLESS, "sensorless", 8U},
+                 {MOTOR_FAULT_INVALID_PARAMETERS, "invalid_parameters", 10U},
+                 {MOTOR_FAULT_ENCODER_NOT_CALIBRATED, "encoder_not_calibrated", 13U},
+                 {MOTOR_FAULT_BUS_OVERCURRENT, "bus_overcurrent", 16U},
+                 {MOTOR_FAULT_MOTOR_OVERTEMPERATURE, "motor_overtemperature", 17U},
+                 {MOTOR_FAULT_CURRENT_OFFSET, "current_offset", 18U},
+                 {MOTOR_FAULT_PHASE_RESISTANCE, "phase_resistance", 19U},
+                 {MOTOR_FAULT_PHASE_INDUCTANCE, "phase_inductance", 20U},
+                 {MOTOR_FAULT_FRICTION_IDENTIFICATION, "friction_identification", 21U},
+                 {MOTOR_FAULT_COGGING_CALIBRATION, "cogging_calibration", 22U},
+                 {MOTOR_FAULT_LINEAR_HALL_CALIBRATION, "linear_hall_calibration", 23U},
+                 {MOTOR_FAULT_CALIBRATION_STORAGE, "calibration_storage", 24U},
+                 {MOTOR_FAULT_CALIBRATION_OVERSPEED, "calibration_overspeed", 25U}};
+    use_feedback_sample = true;
+    feedback_sample = (MotorStatus){.state = MOTOR_STATE_RUNNING, .mode = MOTOR_CONTROL_CURRENT};
+    print_fault_feedback("none", 0U);
+    uint32_t seen_faults = 0U;
+    assert(sizeof(cases) / sizeof(cases[0]) == 18U);
+    for (unsigned i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i)
+    {
+        uint32_t source = cases[i].fault;
+        assert(source == (UINT32_C(1) << cases[i].wire_bit));
+        assert(source != 0U && (source & (source - 1U)) == 0U);
+        assert((seen_faults & source) == 0U);
+        seen_faults |= source;
+        feedback_sample.fault = cases[i].fault;
+        print_fault_feedback(cases[i].name, UINT32_C(1) << cases[i].wire_bit);
+    }
+    assert(seen_faults == 0x03FF2567U && seen_faults == MOTOR_FAULT_KNOWN_MASK);
+    feedback_sample.fault = MOTOR_FAULT_UNKNOWN;
+    print_fault_feedback("unknown_high_bit", 0x80000000U);
+    feedback_sample.fault = MOTOR_FAULT_OVERCURRENT | MOTOR_FAULT_OVERVOLTAGE;
+    print_fault_feedback("invalid_known_combination", 0x80000000U);
+    feedback_sample.fault = MOTOR_FAULT_OVERCURRENT | 0x8U;
+    print_fault_feedback("invalid_known_retired_combination", 0x80000000U);
+    feedback_sample.fault = MOTOR_FAULT_UNKNOWN | MOTOR_FAULT_OVERCURRENT;
+    print_fault_feedback("invalid_unknown_combination", 0x80000000U);
+    feedback_sample.fault = UINT32_MAX;
+    print_fault_feedback("invalid_uint32_max", 0x80000000U);
+    const unsigned unsupported_bits[] = {
+        3U, 4U, 7U, 9U, 11U, 12U, 14U, 15U, 26U, 27U, 28U, 29U, 30U};
+    for (unsigned i = 0U; i < sizeof(unsupported_bits) / sizeof(unsupported_bits[0]); ++i)
+    {
+        char name[40];
+        int length = snprintf(name, sizeof(name), "unsupported_bit_%u", unsupported_bits[i]);
+        assert(length > 0 && (size_t)length < sizeof(name));
+        feedback_sample.fault = UINT32_C(1) << unsupported_bits[i];
+        print_fault_feedback(name, 0x80000000U);
+    }
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    test_calibration_fault_with_latches();
+#endif
+    feedback_sample.warnings = 0U;
+    feedback_sample.fault = MOTOR_FAULT_OVERCURRENT;
+    feedback_sample.latched_faults = MOTOR_FAULT_OVERCURRENT | MOTOR_FAULT_OVERVOLTAGE |
+                                     MOTOR_FAULT_UNDERVOLTAGE | MOTOR_FAULT_BUS_OVERCURRENT |
+                                     MOTOR_FAULT_MOTOR_OVERTEMPERATURE;
+    print_fault_feedback("deduplicated_latched_protection", 0x00030007U);
+    feedback_sample.fault = MOTOR_FAULT_UNKNOWN;
+    feedback_sample.latched_faults = MOTOR_FAULT_BUS_OVERCURRENT;
+    print_fault_feedback("unknown_and_latched_protection", 0x80010000U);
+    use_feedback_sample = false;
+}
+
 int main(void)
 {
     AppProtocol_Init(&adapter, &endpoint, &machine);
@@ -352,6 +580,8 @@ int main(void)
     endpoint.motor.clear_fault(endpoint.motor.context, &request, &reply);
     assert(reply.status == PROTOCOL_OK);
     test_target_mode_mapping();
+    test_warning_feedback();
+    test_fault_feedback();
     puts("PASS core protocol: three calibration kinds, wire guards, result mapping, START and "
          "unsupported operations");
     return 0;
@@ -363,6 +593,10 @@ MotorControlResult MotorStateMachine_SetTarget(MotorStateMachine *instance,
     (void)instance;
     ++target_calls;
     last_target = *target;
+    if (use_feedback_sample && feedback_sample.fault != MOTOR_FAULT_NONE)
+    {
+        return MOTOR_CONTROL_FAULT;
+    }
     if (stop_after_target)
     {
         ++machine.epoch;

@@ -205,7 +205,7 @@ def main() -> None:
     base = [str(compiler)] + (["cc"] if compiler.stem.lower() == "zig" else [])
     base += (
         NATIVE_INCLUDE_FLAGS
-        + ["-DBSP_BOARD=1", "-DFOC_ACTIVE_MOTOR_PROFILE=1"]
+        + ["-DFOC_ACTIVE_MOTOR_PROFILE=1"]
         + [
             "-I",
             str(ROOT / "firmware/app"),
@@ -250,6 +250,11 @@ def main() -> None:
             str(health_source),
             ["-DYG_APP_LOADER_IMAGE=1"],
         ),
+        (
+            "app_health_at32",
+            str(health_source),
+            ["-DYG_APP_LOADER_IMAGE=1", "-DBSP_BOARD=2"],
+        ),
         ("flash_wait", str(flash_source), []),
         ("app_confirm", str(confirm_source), []),
         ("parameters", str(parameter_source), []),
@@ -259,8 +264,9 @@ def main() -> None:
         ("priority_lock", str(lock_source), ["-Wno-unused-function"]),
     ):
         executable = output / (name + ".exe")
+        board = [] if name == "app_health_at32" else ["-DBSP_BOARD=1"]
         for command in (
-            base + [str(ROOT / source)] + extra + ["-o", str(executable)],
+            base + board + [str(ROOT / source)] + extra + ["-o", str(executable)],
             [str(executable)],
         ):
             result = subprocess.run(command, capture_output=True, text=True, check=False)

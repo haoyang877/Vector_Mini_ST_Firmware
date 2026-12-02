@@ -143,7 +143,6 @@ pub struct HostApp {
     control_mode: ControlMode,
     control_targets: [f64; 4],
     motor_draft: crate::motor_configuration::Draft,
-    motor_thermal: String,
     motor_acknowledged: bool,
     configuration_busy: bool,
     operation_pending: bool,
@@ -298,7 +297,6 @@ impl HostApp {
             control_mode: ControlMode::Speed,
             control_targets: [0.0; 4],
             motor_draft: crate::motor_configuration::Draft::default(),
-            motor_thermal: String::new(),
             motor_acknowledged: false,
             configuration_busy: false,
             operation_pending: false,
@@ -436,12 +434,6 @@ impl HostApp {
                         self.motor_draft.model = model;
                         self.motor_draft.node = info.node;
                         self.motor_draft.speed_rad_s = info.speed_rad_s.max(0.001);
-                        self.motor_thermal = info
-                            .thermal
-                            .iter()
-                            .map(|value| format!("{value:.6}"))
-                            .collect::<Vec<_>>()
-                            .join(" ");
                         self.motor_acknowledged = false;
                     }
                     if self

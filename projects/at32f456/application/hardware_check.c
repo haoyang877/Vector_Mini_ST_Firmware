@@ -116,7 +116,17 @@ static void end_check(MotorAxis *axis, uint8_t stage)
 {
     if (s_report.stage == RESISTANCE && stage == ABORTED && s_resistance.failure == 0U)
     {
-        s_resistance.failure = s_report.items[VBUS] == FAIL ? 7U : 5U;
+        const PhaseResistance *resistance = &axis->calibration.workspace.resistance;
+        /* 供电异常可能与 ADC 完成本轮辨识同拍，优先保留本轮专用失败原因。 */
+        if (axis->calibration.resistance_epoch == s_state->resistance_epoch && resistance->done &&
+            resistance->report.failure != 0U)
+        {
+            s_resistance = resistance->report;
+        }
+        else
+        {
+            s_resistance.failure = s_report.items[VBUS] == FAIL ? 7U : 5U;
+        }
     }
     g_hardware_check_capture = false;
     freeze_measurements();
@@ -160,7 +170,8 @@ static ProtocolCode start_request(void *context,
     if (g_hardware_check_capture || axis->state_machine.maintenance_capture ||
         axis->state_machine.calibration_type != MOTOR_CALIBRATION_NONE ||
         !MotorStateMachine_IsStopped(&axis->state_machine) ||
-        axis->state_machine.parameters_updating || axis->state_machine.starts_locked)
+        axis->state_machine.parameters_updating || axis->state_machine.starts_locked ||
+        axis->state_machine.epoch_exhausted)
     {
         return PROTOCOL_RESULT_BUSY;
     }
@@ -498,19 +509,6 @@ ProtocolHardwareCheck HardwareCheck_Bind(MotorAxis *axis)
                                    .resistance = read_resistance};
 }
 
-/* MT6835 连续读：从 ANGLE[20] 到 STATUS[0] 的三个字节，CRC-8 0x07，初值 0。 */
-static bool frame_valid(uint32_t frame)
-{
-    static const uint8_t s_crc_nibble[16] = {
-        0, 7, 14, 9, 28, 27, 18, 21, 56, 63, 54, 49, 36, 35, 42, 45};
-    uint8_t crc = 0U;
-    for (int shift = 28; shift >= 8; shift -= 4)
-    {
-        crc = (uint8_t)((crc << 4U) ^ s_crc_nibble[(crc >> 4U) ^ ((frame >> shift) & 15U)]);
-    }
-    return crc == (uint8_t)frame && (frame & 0x700U) == 0U;
-}
-
 static void accumulate(HardwareCheckNoiseWindow *window, int32_t centered_q4)
 {
     window->sum += centered_q4;
@@ -626,7 +624,7 @@ static void static_sample(const HardwareCheckSample *sample)
     else if (item == ROTOR_STATIC)
     {
         int32_t angle = (int32_t)(sample->frame >> 11U);
-        if (!frame_valid(sample->frame))
+        if (!BspEncoder_FrameValid(sample->frame))
         {
             s_report.items[ROTOR_STATIC] = FAIL;
         }
@@ -893,7 +891,7 @@ static void drive_sample(MotorAxis *axis, const HardwareCheckSample *sample)
 {
     uint8_t *items = s_report.items;
     bool invalid_sample = false;
-    if (!frame_valid(sample->frame))
+    if (!BspEncoder_FrameValid(sample->frame))
     {
         items[ROTOR_DRIVE] = FAIL;
         invalid_sample = true;
@@ -1112,6 +1110,10 @@ static void consume_sample(MotorAxis *axis, const HardwareCheckSample *sample)
     }
     if (!supply_ok || sample->fault)
     {
+        if (s_report.stage == DRIVING && !BspEncoder_FrameValid(sample->frame))
+        {
+            s_report.items[ROTOR_DRIVE] = FAIL;
+        }
         end_check(axis, ABORTED);
         return;
     }

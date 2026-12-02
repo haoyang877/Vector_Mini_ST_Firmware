@@ -29,13 +29,16 @@ extern "C"
     void BspSystem_WriteStatusLights(bool red, bool blue);
     /** @brief AT32 正式 APP 在有效 ADC 分频后请求可由快环抢占的外环执行。 */
     void BspSystem_PendOuterTick(void);
-    /** @brief 在开放 ADC 中断前启用 CPU 周期计数。 */
+#endif
+    /** @brief 在开放 ADC 中断前启用 CPU 周期计数。
+     * @note 仅 AT32F456 提供实现，不要求 APP 状态机；重复调用不清零已有计数。
+     */
     void BspSystem_StartCycleCounter(void);
     /** @brief 读取用于快环执行时间测量的硬件周期计数。
      * @return 自然回绕的 CPU 周期数。
+     * @note 仅 AT32F456 提供实现；调用方按目标能力使用。
      */
     uint32_t BspSystem_CycleCount(void);
-#endif
 
     /**
      * @brief 推进本板1ms时基。

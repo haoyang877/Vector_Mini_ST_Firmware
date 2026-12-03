@@ -697,6 +697,62 @@ static void check_position_plan_deadline(void)
     CHECK(!outer.plan.missed_deadline && s_motor.fault_code == MOTOR_FAULT_INVALID_PARAMETERS);
 }
 
+#if BSP_BOARD == BSP_BOARD_AT32F456
+/**
+ * @brief 检查两轴用实际外环执行整形后的速度上限、刹停时序和位置跟踪。
+ * @param[in] preset 夹具所用的 Pitch 或 Yaw 轴，须在用例内保持有效。
+ * @param[in] expected_delay_ticks 预期的最后一个抽头延时，单位为外环拍。
+ */
+static void check_stop_shaping(const MotorAxisPreset *preset, unsigned expected_delay_ticks)
+{
+    setup(MOTOR_CONTROL_POSITION);
+    s_configuration.preset = preset;
+    s_configuration.application.axis_profile.magic = 1U;
+    s_configuration.application.axis_profile.minimum_position_rad = -1.5f;
+    s_configuration.application.axis_profile.maximum_position_rad = 1.5f;
+    s_configuration.application.axis_profile.maximum_speed_rad_s = 0.6f;
+    tick();
+    s_motor.position_target_rad = -1.2f;
+    bool has_lag = false;
+    bool has_cruise = false;
+    bool delayed_after_raw_finish = false;
+    unsigned held_tail_ticks = 0U;
+    for (unsigned i = 0U; i < 6U * CASCADE_POSITION_LOOP_FREQ; ++i)
+    {
+        tick();
+        if (!MotorOuterLoop_IsReady(&outer))
+        {
+            break;
+        }
+        s_position_rad = s_motor.position_reference_rad;
+        s_speed_rad_s = s_motor.position_trajectory_speed_rad_s;
+        CHECK(fabsf(s_speed_rad_s) <= 0.600001f);
+        CHECK(s_position_rad >= -1.200001f && s_position_rad <= 0.300001f);
+        has_lag |= s_position_rad - outer.position_otg.reference.position_rad > 0.01f;
+        has_cruise |= fabsf(s_speed_rad_s + 0.6f) < 0.000001f;
+        if (outer.position_otg.finished && outer.position_otg.target_rad == -1.2f &&
+            outer.stop_shaper.tail_ticks != 0U)
+        {
+            delayed_after_raw_finish = true;
+            ++held_tail_ticks;
+            CHECK(!s_motor.position_target_reached);
+        }
+        if (s_motor.position_target_reached && outer.position_otg.target_rad == -1.2f)
+        {
+            break;
+        }
+    }
+    CHECK(MotorOuterLoop_IsReady(&outer) && s_motor.fault_code == MOTOR_FAULT_NONE);
+    CHECK(has_lag && has_cruise && delayed_after_raw_finish);
+    CHECK(held_tail_ticks == expected_delay_ticks);
+    CHECK(s_motor.position_target_reached && s_position_rad == -1.2f && s_speed_rad_s == 0.0f);
+    CHECK(s_motor.position_trajectory_acceleration_rad_s2 == 0.0f);
+    s_motor.control_mode = MOTOR_CONTROL_VQ;
+    tick();
+    CHECK(!outer.stop_shaper.armed && outer.stop_shaper.tail_ticks == 0U);
+}
+#endif
+
 static void check_roll_sustained_phase_current(void)
 {
     static const MotorAxisPreset s_roll = {.joint = MOTOR_JOINT_ROLL};
@@ -759,6 +815,14 @@ int main(int argc, char **argv)
         check_roll_position_hold();
         check_position_plan_deadline();
         check_roll_sustained_phase_current();
+#if BSP_BOARD == BSP_BOARD_AT32F456
+        static const MotorAxisPreset s_pitch = {.joint = MOTOR_JOINT_PITCH};
+        static const MotorAxisPreset s_yaw = {.joint = MOTOR_JOINT_YAW};
+        check_stop_shaping(
+            &s_pitch, POSITION_STOP_SHAPER_MAX_DELAY_SAMPLES * POSITION_STOP_SHAPER_SAMPLE_TICKS);
+        check_stop_shaping(&s_yaw,
+                           2U * YAW_STOP_SHAPER_HALF_SAMPLES * POSITION_STOP_SHAPER_SAMPLE_TICKS);
+#endif
     }
     printf("core outer %s: %s\n", argv[1], s_failures == 0U ? "PASS" : "FAIL");
     return s_failures == 0U ? 0 : 1;

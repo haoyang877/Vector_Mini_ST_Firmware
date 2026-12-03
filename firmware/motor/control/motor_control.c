@@ -1,4 +1,5 @@
 #include "motor_control.h"
+#include <float.h>
 #include <math.h>
 
 #include "application_config.h"
@@ -136,7 +137,139 @@ static bool position_plan_sample(MotorOuterLoop *outer,
     return true;
 }
 
-/* 规划器与外环同实例复位；控制器跟踪本拍位置和速度参考。 */
+#if BSP_BOARD == BSP_BOARD_AT32F456
+/** @brief 延迟参考在离散整形序列中的查找位置和系数。 */
+typedef struct
+{
+    uint16_t delay_samples; /**< 距当前参考的 1 ms 延迟样本数。 */
+    float weight;           /**< 归一化系数，序列中包括当前样本的权重，合计为一。 */
+} PositionStopShaperTap;
+
+/** @brief Yaw 4.3 Hz 单模态 ZVD；零延迟样本的权重由当前参考的差值形式隐含。 */
+static const PositionStopShaperTap s_yaw_stop_taps[] = {{YAW_STOP_SHAPER_HALF_SAMPLES, 0.5f},
+                                                        {2U * YAW_STOP_SHAPER_HALF_SAMPLES, 0.25f}};
+
+/** @brief Pitch 2.75 Hz 和 7.5 Hz 的 ZVD 卷积；抽头按延迟递增。 */
+static const PositionStopShaperTap s_pitch_stop_taps[] = {
+    {PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.125f},
+    {2U * PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.0625f},
+    {PITCH_STOP_SHAPER_LOW_HALF_SAMPLES, 0.125f},
+    {PITCH_STOP_SHAPER_LOW_HALF_SAMPLES + PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.25f},
+    {PITCH_STOP_SHAPER_LOW_HALF_SAMPLES + 2U * PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.125f},
+    {2U * PITCH_STOP_SHAPER_LOW_HALF_SAMPLES, 0.0625f},
+    {2U * PITCH_STOP_SHAPER_LOW_HALF_SAMPLES + PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.125f},
+    {POSITION_STOP_SHAPER_MAX_DELAY_SAMPLES, 0.0625f}};
+
+/**
+ * @brief 从外环独占的延迟线读取指定年龄的样本。
+ * @param[in] shaper 当前轴的环形历史。
+ * @param[in] capacity 当前轴使用的环形容量，须大于零。
+ * @param[in] age 相对于下一写入位置的历史年龄，范围为 1 至 capacity。
+ * @param[in] rest 历史尚未填满时使用的静止参考。
+ * @return 只在本次外环调用内有效的借用指针。
+ */
+static const PositionOtgReference *stop_shaper_sample(const PositionStopShaper *shaper,
+                                                      unsigned capacity,
+                                                      unsigned age,
+                                                      const PositionOtgReference *rest)
+{
+    const unsigned index = shaper->write_index;
+    return shaper->count >= age ? &shaper->history[(index >= age ? index : index + capacity) - age]
+                                : rest;
+}
+
+/**
+ * @brief 以静止参考为起点，连续整形本拍位置、速度和加速度。
+ * @param[in,out] shaper 外环独占延迟历史，重规划期间保留。
+ * @param[in] joint 当前轴的预设关节，须为 Pitch 或 Yaw。
+ * @param[in] moving OTG 已生成轨迹且仍在推进。
+ * @param[in,out] reference 本拍原始参考，返回控制器应跟踪的参考。
+ * @note 首次从非零速度接管时直接使用 OTG，待静止后建立整形历史。
+ *       正常停靠持续输出到所有延迟抽头到达终点，显式停机由原状态机立即接管。
+ */
+static void shape_position_stop(PositionStopShaper *shaper,
+                                MotorJointType joint,
+                                bool moving,
+                                PositionOtgReference *reference)
+{
+    if (!shaper->armed)
+    {
+        if (moving || reference->speed_rad_s != 0.0f)
+        {
+            return;
+        }
+        shaper->armed = true;
+    }
+
+    const bool pitch = joint == MOTOR_JOINT_PITCH;
+    const PositionStopShaperTap *taps = pitch ? s_pitch_stop_taps : s_yaw_stop_taps;
+    const unsigned tap_count = pitch ? sizeof(s_pitch_stop_taps) / sizeof(s_pitch_stop_taps[0])
+                                     : sizeof(s_yaw_stop_taps) / sizeof(s_yaw_stop_taps[0]);
+    const unsigned delay_samples = taps[tap_count - 1U].delay_samples;
+    const unsigned capacity = delay_samples + 1U;
+    if (moving)
+    {
+        shaper->tail_ticks = delay_samples * POSITION_STOP_SHAPER_SAMPLE_TICKS + 1U;
+    }
+    else if (shaper->tail_ticks == 0U || --shaper->tail_ticks == 0U)
+    {
+        shaper->rest_position_rad = reference->position_rad;
+        shaper->write_index = 0U;
+        shaper->count = 0U;
+        shaper->sample_phase = 0U;
+        return;
+    }
+
+    const PositionOtgReference raw = *reference;
+    const PositionOtgReference rest = {shaper->rest_position_rad, 0.0f, 0.0f};
+    const unsigned phase = shaper->sample_phase;
+    const float fraction = (float)phase / (float)POSITION_STOP_SHAPER_SAMPLE_TICKS;
+    for (unsigned i = 0U; i < tap_count; ++i)
+    {
+        const unsigned delay = taps[i].delay_samples;
+        const PositionOtgReference *next = stop_shaper_sample(shaper, capacity, delay, &rest);
+        const PositionOtgReference *prev =
+            phase == 0U ? next : stop_shaper_sample(shaper, capacity, delay + 1U, &rest);
+
+        /* SRAM 只保留毫秒历史；相邻样本间插值使参考及限值仍以外环节拍连续推进。 */
+        reference->position_rad +=
+            taps[i].weight * (prev->position_rad - raw.position_rad +
+                              fraction * (next->position_rad - prev->position_rad));
+        reference->speed_rad_s +=
+            taps[i].weight * (prev->speed_rad_s - raw.speed_rad_s +
+                              fraction * (next->speed_rad_s - prev->speed_rad_s));
+        reference->acceleration_rad_s2 +=
+            taps[i].weight * (prev->acceleration_rad_s2 - raw.acceleration_rad_s2 +
+                              fraction * (next->acceleration_rad_s2 - prev->acceleration_rad_s2));
+    }
+
+    if (phase == 0U)
+    {
+        const unsigned index = shaper->write_index;
+        shaper->history[index] = raw;
+        shaper->write_index = index + 1U == capacity ? 0U : index + 1U;
+        if (shaper->count < capacity)
+        {
+            ++shaper->count;
+        }
+    }
+    shaper->sample_phase = phase + 1U == POSITION_STOP_SHAPER_SAMPLE_TICKS ? 0U : phase + 1U;
+}
+#endif
+
+/**
+ * @brief 生成位置模式的本拍轨迹参考并执行位置级联。
+ * @param[in,out] outer 外环独占的规划状态、整形历史及级联控制状态。
+ * @param[in] configuration 当前活动配置，整个调用期间保持一致。
+ * @param[in] motor 当前目标、保护标志和上一拍轨迹状态。
+ * @param[in] velocity_filter_hz 测速低通频率，零表示使用调用方的滤波测速。
+ * @param[in] position_rad 当前机械角度，rad。
+ * @param[in] speed_rad_s 当前机械角速度，rad/s。
+ * @param[in] position_q15 当前线性化编码器码。
+ * @param[out] reference 实际提交给级联的位置轨迹参考。
+ * @param[out] output 本拍级联输出，包括电流请求和到位状态。
+ * @return 规划、实时限值和控制均有效时返回 true；失败时调用方关闭电流请求。
+ */
 static bool position_mode_update_control(MotorOuterLoop *outer,
                                          const MotorConfiguration *configuration,
                                          const MotorControlState *motor,
@@ -144,6 +277,7 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
                                          float position_rad,
                                          float speed_rad_s,
                                          uint16_t position_q15,
+                                         PositionOtgReference *reference,
                                          PositionCascadeControlOutput *output)
 {
     PositionOtg *otg = &outer->position_otg;
@@ -186,8 +320,32 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
     {
         return false;
     }
-    config.target_position = otg->reference.position_rad;
-    config.reference_speed_rad_s = otg->reference.speed_rad_s;
+    *reference = otg->reference;
+#if BSP_BOARD == BSP_BOARD_AT32F456
+    if (preset != NULL && (preset->joint == MOTOR_JOINT_PITCH || preset->joint == MOTOR_JOINT_YAW))
+    {
+        const bool was_shaping = outer->stop_shaper.tail_ticks != 0U;
+        shape_position_stop(
+            &outer->stop_shaper, preset->joint, otg->has_plan && !otg->finished, reference);
+        const float jerk_step = limits.jerk_rad_s3 * CASCADE_POSITION_LOOP_TS_S;
+        /* RAM 限值下调时，历史样本也必须通过当前限值，不能延迟收紧保护。 */
+        if (fabsf(reference->speed_rad_s) > limits.speed_rad_s * (1.0f + 4.0f * FLT_EPSILON) ||
+            fabsf(reference->acceleration_rad_s2) > limit * (1.0f + 4.0f * FLT_EPSILON) ||
+            ((was_shaping || outer->stop_shaper.tail_ticks != 0U) &&
+             fabsf(reference->acceleration_rad_s2 -
+                   motor->position_trajectory_acceleration_rad_s2) >
+                 jerk_step + 8.0f * FLT_EPSILON * limit) ||
+            (!motor->host_position_unlimited &&
+             configuration->application.axis_profile.magic != 0U &&
+             !MotorAxisProfile_TargetWithinBounds(&configuration->application.axis_profile,
+                                                  reference->position_rad)))
+        {
+            return false;
+        }
+    }
+#endif
+    config.target_position = reference->position_rad;
+    config.reference_speed_rad_s = reference->speed_rad_s;
     config.position_error_window = configuration->application.position_error_window_rad;
     config.velocity_filter_hz = velocity_filter_hz;
     config.maximum_speed = limits.speed_rad_s;
@@ -298,6 +456,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
                              EncoderState *encoder)
 {
     PositionCascadeControlOutput output;
+    PositionOtgReference reference;
     bool active =
         m->control_mode == MOTOR_CONTROL_POSITION || m->control_mode == MOTOR_CONTROL_SPEED;
     float position = Encoder_GetMechPos(encoder);
@@ -326,6 +485,11 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         outer->plan.state = PLAN_IDLE;
         outer->plan.tick = 0U;
         outer->plan.missed_deadline = false;
+#if BSP_BOARD == BSP_BOARD_AT32F456
+        outer->stop_shaper.armed = false;
+        outer->stop_shaper.tail_ticks = 0U;
+        outer->stop_shaper.count = 0U;
+#endif
         PositionCascade_Reset(&outer->cascade);
         SpeedFeedforward_Reset(&outer->speed_feedforward);
         outer->reset_requested = false;
@@ -357,6 +521,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
             position,
             speed,
             encoder->linearized_q15,
+            &reference,
             &output);
         valid = valid && isfinite(output.iq_reference);
         if (!valid)
@@ -383,9 +548,12 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         m->position_target_reached = outer->position_otg.finished &&
                                      outer->position_otg.target_rad == m->position_target_rad &&
                                      output.target_reached;
-        m->position_trajectory_speed_rad_s = outer->position_otg.reference.speed_rad_s;
-        m->position_trajectory_acceleration_rad_s2 =
-            outer->position_otg.reference.acceleration_rad_s2;
+#if BSP_BOARD == BSP_BOARD_AT32F456
+        m->position_target_reached =
+            m->position_target_reached && outer->stop_shaper.tail_ticks == 0U;
+#endif
+        m->position_trajectory_speed_rad_s = reference.speed_rad_s;
+        m->position_trajectory_acceleration_rad_s2 = reference.acceleration_rad_s2;
         outer->ready = true;
     }
     else

@@ -32,7 +32,8 @@ static bool active_session_valid(const MotorStateMachine *machine)
 }
 
 /* 一次会话绑定一次输出零位与电机坐标；正常使能、位置闭环和租约仍归原状态机。 */
-static ProtocolCode arm(MotorStateMachine *machine, uint8_t mode, uint32_t session)
+static ProtocolCode
+arm(MotorStateMachine *machine, uint8_t mode, uint32_t session, uint16_t *detail)
 {
     PositionStream *stream = &machine->drive.outer->stream;
     if (stream->mode != 0U)
@@ -60,7 +61,7 @@ static ProtocolCode arm(MotorStateMachine *machine, uint8_t mode, uint32_t sessi
             return PROTOCOL_RESULT_DENIED;
         }
     }
-    else if (!active_session_valid(machine) || !machine->drive.motor->position_target_reached ||
+    else if (!active_session_valid(machine) ||
              !MotorStateMachine_ReadOutputCoordinates(machine, &coordinates) ||
              !isfinite(coordinates.output_position_rad) ||
              !isfinite(coordinates.motor_position_rad) || !(coordinates.gear_ratio >= 1.0f) ||
@@ -84,6 +85,12 @@ static ProtocolCode arm(MotorStateMachine *machine, uint8_t mode, uint32_t sessi
         {
             return PROTOCOL_RESULT_OUT_OF_RANGE;
         }
+        /* 原闭环可以已经使能但仍在收敛。此时保留原会话和轨迹，允许主控稍后再接管。 */
+        if (!machine->drive.motor->position_target_reached)
+        {
+            *detail = PROTOCOL_CYCLIC_DETAIL_WAIT_SETTLED;
+            return PROTOCOL_RESULT_BUSY;
+        }
         captured =
             rounded.negative ? (int32_t)(-(int64_t)rounded.magnitude) : (int32_t)rounded.magnitude;
     }
@@ -104,9 +111,10 @@ stream_control(void *context, uint8_t operation, uint32_t session, ProtocolCycli
     uint32_t mask = BspSystem_EnterControlCritical();
     PositionStream *stream = &machine->drive.outer->stream;
     ProtocolCode result = PROTOCOL_RESULT_OK;
+    status->detail = 0U;
     if (operation == PROTOCOL_CYCLIC_ARM_SHADOW || operation == PROTOCOL_CYCLIC_ARM_ACTIVE)
     {
-        result = arm(machine, operation, session);
+        result = arm(machine, operation, session, &status->detail);
     }
     else if (operation == PROTOCOL_CYCLIC_DISARM)
     {

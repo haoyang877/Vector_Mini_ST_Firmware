@@ -8,6 +8,7 @@
 #define PROTOCOL_CYCLIC_SYNC 201U
 #define PROTOCOL_CYCLIC_POINT 202U
 #define PROTOCOL_FEATURE_CYCLIC_POSITION (1UL << 29U)
+#define PROTOCOL_CYCLIC_DETAIL_WAIT_SETTLED 1U /**< ARM_ACTIVE 的 BUSY：原位置闭环仍在收敛。 */
 
 enum
 {
@@ -38,6 +39,7 @@ typedef struct
     uint16_t last_sequence;
     uint32_t session, last_execute_tick_ms, received, applied, rejected, missing, max_late_us;
     int32_t captured_reference_output_urad; /**< ARM_ACTIVE 成功页末尾的原闭环参考。 */
+    uint16_t detail;                        /**< 200 应答的结果细节。 */
 } ProtocolCyclicStatus;
 
 #endif

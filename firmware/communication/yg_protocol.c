@@ -720,7 +720,7 @@ static yg_protocol_result_t handle_cyclic_control(ProtocolEndpoint *endpoint,
             endpoint->cyclic.context, payload[0], YgProtocol_ReadU32Le(payload + 4U), &status);
     }
     ProtocolResponse *reply = &exchange->reply;
-    Protocol_WriteResult(reply, code, 0U);
+    Protocol_WriteResult(reply, code, status.detail);
     if (code == PROTOCOL_RESULT_OK)
     {
         reply->data[4] = status.mode;

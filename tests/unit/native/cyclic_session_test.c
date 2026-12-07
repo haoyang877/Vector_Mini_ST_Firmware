@@ -98,6 +98,22 @@ static void test_reference_stream(MotorJointType role, unsigned node)
     machine.state = MOTOR_STATE_RUNNING;
     machine.motion_lease_active = true;
     motor.control_mode = MOTOR_CONTROL_POSITION;
+    /* 关相影子会话已经退出。仅“旧闭环尚未收敛”可等待，叠加权限或坐标问题仍须拒绝。 */
+    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_BUSY &&
+           status.detail == PROTOCOL_CYCLIC_DETAIL_WAIT_SETTLED && status.mode == 0 &&
+           status.session == 21);
+    motor.host_position_unlimited = true;
+    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_DENIED && !status.detail);
+    motor.host_position_unlimited = false;
+    s_ms = PROTOCOL_MOTION_LEASE_MS;
+    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_DENIED && !status.detail);
+    s_ms = 0;
+    s_coordinates.direction = 0;
+    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_DENIED && !status.detail);
+    s_coordinates.direction = -1;
+    motor.position_reference_rad = INFINITY;
+    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_OUT_OF_RANGE &&
+           !status.detail);
     motor.position_target_reached = true;
     /* mrad 反馈会把 0.49951 rad 显示为 0.500 rad；使用握手整数可精确接上原参考。 */
     motor.position_reference_rad = 2.00588f;
@@ -105,6 +121,7 @@ static void test_reference_stream(MotorJointType role, unsigned node)
     assert(status.captured_reference_output_urad == 499510);
     assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_OK &&
            status.captured_reference_output_urad == 499510);
+    assert(service->control(&machine, 2, 23, &status) == PROTOCOL_RESULT_BUSY && !status.detail);
     service->sync(&machine, 22, 0);
     point = (ProtocolCyclicPoint){.session = 22, .sequence = 42, .execute_tick_ms = 3};
     point.axes[slot].position_urad = 500000;

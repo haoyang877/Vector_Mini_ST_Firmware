@@ -5,6 +5,7 @@
 typedef struct
 {
     unsigned controls, clocks, points;
+    bool waiting;
     ProtocolCyclicPoint last;
 } CyclicProbe;
 
@@ -17,6 +18,11 @@ static ProtocolCode cyclic_control_probe(void *context,
     assert((operation == PROTOCOL_CYCLIC_ARM_SHADOW || operation == PROTOCOL_CYCLIC_ARM_ACTIVE) &&
            session == CYCLIC_TEST_SESSION);
     ++probe->controls;
+    if (probe->waiting)
+    {
+        status->detail = PROTOCOL_CYCLIC_DETAIL_WAIT_SETTLED;
+        return PROTOCOL_RESULT_BUSY;
+    }
     *status = (ProtocolCyclicStatus){.mode = operation,
                                      .flags = 3U,
                                      .last_sequence = 65534U,
@@ -113,6 +119,14 @@ static void cyclic_position_contract(void)
     assert(cyclic_receive(request, "arm_active") == YG_PROTOCOL_OK);
     assert(queue_pop(&endpoint.tx_queue, &reply));
     cyclic_print_frame("active_reply", &reply);
+    probe.waiting = true;
+    ++request.sequence;
+    assert(cyclic_receive(request, NULL) == YG_PROTOCOL_OK);
+    assert(queue_pop(&endpoint.tx_queue, &reply));
+    assert(YgProtocol_ReadU16Le(reply.data + 10U) == 4U &&
+           YgProtocol_ReadU16Le(reply.data + 16U) == PROTOCOL_RESULT_BUSY &&
+           YgProtocol_ReadU16Le(reply.data + 18U) == PROTOCOL_CYCLIC_DETAIL_WAIT_SETTLED);
+    cyclic_print_frame("active_wait_settled", &reply);
     request.sequence = 65532U;
 
     request.message_type = PROTOCOL_CYCLIC_SYNC;
@@ -161,7 +175,7 @@ static void cyclic_position_contract(void)
     request.destination_node = YG_PROTOCOL_BROADCAST_NODE_ID;
     request.message_type = PROTOCOL_STOP;
     assert(cyclic_receive(request, NULL) != YG_PROTOCOL_OK);
-    assert(!queue_count(&endpoint.tx_queue) && probe.controls == 2U && probe.clocks == 1U &&
+    assert(!queue_count(&endpoint.tx_queue) && probe.controls == 3U && probe.clocks == 1U &&
            probe.points == 1U);
     assert(test_reset_protocol(3U));
 }

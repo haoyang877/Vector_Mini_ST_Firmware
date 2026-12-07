@@ -17,6 +17,8 @@
 #define POSITION_DAMPER_ENTER_RAD 0.0078539816f   /* 0.45 度 */
 #define POSITION_DAMPER_RELEASE_RAD 0.0026179939f /* 0.15 度 */
 #define POSITION_DAMPER_FULL_RAD 0.012217305f     /* 0.70 度 */
+#define ROLL_RELIEF_WINDOW_RAD 0.0006981317f      /* 输出轴 0.04 度；Roll 为直驱。 */
+#define ROLL_RELIEF_QUIET_RAD_S 0.008f
 
 static float position_cascade_clamp(float value, float limit)
 {
@@ -251,6 +253,82 @@ static void position_cascade_update_hold(PositionCascadeState *state,
     }
 }
 
+/* 锁住试探前能稳定承载的积分。编码器离开原静止位置两码前后即结束试探，
+ * 仅在原电流有助于制止偏移时缓复，避免在同一终点反复推过静摩擦。 */
+static bool update_roll_hold_relief(PositionCascadeState *state, float error_rad, float speed_rad_s)
+{
+    const PositionCascadeConfig *config = &state->config;
+    const float dt_s = config->update_period_s;
+    if (fabsf(config->target_position - state->roll_relief_target_rad) > ROLL_RELIEF_WINDOW_RAD)
+    {
+        state->roll_relief_ticks = 0U;
+        state->roll_guard_ticks = 0U;
+        state->roll_relief_reserve_a = 0.0f;
+    }
+    if (state->roll_relief_ticks == 0U)
+    {
+        state->roll_relief_target_rad = config->target_position;
+    }
+    const bool endpoint = config->hold_confirm_ticks != 0U &&
+                          config->reference_speed_rad_s == 0.0f &&
+                          config->reference_acceleration_rad_s2 == 0.0f;
+    /* 从未进入卸流窄窗但已静止偏离 0.1 度，需恢复纠偏，不能留在 parked。 */
+    if (endpoint && state->roll_relief_ticks < CASCADE_POSITION_LOOP_FREQ &&
+        fabsf(error_rad) > 0.00174532925f && fabsf(speed_rad_s) <= ROLL_RELIEF_QUIET_RAD_S)
+    {
+        if (++state->roll_guard_ticks == CASCADE_POSITION_LOOP_FREQ / 2U)
+        {
+            state->roll_relief_ticks = UINT16_MAX;
+            state->roll_relief_reserve_a = 0.0f;
+            return true;
+        }
+    }
+    else
+    {
+        state->roll_guard_ticks = 0U;
+    }
+    const bool quiet = endpoint && state->hold_phase == POSITION_CASCADE_HOLD &&
+                       fabsf(error_rad) <= ROLL_RELIEF_WINDOW_RAD &&
+                       fabsf(speed_rad_s) <= ROLL_RELIEF_QUIET_RAD_S &&
+                       state->damper_feedforward_a == 0.0f;
+    if (state->roll_relief_ticks < CASCADE_POSITION_LOOP_FREQ)
+    {
+        state->roll_relief_ticks = quiet ? state->roll_relief_ticks + 1U : 0U;
+        state->roll_relief_reserve_a = state->speed_controller.integral_output;
+        state->roll_relief_error_rad = error_rad;
+    }
+    else if (state->roll_relief_ticks != UINT16_MAX && quiet &&
+             fabsf(error_rad - state->roll_relief_error_rad) < 0.00019f)
+    {
+        float take_a = position_cascade_clamp(state->speed_controller.integral_output, 0.5f * dt_s);
+        state->speed_controller.integral_output -= take_a;
+        if (take_a == 0.0f)
+        {
+            state->roll_relief_reserve_a = 0.0f;
+        }
+    }
+    else
+    {
+        if (state->roll_relief_ticks != UINT16_MAX)
+        {
+            state->roll_relief_ticks = UINT16_MAX;
+            state->roll_relief_reserve_a -= state->speed_controller.integral_output;
+            if (state->roll_relief_reserve_a * (error_rad - 0.040f * speed_rad_s) <= 0.0f)
+            {
+                state->roll_relief_reserve_a = 0.0f;
+            }
+        }
+        if (endpoint)
+        {
+            float restore_a = position_cascade_clamp(state->roll_relief_reserve_a, 12.0f * dt_s);
+            state->speed_controller.integral_output += restore_a;
+            state->roll_relief_reserve_a -= restore_a;
+        }
+        return endpoint;
+    }
+    return false;
+}
+
 static bool position_cascade_run(PositionCascadeState *state,
                                  float measured_position_rad,
                                  float measured_speed_rad_s,
@@ -313,11 +391,18 @@ static bool position_cascade_run(PositionCascadeState *state,
                     (filtered_speed_rad_s -
                      (config->cyclic_roll ? config->reference_speed_rad_s : 0.0f)),
             speed_limit_rad_s);
+        if (config->hold_confirm_ticks != 0U)
+        {
+            position_cascade_update_hold(state, position_error_rad, filtered_speed_rad_s);
+        }
+        bool support_load =
+            config->roll_motion_enabled &&
+            update_roll_hold_relief(state, position_error_rad, filtered_speed_rad_s);
         float terminal_weight = 0.0f;
         float acceleration_rad_s2 = config->reference_acceleration_rad_s2;
         const float final_error_rad = config->final_target_rad - measured_position_rad;
         const PositionTerminalState *terminal = &state->terminal;
-        if (config->roll_motion_enabled && !config->cyclic_roll)
+        if (config->roll_motion_enabled && !config->cyclic_roll && !support_load)
         {
             update_roll_terminal(
                 &state->terminal, config, measured_position_rad, filtered_speed_rad_s);
@@ -345,10 +430,6 @@ static bool position_cascade_run(PositionCascadeState *state,
         if (!isfinite(speed_command_rad_s) || !isfinite(speed_command_rad_s - filtered_speed_rad_s))
         {
             return false;
-        }
-        if (config->hold_confirm_ticks != 0U)
-        {
-            position_cascade_update_hold(state, position_error_rad, filtered_speed_rad_s);
         }
         if (config->damper_current_a > 0.0f)
         {
@@ -378,7 +459,9 @@ static bool position_cascade_run(PositionCascadeState *state,
             speed_pi->proportional_gain += terminal_weight * (2.0f + 5.0f * moving);
             speed_pi->integral_gain *= terminal->parked ? 0.0f : 1.0f - 0.65f * terminal_weight;
         }
-        if (state->hold_phase == POSITION_CASCADE_HOLD)
+        if (support_load
+                ? fabsf(position_error_rad) <= 0.0015f && fabsf(filtered_speed_rad_s) <= 0.015f
+                : state->hold_phase == POSITION_CASCADE_HOLD)
         {
             /* 暂停本拍误差积分，保留支撑积分和 PI 的常规配置。 */
             speed_pi->integral_gain = 0.0f;

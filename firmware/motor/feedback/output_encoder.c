@@ -116,6 +116,13 @@ void OutputEncoder_CalibSample(OutputEncoderCalib *cal,
     }
 }
 
+/* AT32 关相后的标定结算、LUT 构建和诊断使用空间优化。 */
+#if defined(__CC_ARM) && defined(BSP_BOARD_AT32F456) && (BSP_BOARD == BSP_BOARD_AT32F456)
+#pragma push
+#pragma O2
+#pragma Ospace
+#endif
+
 static float sample_phase(const OutputEncoderCalibSample *sample,
                           LinearHall *hall,
                           const EncoderCalibration *motor,
@@ -242,13 +249,6 @@ static uint32_t build_hall_lut(const OutputEncoderCalib *cal,
     }
     return LinearHall_LutIsMonotonic(hall->lut_q15) ? LINEAR_HALL_LUT_OK : LINEAR_HALL_LUT_MAPPING;
 }
-
-/* AT32 关相后的标定发布/诊断优先节省 Flash；前面的采样与位置更新保持原优化。 */
-#if defined(__CC_ARM) && defined(BSP_BOARD_AT32F456) && (BSP_BOARD == BSP_BOARD_AT32F456)
-#pragma push
-#pragma O2
-#pragma Ospace
-#endif
 
 bool OutputEncoder_CalibEnd(OutputEncoder *encoder,
                             const OutputEncoderCalib *cal,

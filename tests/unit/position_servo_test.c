@@ -477,8 +477,96 @@ static void test_roll_speed_window_and_terminal(void)
     assert(!state.terminal.parked && state.terminal.direction == 0.0f);
 }
 
+/* 固定反馈隔离积分记忆。负载能否保持还取决于实际角度和速度是否开始变化。 */
+static void test_roll_hold_current_relief(float initial_a, bool cyclic)
+{
+    PositionCascadeState state = {0};
+    PositionCascadeConfig value = config();
+    PositionCascadeControlOutput output;
+    value.target_position = 0.0f;
+    value.final_target_rad = 0.0f;
+    value.hold_confirm_ticks = CASCADE_POSITION_LOOP_FREQ / 20U;
+    value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
+    value.roll_motion_enabled = true;
+    value.cyclic_roll = cyclic;
+    value.trajectory_matches_target = !cyclic;
+    value.current_limit_a = 7.0f;
+    value.damper_current_a = 2.72f;
+    value.velocity_filter_hz = ROLL_POSITION_VELOCITY_FILTER_HZ;
+    assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
+    state.speed_controller.integral_output = initial_a;
+    state.speed_controller.output = initial_a;
+    float previous_a = initial_a;
+    for (unsigned i = 0U; i < 45U * CASCADE_POSITION_LOOP_FREQ; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
+        assert(output.target_reached && output.position_reference == 0.0f);
+        if (i < CASCADE_POSITION_LOOP_FREQ * 4U / 5U)
+        {
+            assert(output.iq_reference == initial_a);
+        }
+        assert(fabsf(output.iq_reference) <= fabsf(previous_a) &&
+               fabsf(output.iq_reference - previous_a) <= 0.001f);
+        previous_a = output.iq_reference;
+    }
+    assert(state.hold_phase == POSITION_CASCADE_HOLD && fabsf(output.iq_reference) < 0.3f);
+    const float disturbance_rad = copysignf(2.0f * value.position_error_window, initial_a);
+    assert(PositionCascade_UpdateControl(&state, &value, -disturbance_rad, 0.0f, &output));
+    assert(!output.target_reached && output.iq_reference * disturbance_rad > 0.0f &&
+           state.hold_phase == POSITION_CASCADE_SETTLE);
+    assert(PositionCascade_UpdateTargetControl(&state, disturbance_rad, 0.0f, 0.0f, &output));
+    assert(state.hold_phase == POSITION_CASCADE_MOVE &&
+           output.position_reference == disturbance_rad);
+}
+
+/* 已有微动表明轴需要支撑时，同一参考从周期流交还普通位置应保留支撑量。 */
+static void test_roll_loaded_hold_handoff(void)
+{
+    PositionCascadeState state = {0};
+    PositionCascadeConfig value = config();
+    PositionCascadeControlOutput output;
+    value.target_position = 0.0f;
+    value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
+    value.hold_confirm_ticks = CASCADE_POSITION_LOOP_FREQ / 20U;
+    value.roll_motion_enabled = true;
+    value.cyclic_roll = true;
+    value.current_limit_a = 7.0f;
+    value.damper_current_a = 2.72f;
+    value.velocity_filter_hz = ROLL_POSITION_VELOCITY_FILTER_HZ;
+    assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
+    state.speed_controller.integral_output = 3.05f;
+    state.speed_controller.output = 3.05f;
+    for (unsigned i = 0U; i < 2U * CASCADE_POSITION_LOOP_FREQ; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
+    }
+    assert(output.iq_reference < 3.0f && output.iq_reference > 0.5f);
+    value.measured_position_q15 = UINT16_MAX - 11U;
+    for (unsigned i = 0U; i < CASCADE_POSITION_LOOP_FREQ / 10U; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, -0.00115f, 0.0f, &output));
+    }
+    value.measured_position_q15 = 0U;
+    for (unsigned i = 0U; i < CASCADE_POSITION_LOOP_FREQ; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
+    }
+    const float support_a = output.iq_reference;
+    assert(support_a > 0.5f && state.hold_phase == POSITION_CASCADE_HOLD);
+    value.cyclic_roll = false;
+    value.trajectory_matches_target = true;
+    for (unsigned i = 0U; i < 3U * CASCADE_POSITION_LOOP_FREQ; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
+        assert(fabsf(output.iq_reference - support_a) < 0.001f && output.target_reached);
+    }
+}
+
 int main(void)
 {
+    test_roll_hold_current_relief(3.05f, false);
+    test_roll_hold_current_relief(-1.90f, true);
+    test_roll_loaded_hold_handoff();
     test_roll_speed_window_and_terminal();
     test_damper_feedforward_with_current_budget();
     test_hold_confirmation_and_hysteresis();

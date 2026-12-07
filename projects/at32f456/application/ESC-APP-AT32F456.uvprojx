@@ -369,7 +369,7 @@
             <ScatterFile>..\..\..\loader\targets\yg_esc_v1_at32f456\app.sct</ScatterFile>
             <IncludeLibs />
             <IncludeLibsPath />
-            <Misc />
+            <Misc>--sort=Alignment</Misc>
             <LinkerInputFile />
             <DisabledWarnings />
           </LDads>
@@ -2320,11 +2320,27 @@
               <FileName>at32f45x_crm.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\firmware\platform\sdk\at32f45x\drivers\src\at32f45x_crm.c</FilePath>
+              <FileOption>
+                <FileArmAds>
+                  <Cads>
+                    <Optim>3</Optim>
+                    <oTime>0</oTime>
+                  </Cads>
+                </FileArmAds>
+              </FileOption>
             </File>
             <File>
               <FileName>at32f45x_gpio.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\firmware\platform\sdk\at32f45x\drivers\src\at32f45x_gpio.c</FilePath>
+              <FileOption>
+                <FileArmAds>
+                  <Cads>
+                    <Optim>3</Optim>
+                    <oTime>0</oTime>
+                  </Cads>
+                </FileArmAds>
+              </FileOption>
             </File>
             <File>
               <FileName>at32f45x_tmr.c</FileName>
@@ -2360,6 +2376,14 @@
               <FileName>at32f45x_can.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\firmware\platform\sdk\at32f45x\drivers\src\at32f45x_can.c</FilePath>
+              <FileOption>
+                <FileArmAds>
+                  <Cads>
+                    <Optim>3</Optim>
+                    <oTime>0</oTime>
+                  </Cads>
+                </FileArmAds>
+              </FileOption>
             </File>
             <File>
               <FileName>at32f45x_spi.c</FileName>

@@ -31,6 +31,21 @@ typedef struct
 } PositionStream;
 
 /**
+ * @brief 检查已停住的轨迹能否将原参考交给另一位置闭环。
+ * @param plan 当前实际执行的原规划或本地刹停规划。
+ * @param expected_rad 应与已完成规划一致的电机轴终点。
+ * @param error_rad 闭环参考与实测电机轴角度之差。
+ * @param motor_speed_rad_s 原闭环使用的实测滤波电机轴速度。
+ * @param ratio 转子每转动多少弧度对应输出轴转动一弧度，取正值。
+ * @return 规划结束且输出轴偏差在 1 mrad、速度在 10 mrad/s 以内时为真。
+ */
+bool PositionStream_CanTransfer(const PositionOtg *plan,
+                                float expected_rad,
+                                float error_rad,
+                                float motor_speed_rad_s,
+                                float ratio);
+
+/**
  * @brief 设置或校正时基锚点，异常同步保留原映射。
  * @param stream 当前已授权的周期参考会话。
  * @param master_ms 主控发送同步事件时的单调毫秒时间。

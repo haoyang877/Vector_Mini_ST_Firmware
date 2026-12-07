@@ -86,7 +86,13 @@ arm(MotorStateMachine *machine, uint8_t mode, uint32_t session, uint16_t *detail
             return PROTOCOL_RESULT_OUT_OF_RANGE;
         }
         /* 原闭环可以已经使能但仍在收敛。此时保留原会话和轨迹，允许主控稍后再接管。 */
-        if (!machine->drive.motor->position_target_reached)
+        const MotorOuterLoop *outer = machine->drive.outer;
+        if (outer->plan.state != PLAN_IDLE || outer->stop_shaper.tail_ticks != 0U ||
+            !PositionStream_CanTransfer(&outer->position_otg,
+                                        machine->drive.motor->position_target_rad,
+                                        motor_origin - coordinates.motor_position_rad,
+                                        machine->drive.motor->position_velocity_filtered_rad_s,
+                                        coordinates.gear_ratio))
         {
             *detail = PROTOCOL_CYCLIC_DETAIL_WAIT_SETTLED;
             return PROTOCOL_RESULT_BUSY;

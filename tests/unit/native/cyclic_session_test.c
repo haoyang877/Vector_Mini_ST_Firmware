@@ -114,9 +114,24 @@ static void test_reference_stream(MotorJointType role, unsigned node)
     motor.position_reference_rad = INFINITY;
     assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_OUT_OF_RANGE &&
            !status.detail);
-    motor.position_target_reached = true;
     /* mrad 反馈会把 0.49951 rad 显示为 0.500 rad；使用握手整数可精确接上原参考。 */
     motor.position_reference_rad = 2.00588f;
+    motor.position_target_rad = motor.position_reference_rad;
+    outer.position_otg.target_rad = motor.position_target_rad;
+    outer.position_otg.finished = true;
+    outer.plan.state = PLAN_QUEUED;
+    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_BUSY);
+    outer.plan.state = PLAN_IDLE;
+    outer.stop_shaper.tail_ticks = 1U;
+    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_BUSY);
+    outer.stop_shaper.tail_ticks = 0U;
+    motor.position_velocity_filtered_rad_s = 0.011f * s_coordinates.gear_ratio;
+    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_BUSY);
+    motor.position_velocity_filtered_rad_s = 0.0f;
+    s_coordinates.motor_position_rad = 2.1f;
+    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_BUSY);
+    s_coordinates.motor_position_rad = 2.0f;
+    assert(!motor.position_target_reached);
     assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_OK);
     assert(status.captured_reference_output_urad == 499510);
     assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_OK &&

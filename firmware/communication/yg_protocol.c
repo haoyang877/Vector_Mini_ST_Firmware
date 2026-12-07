@@ -74,10 +74,12 @@ bool Protocol_Init(ProtocolEndpoint *endpoint, uint8_t node_id)
     {
         return false;
     }
-    endpoint->rx_queue =
-        (CanQueue){.storage = endpoint->rx_storage, .capacity = PROTOCOL_QUEUE_CAPACITY};
-    endpoint->tx_queue =
-        (CanQueue){.storage = endpoint->tx_storage, .capacity = PROTOCOL_QUEUE_CAPACITY};
+    memset(&endpoint->rx_queue, 0, sizeof(endpoint->rx_queue));
+    endpoint->rx_queue.storage = endpoint->rx_storage;
+    endpoint->rx_queue.capacity = PROTOCOL_QUEUE_CAPACITY;
+    memset(&endpoint->tx_queue, 0, sizeof(endpoint->tx_queue));
+    endpoint->tx_queue.storage = endpoint->tx_storage;
+    endpoint->tx_queue.capacity = PROTOCOL_QUEUE_CAPACITY;
     endpoint->node_id = node_id;
     endpoint->ready = true;
     return true;

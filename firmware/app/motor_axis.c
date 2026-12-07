@@ -338,8 +338,14 @@ void MotorAxis_OuterTick(MotorAxis *axis)
     }
     MotorStateMachine_CommitOuterResult(&axis->state_machine, &work);
 #if BSP_BOARD == BSP_BOARD_AT32F456
-    if (stream->mode == 2U && stream->disarming && stream->brake_started &&
-        work.motor.position_target_reached && work.epoch == machine->epoch)
+    if (stream->mode == 2U && stream->disarming && stream->brake_started && work.allowed &&
+        work.epoch == machine->epoch && machine->fast_samples_fresh &&
+        PositionStream_CanTransfer(&axis->outer.position_otg,
+                                   stream->reference.position_rad,
+                                   stream->reference.position_rad -
+                                       axis->rotor_encoder.mechanical_position_rad,
+                                   work.motor.position_velocity_filtered_rad_s,
+                                   fabsf(stream->scale)))
     {
         /* 已在自然刹停点持位。将同一静止参考交还原规划器，零位和电流积分均连续。 */
         machine->drive.motor->position_target_rad = stream->reference.position_rad;

@@ -1,6 +1,17 @@
 #include "position_stream.h"
 #include <math.h>
 
+bool PositionStream_CanTransfer(const PositionOtg *plan,
+                                float expected_rad,
+                                float error_rad,
+                                float motor_speed_rad_s,
+                                float ratio)
+{
+    /* 完成态的 OTG 参考速度、加速度均为零；实际轴允许有限静差，接管仍沿用同一参考。 */
+    return plan->finished && plan->target_rad == expected_rad &&
+           fabsf(error_rad) <= 0.001f * ratio && fabsf(motor_speed_rad_s) <= 0.010f * ratio;
+}
+
 void PositionStream_Tick(PositionStream *stream, uint32_t tick)
 {
     if (!stream->mode || stream->braking)

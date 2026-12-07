@@ -818,6 +818,18 @@ static void check_cyclic_braking(const MotorAxisPreset *preset)
     CHECK(outer.stream.settled && outer.position_otg.finished);
     CHECK(s_motor.position_target_reached && s_motor.position_reference_rad > 0.30f);
     CHECK(s_motor.position_trajectory_speed_rad_s == 0.0f);
+    /* 本地刹停后保留原参考。40:1 减速轴的 0.5 mrad 输出静差允许交接。 */
+    const float target = outer.stream.reference.position_rad;
+    s_configuration.application.position_error_window_rad = 0.001f;
+    s_position_rad = target - 0.020f;
+    s_speed_rad_s = 0.0f;
+    tick();
+    CHECK(!s_motor.position_target_reached);
+    CHECK(PositionStream_CanTransfer(&outer.position_otg, target, target - s_position_rad, 0, 40));
+    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target + 0.01f, 0, 0, 40));
+    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target, -0.041f, 0, 40));
+    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target, 0, -0.401f, 40));
+    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target, NAN, 0, 40));
     outer.stream = (PositionStream){0};
 }
 #endif

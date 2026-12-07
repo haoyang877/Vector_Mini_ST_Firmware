@@ -1,5 +1,9 @@
 #include "app_cyclic.h"
 #include "bsp_system.h"
+/* 原生优化构建也要实际检查协议应答和负向用例。 */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>

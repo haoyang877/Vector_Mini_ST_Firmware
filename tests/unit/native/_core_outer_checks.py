@@ -80,6 +80,7 @@ def run_case(case: str, args: argparse.Namespace, board: int) -> None:
             str(fixture),
             str(ROOT / "firmware/motor/control/motor_control.c"),
             str(ROOT / "firmware/motor/control/position_otg.c"),
+            str(ROOT / "firmware/motor/control/position_stream.c"),
             str(ROOT / "firmware/motor/control/speed_control.c"),
             str(ROOT / "firmware/motor/control/speed_feedforward.c"),
             str(ROOT / "firmware/motor/control/pi_controller.c"),
@@ -97,3 +98,27 @@ def run_case(case: str, args: argparse.Namespace, board: int) -> None:
         (output / f"{case}.log").write_text("\n".join(logs), encoding="utf-8")
         print(logs[-1], end="")
         result.check_returncode()
+
+    if case == "runtime" and board == 2 and reference == ROOT:
+        fixture = ROOT / "tests/unit/native/cyclic_session_test.c"
+        executable = output / "cyclic_session.exe"
+        session_command = (
+            compiler
+            + flags
+            + [
+                "-std=c99",
+                "-O1",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-DBSP_BOARD=2",
+                str(fixture),
+                str(ROOT / "firmware/app/app_cyclic.c"),
+                str(ROOT / "firmware/motor/control/position_stream.c"),
+                str(ROOT / "firmware/motor/math/scaled_integer.c"),
+                "-o",
+                str(executable),
+            ]
+        )
+        subprocess.run(session_command, check=True)
+        subprocess.run([str(executable)], check=True)

@@ -59,6 +59,8 @@ static yg_protocol_result_t handle_calibration_readback(ProtocolEndpoint *endpoi
                                                         ProtocolExchange *exchange);
 static yg_protocol_result_t handle_configuration_command(ProtocolEndpoint *endpoint,
                                                          ProtocolExchange *exchange);
+static yg_protocol_result_t handle_cyclic_control(ProtocolEndpoint *endpoint,
+                                                  ProtocolExchange *exchange);
 
 /* CAN 接收与前台入口 */
 
@@ -301,6 +303,58 @@ static bool queue_push(CanQueue *queue, const BspCanFrame *frame)
     return true;
 }
 
+/* 广播只允许显式注册的周期服务接收主站单帧，任何结果都不生成回复。 */
+static yg_protocol_result_t handle_cyclic_broadcast(ProtocolEndpoint *endpoint,
+                                                    const yg_protocol_message_t *request)
+{
+    if (request->source_node != PROTOCOL_MASTER_ID || request->flags != 0U ||
+        request->reserved != 0U ||
+        (endpoint->device.capabilities.features & PROTOCOL_FEATURE_CYCLIC_POSITION) == 0U)
+    {
+        return YG_PROTOCOL_INVALID_FIELD;
+    }
+    const uint8_t *data = request->payload;
+    if (request->message_type == PROTOCOL_CYCLIC_SYNC && endpoint->cyclic.sync != NULL)
+    {
+        if (request->payload_length != 8U)
+        {
+            return YG_PROTOCOL_INVALID_LENGTH;
+        }
+        const uint32_t session = YgProtocol_ReadU32Le(data);
+        if (session == 0U)
+        {
+            return YG_PROTOCOL_INVALID_FIELD;
+        }
+        endpoint->cyclic.sync(endpoint->cyclic.context, session, YgProtocol_ReadU32Le(data + 4U));
+        return YG_PROTOCOL_OK;
+    }
+    if (request->message_type != PROTOCOL_CYCLIC_POINT || endpoint->cyclic.point == NULL)
+    {
+        return YG_PROTOCOL_ROUTE_NOT_FOUND;
+    }
+    if (request->payload_length != 46U)
+    {
+        return YG_PROTOCOL_INVALID_LENGTH;
+    }
+    ProtocolCyclicPoint point = {.session = YgProtocol_ReadU32Le(data),
+                                 .execute_tick_ms = YgProtocol_ReadU32Le(data + 4U),
+                                 .sequence = request->sequence,
+                                 .settled_mask = YgProtocol_ReadU16Le(data + 8U)};
+    if (point.session == 0U || point.settled_mask > 7U)
+    {
+        return YG_PROTOCOL_INVALID_FIELD;
+    }
+    for (unsigned i = 0U; i < 3U; ++i)
+    {
+        const uint8_t *axis = data + 10U + 12U * i;
+        point.axes[i].position_urad = (int32_t)YgProtocol_ReadU32Le(axis);
+        point.axes[i].speed_urad_s = (int32_t)YgProtocol_ReadU32Le(axis + 4U);
+        point.axes[i].acceleration_urad_s2 = (int32_t)YgProtocol_ReadU32Le(axis + 8U);
+    }
+    endpoint->cyclic.point(endpoint->cyclic.context, &point);
+    return YG_PROTOCOL_OK;
+}
+
 static yg_protocol_result_t handle_can_request(ProtocolEndpoint *endpoint, const BspCanFrame *frame)
 {
     ProtocolExchange exchange = {0};
@@ -313,6 +367,10 @@ static yg_protocol_result_t handle_can_request(ProtocolEndpoint *endpoint, const
     if ((exchange.request.flags & YG_PROTOCOL_FLAGS_FRAGMENT_MASK) != 0U)
     {
         return YG_PROTOCOL_INVALID_LENGTH;
+    }
+    if (exchange.request.destination_node == YG_PROTOCOL_BROADCAST_NODE_ID)
+    {
+        return handle_cyclic_broadcast(endpoint, &exchange.request);
     }
     result = handle_command(endpoint, &exchange);
     if (result != YG_PROTOCOL_OK)
@@ -332,18 +390,28 @@ static yg_protocol_result_t handle_can_request(ProtocolEndpoint *endpoint, const
     return Protocol_QueueMessage(endpoint, &response, REPLY_PRIORITY);
 }
 
+static volatile ProtocolCommandArgs *record_command(ProtocolEndpoint *endpoint,
+                                                    const yg_protocol_message_t *request)
+{
+    volatile ProtocolReceivedCommand *command = &endpoint->command;
+    command->type = request->message_type;
+    command->sequence = request->sequence;
+    command->source_node = request->source_node;
+    command->destination_node = request->destination_node;
+    command->flags = request->flags;
+    volatile uint8_t *bytes = (volatile uint8_t *)&command->args;
+    for (size_t i = 0U; i < sizeof(command->args); ++i)
+    {
+        bytes[i] = 0U;
+    }
+    return &command->args;
+}
+
 void Protocol_RecordCommand(ProtocolEndpoint *endpoint,
                             const yg_protocol_message_t *request,
                             ProtocolCommandArgs args)
 {
-    endpoint->command = (ProtocolReceivedCommand){
-        .type = request->message_type,
-        .sequence = request->sequence,
-        .source_node = request->source_node,
-        .destination_node = request->destination_node,
-        .flags = request->flags,
-        .args = args,
-    };
+    *record_command(endpoint, request) = args;
 }
 
 static yg_protocol_result_t handle_hardware_check(ProtocolEndpoint *endpoint,
@@ -517,6 +585,8 @@ static yg_protocol_result_t handle_command(ProtocolEndpoint *endpoint, ProtocolE
         return handle_caps_query(endpoint, exchange);
     case PROTOCOL_GET_DEVICE_STATUS:
         return handle_device_status_query(endpoint, exchange);
+    case PROTOCOL_CYCLIC_CONTROL:
+        return handle_cyclic_control(endpoint, exchange);
     case PROTOCOL_HARDWARE_CHECK:
         return handle_hardware_check(endpoint, exchange);
     case PROTOCOL_BOOT_ENTER:
@@ -583,7 +653,7 @@ static yg_protocol_result_t handle_command(ProtocolEndpoint *endpoint, ProtocolE
         ProtocolCommand command = {.source_node = request->source_node,
                                    .sequence = request->sequence,
                                    .renewal_counter = YgProtocol_ReadU32Le(request->payload)};
-        Protocol_RecordCommand(endpoint, request, (ProtocolCommandArgs){.motor = command});
+        record_command(endpoint, request)->motor = command;
         if (endpoint->motor.renew != NULL)
         {
             endpoint->motor.renew(endpoint->motor.context, &command, &reply);
@@ -617,6 +687,62 @@ static yg_protocol_result_t handle_command(ProtocolEndpoint *endpoint, ProtocolE
 }
 
 /* 设备查询 */
+
+static yg_protocol_result_t handle_cyclic_control(ProtocolEndpoint *endpoint,
+                                                  ProtocolExchange *exchange)
+{
+    const yg_protocol_message_t *request = &exchange->request;
+    const uint8_t *payload = request->payload;
+    ProtocolCyclicStatus status = {0};
+    ProtocolCode code;
+    if (request->source_node != PROTOCOL_MASTER_ID)
+    {
+        code = PROTOCOL_RESULT_FORBIDDEN;
+    }
+    else if (endpoint->cyclic.control == NULL ||
+             (endpoint->device.capabilities.features & PROTOCOL_FEATURE_CYCLIC_POSITION) == 0U)
+    {
+        code = PROTOCOL_RESULT_UNSUPPORTED;
+    }
+    else if (request->payload_length != 8U)
+    {
+        code = PROTOCOL_RESULT_BAD_LENGTH;
+    }
+    else if (payload[0] > PROTOCOL_CYCLIC_DISARM || payload[1] != 0U ||
+             YgProtocol_ReadU16Le(payload + 2U) != 0U ||
+             (payload[0] != PROTOCOL_CYCLIC_STATUS && YgProtocol_ReadU32Le(payload + 4U) == 0U))
+    {
+        code = PROTOCOL_RESULT_BAD_FIELD;
+    }
+    else
+    {
+        code = endpoint->cyclic.control(
+            endpoint->cyclic.context, payload[0], YgProtocol_ReadU32Le(payload + 4U), &status);
+    }
+    ProtocolResponse *reply = &exchange->reply;
+    Protocol_WriteResult(reply, code, 0U);
+    if (code == PROTOCOL_RESULT_OK)
+    {
+        reply->data[4] = status.mode;
+        reply->data[5] = status.flags;
+        YgProtocol_WriteU16Le(reply->data + 6U, status.last_sequence);
+        YgProtocol_WriteU32Le(reply->data + 8U, status.session);
+        YgProtocol_WriteU32Le(reply->data + 12U, status.last_execute_tick_ms);
+        YgProtocol_WriteU32Le(reply->data + 16U, status.received);
+        YgProtocol_WriteU32Le(reply->data + 20U, status.applied);
+        YgProtocol_WriteU32Le(reply->data + 24U, status.rejected);
+        YgProtocol_WriteU32Le(reply->data + 28U, status.missing);
+        YgProtocol_WriteU32Le(reply->data + 32U, status.max_late_us);
+        reply->length = 36U;
+        if (payload[0] == PROTOCOL_CYCLIC_ARM_ACTIVE)
+        {
+            YgProtocol_WriteU32Le(reply->data + 36U,
+                                  (uint32_t)status.captured_reference_output_urad);
+            reply->length = 40U;
+        }
+    }
+    return YG_PROTOCOL_OK;
+}
 
 static yg_protocol_result_t handle_calibration_readback(ProtocolEndpoint *endpoint,
                                                         ProtocolExchange *exchange)
@@ -755,12 +881,11 @@ static yg_protocol_result_t handle_configuration_command(ProtocolEndpoint *endpo
             return YG_PROTOCOL_OK;
         }
     }
-    ProtocolCommandArgs args = {0};
-    args.configuration.revision = request.revision;
-    args.configuration.operation = request.operation;
-    args.configuration.model = request.model;
-    args.configuration.node = request.node;
-    Protocol_RecordCommand(endpoint, message, args);
+    volatile ProtocolCommandArgs *args = record_command(endpoint, message);
+    args->configuration.revision = request.revision;
+    args->configuration.operation = request.operation;
+    args->configuration.model = request.model;
+    args->configuration.node = request.node;
     ProtocolMotorConfigurationReply reply = {.status = PROTOCOL_UNSUPPORTED};
     if (endpoint->configuration.handler != NULL)
     {
@@ -866,7 +991,7 @@ static yg_protocol_result_t handle_info_query(ProtocolEndpoint *endpoint,
     {
         return YG_PROTOCOL_INVALID_FIELD;
     }
-    Protocol_RecordCommand(endpoint, request, (ProtocolCommandArgs){.page = page});
+    record_command(endpoint, request)->page = page;
     if (!endpoint->device.device_description_available)
     {
         Protocol_WriteResult(response, PROTOCOL_RESULT_BUSY, 0U);
@@ -909,7 +1034,7 @@ static yg_protocol_result_t handle_caps_query(ProtocolEndpoint *endpoint,
     {
         return YG_PROTOCOL_INVALID_FIELD;
     }
-    Protocol_RecordCommand(endpoint, request, (ProtocolCommandArgs){.page = page});
+    record_command(endpoint, request)->page = page;
     if (!endpoint->device.device_description_available)
     {
         Protocol_WriteResult(response, PROTOCOL_RESULT_BUSY, 0U);
@@ -961,7 +1086,7 @@ static yg_protocol_result_t handle_device_status_query(ProtocolEndpoint *endpoin
         Protocol_WriteResult(response, PROTOCOL_RESULT_BAD_LENGTH, 0U);
         return YG_PROTOCOL_OK;
     }
-    Protocol_RecordCommand(endpoint, request, (ProtocolCommandArgs){0});
+    record_command(endpoint, request);
     if (encode_device_status(&endpoint->device_status, response) != YG_PROTOCOL_OK)
     {
         Protocol_WriteResult(response, PROTOCOL_RESULT_FAILED, 0U);
@@ -1052,7 +1177,7 @@ static yg_protocol_result_t handle_state_command(ProtocolEndpoint *endpoint,
             return YG_PROTOCOL_OK;
         }
         /* enable=0 等同停机；enable=1 保持不支持，不能映射为启动。 */
-        Protocol_RecordCommand(endpoint, request, (ProtocolCommandArgs){.enable = payload[0]});
+        record_command(endpoint, request)->enable = payload[0];
         if (payload[0] == 1U)
         {
             Protocol_WriteResult(response, PROTOCOL_RESULT_UNSUPPORTED, 0U);
@@ -1061,7 +1186,7 @@ static yg_protocol_result_t handle_state_command(ProtocolEndpoint *endpoint,
     }
     else
     {
-        Protocol_RecordCommand(endpoint, request, (ProtocolCommandArgs){0});
+        record_command(endpoint, request);
         if (request->message_type == PROTOCOL_CLEAR_FAULT)
         {
             handler = endpoint->motor.clear_fault;
@@ -1114,7 +1239,7 @@ static yg_protocol_result_t handle_start_command(ProtocolEndpoint *endpoint,
                                      .sequence = request->sequence,
                                      .mode = mode,
                                      .start_flags = payload[1]};
-    Protocol_RecordCommand(endpoint, request, (ProtocolCommandArgs){.motor = command});
+    record_command(endpoint, request)->motor = command;
     ProtocolReply reply = {.status = PROTOCOL_FAILED};
     if (endpoint->motor.start != NULL)
     {
@@ -1209,7 +1334,7 @@ static yg_protocol_result_t handle_target_command(ProtocolEndpoint *endpoint,
         else if (decoded == YG_PROTOCOL_OK)
         {
             ProtocolReply reply = {.status = PROTOCOL_FAILED};
-            Protocol_RecordCommand(endpoint, request, (ProtocolCommandArgs){.motor = command});
+            record_command(endpoint, request)->motor = command;
             if (endpoint->motor.target != NULL)
             {
                 endpoint->motor.target(endpoint->motor.context, &command, &reply);
@@ -1288,7 +1413,7 @@ static yg_protocol_result_t handle_motor_status_query(ProtocolEndpoint *endpoint
         {
             endpoint->motor.host_position_keepalive(endpoint->motor.context);
         }
-        Protocol_RecordCommand(endpoint, request, (ProtocolCommandArgs){0});
+        record_command(endpoint, request);
         code = PROTOCOL_RESULT_OK;
     }
     else if (request->payload_length == 1U)
@@ -1309,7 +1434,7 @@ static yg_protocol_result_t handle_motor_status_query(ProtocolEndpoint *endpoint
         if (request->payload != NULL && request->payload[0] != 0U &&
             (request->payload[0] & ~supported) == 0U)
         {
-            Protocol_RecordCommand(endpoint, request, (ProtocolCommandArgs){0});
+            record_command(endpoint, request);
             code = PROTOCOL_RESULT_OK;
         }
     }
@@ -1452,7 +1577,7 @@ static yg_protocol_result_t handle_job_command(ProtocolEndpoint *endpoint,
                               PROTOCOL_JOB_DETAIL_BAD_FIELD);
         return YG_PROTOCOL_OK;
     }
-    Protocol_RecordCommand(endpoint, request, (ProtocolCommandArgs){.job = command});
+    record_command(endpoint, request)->job = command;
     if (endpoint->jobs.handler != NULL)
     {
         endpoint->jobs.handler(endpoint->jobs.context, &command, &reply);
@@ -1494,29 +1619,28 @@ static yg_protocol_result_t handle_parameter_command(ProtocolEndpoint *endpoint,
         Protocol_WriteResult(reply, PROTOCOL_RESULT_BAD_FIELD, 6U);
         return YG_PROTOCOL_OK;
     }
-    ProtocolCommandArgs args = {0};
+    ProtocolParameterRequest command = {.type = request->message_type};
     if (request->message_type == PROTOCOL_SAVE_PARAMETER ||
         request->message_type == PROTOCOL_RESTORE_CONTROL_DEFAULTS)
     {
-        args.parameter.expected_revision = YgProtocol_ReadU32Le(data);
+        command.expected_revision = YgProtocol_ReadU32Le(data);
     }
     else
     {
-        args.parameter.id = data[0];
+        command.id = data[0];
         if (write)
         {
-            args.parameter.value_type = data[1];
-            args.parameter.expected_revision = YgProtocol_ReadU32Le(data + 4U);
-            args.parameter.value = YgProtocol_ReadU32Le(data + 8U);
+            command.value_type = data[1];
+            command.expected_revision = YgProtocol_ReadU32Le(data + 4U);
+            command.value = YgProtocol_ReadU32Le(data + 8U);
         }
     }
-    Protocol_RecordCommand(endpoint, request, args);
+    volatile ProtocolCommandArgs *args = record_command(endpoint, request);
+    args->parameter.id = command.id;
+    args->parameter.value_type = command.value_type;
+    args->parameter.value = command.value;
+    args->parameter.expected_revision = command.expected_revision;
     ProtocolParameterReply result = {.status = PROTOCOL_UNSUPPORTED};
-    ProtocolParameterRequest command = {.type = request->message_type,
-                                        .id = args.parameter.id,
-                                        .value_type = args.parameter.value_type,
-                                        .value = args.parameter.value,
-                                        .expected_revision = args.parameter.expected_revision};
     if (endpoint->parameters.handler != NULL)
     {
         endpoint->parameters.handler(endpoint->parameters.context, &command, &result);

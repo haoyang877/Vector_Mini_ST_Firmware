@@ -8,6 +8,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parents[2] / "firmware/app"
 MODULE_PREFIXES = {
     "app": "App",
+    "app_cyclic": "AppCyclic",
     "app_loader": "AppLoader",
     "app_protocol": "AppProtocol",
     "app_motor_configuration": "AppMotorConfiguration",

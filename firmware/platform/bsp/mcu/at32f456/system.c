@@ -56,7 +56,8 @@ static void clock_init(void)
 static void supervisor_timer_init(void)
 {
     crm_periph_clock_enable(MCU_CONTROL_TIMER_CLOCK, TRUE);
-    tmr_reset(MCU_CONTROL_TIMER);
+    crm_periph_reset(MCU_CONTROL_TIMER_RESET, TRUE);
+    crm_periph_reset(MCU_CONTROL_TIMER_RESET, FALSE);
     tmr_base_init(MCU_CONTROL_TIMER, AT32_SUPERVISOR_TOP, AT32_TIMER_HZ / 1000000U - 1U);
     tmr_flag_clear(MCU_CONTROL_TIMER, TMR_OVF_FLAG);
 }

@@ -1,6 +1,7 @@
 #include "motor_control.h"
 #include <float.h>
 #include <math.h>
+#include <string.h>
 
 #include "application_config.h"
 #include "motor_fault.h"
@@ -298,52 +299,92 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
         outer->plan.missed_deadline = false;
         return false;
     }
-    if (!otg->initialized)
-    {
-        if (!PositionOtg_Reset(otg, (PositionOtgReference){position_rad, speed_rad_s, 0.0f}))
-        {
-            outer->plan.missed_deadline = false;
-            return false;
-        }
-        outer->plan.initial_position_rad = position_rad;
-    }
-    if (!position_plan_sample(outer,
-                              otg,
-                              limits,
-                              motor->position_target_rad,
-                              config.roll_motion_enabled ? ROLL_PLAN_LEAD_TICKS
-                                                         : POSITION_PLAN_LEAD_TICKS) ||
-        /* 本拍已检查轴身份、实测位置和最终目标；生成的有限参考还须满足行程边界。 */
-        (!motor->host_position_unlimited && configuration->application.axis_profile.magic != 0U &&
-         !MotorAxisProfile_TargetWithinBounds(&configuration->application.axis_profile,
-                                              otg->reference.position_rad)))
-    {
-        return false;
-    }
-    *reference = otg->reference;
+    bool cyclic = false, finished = false;
 #if BSP_BOARD == BSP_BOARD_AT32F456
-    if (preset != NULL && (preset->joint == MOTOR_JOINT_PITCH || preset->joint == MOTOR_JOINT_YAW))
+    PositionStream *stream = &outer->stream;
+    cyclic = stream->mode == 2U && stream->applied != 0U;
+    if (cyclic)
     {
-        const bool was_shaping = outer->stop_shaper.tail_ticks != 0U;
-        shape_position_stop(
-            &outer->stop_shaper, preset->joint, otg->has_plan && !otg->finished, reference);
-        const float jerk_step = limits.jerk_rad_s3 * CASCADE_POSITION_LOOP_TS_S;
-        /* RAM 限值下调时，历史样本也必须通过当前限值，不能延迟收紧保护。 */
-        if (fabsf(reference->speed_rad_s) > limits.speed_rad_s * (1.0f + 4.0f * FLT_EPSILON) ||
-            fabsf(reference->acceleration_rad_s2) > limit * (1.0f + 4.0f * FLT_EPSILON) ||
-            ((was_shaping || outer->stop_shaper.tail_ticks != 0U) &&
-             fabsf(reference->acceleration_rad_s2 -
-                   motor->position_trajectory_acceleration_rad_s2) >
-                 jerk_step + 8.0f * FLT_EPSILON * limit) ||
-            (!motor->host_position_unlimited &&
-             configuration->application.axis_profile.magic != 0U &&
-             !MotorAxisProfile_TargetWithinBounds(&configuration->application.axis_profile,
-                                                  reference->position_rad)))
+        if (stream->braking && !stream->brake_started)
+        {
+            if (!PositionOtg_Brake(otg, stream->reference, limits))
+            {
+                return false;
+            }
+            stream->brake_started = true;
+        }
+        if (stream->brake_started)
+        {
+            if (!PositionOtg_Sample(otg, CASCADE_POSITION_LOOP_TS_S))
+            {
+                return false;
+            }
+            stream->reference = otg->reference;
+            stream->settled = otg->finished;
+        }
+        *reference = stream->reference;
+        finished = stream->settled;
+        if (fabsf(reference->speed_rad_s) > limits.speed_rad_s ||
+            fabsf(reference->acceleration_rad_s2) > limit ||
+            !MotorAxisProfile_TargetWithinBounds(&configuration->application.axis_profile,
+                                                 reference->position_rad))
         {
             return false;
         }
     }
 #endif
+    if (!cyclic)
+    {
+        if (!otg->initialized)
+        {
+            if (!PositionOtg_Reset(otg, (PositionOtgReference){position_rad, speed_rad_s, 0.0f}))
+            {
+                outer->plan.missed_deadline = false;
+                return false;
+            }
+            outer->plan.initial_position_rad = position_rad;
+        }
+        if (!position_plan_sample(outer,
+                                  otg,
+                                  limits,
+                                  motor->position_target_rad,
+                                  config.roll_motion_enabled ? ROLL_PLAN_LEAD_TICKS
+                                                             : POSITION_PLAN_LEAD_TICKS) ||
+            /* 本拍已检查轴身份、实测位置和最终目标；生成的有限参考还须满足行程边界。 */
+            (!motor->host_position_unlimited &&
+             configuration->application.axis_profile.magic != 0U &&
+             !MotorAxisProfile_TargetWithinBounds(&configuration->application.axis_profile,
+                                                  otg->reference.position_rad)))
+        {
+            return false;
+        }
+        *reference = otg->reference;
+#if BSP_BOARD == BSP_BOARD_AT32F456
+        if (preset != NULL &&
+            (preset->joint == MOTOR_JOINT_PITCH || preset->joint == MOTOR_JOINT_YAW))
+        {
+            const bool was_shaping = outer->stop_shaper.tail_ticks != 0U;
+            shape_position_stop(
+                &outer->stop_shaper, preset->joint, otg->has_plan && !otg->finished, reference);
+            const float jerk_step = limits.jerk_rad_s3 * CASCADE_POSITION_LOOP_TS_S;
+            /* RAM 限值下调时，历史样本也必须通过当前限值，不能延迟收紧保护。 */
+            if (fabsf(reference->speed_rad_s) > limits.speed_rad_s * (1.0f + 4.0f * FLT_EPSILON) ||
+                fabsf(reference->acceleration_rad_s2) > limit * (1.0f + 4.0f * FLT_EPSILON) ||
+                ((was_shaping || outer->stop_shaper.tail_ticks != 0U) &&
+                 fabsf(reference->acceleration_rad_s2 -
+                       motor->position_trajectory_acceleration_rad_s2) >
+                     jerk_step + 8.0f * FLT_EPSILON * limit) ||
+                (!motor->host_position_unlimited &&
+                 configuration->application.axis_profile.magic != 0U &&
+                 !MotorAxisProfile_TargetWithinBounds(&configuration->application.axis_profile,
+                                                      reference->position_rad)))
+            {
+                return false;
+            }
+        }
+#endif
+        finished = otg->finished && otg->target_rad == motor->position_target_rad;
+    }
     config.target_position = reference->position_rad;
     config.reference_speed_rad_s = reference->speed_rad_s;
     config.position_error_window = configuration->application.position_error_window_rad;
@@ -357,8 +398,10 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
     config.current_limit_a = configuration->application.current_limit_a;
     if (config.roll_motion_enabled)
     {
-        config.final_target_rad = motor->position_target_rad;
-        config.reference_acceleration_rad_s2 = otg->reference.acceleration_rad_s2;
+        config.cyclic_roll = cyclic;
+        config.final_target_rad = cyclic ? reference->position_rad : motor->position_target_rad;
+        config.reference_acceleration_rad_s2 =
+            cyclic ? reference->acceleration_rad_s2 : otg->reference.acceleration_rad_s2;
         config.measured_position_q15 = position_q15;
         config.trajectory_matches_target =
             otg->has_plan && otg->target_rad == config.final_target_rad;
@@ -370,7 +413,7 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
         {
             config.damper_current_a = preset->damper_torque_nm / torque_per_amp;
         }
-        if (otg->finished && otg->target_rad == motor->position_target_rad)
+        if (finished)
         {
             config.hold_confirm_ticks = ROLL_HOLD_CONFIRM_TICKS;
         }
@@ -481,7 +524,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
     }
     if (outer->reset_requested)
     {
-        outer->position_otg = (PositionOtg){0};
+        memset(&outer->position_otg, 0, sizeof(outer->position_otg));
         outer->plan.state = PLAN_IDLE;
         outer->plan.tick = 0U;
         outer->plan.missed_deadline = false;
@@ -549,8 +592,15 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
                                      outer->position_otg.target_rad == m->position_target_rad &&
                                      output.target_reached;
 #if BSP_BOARD == BSP_BOARD_AT32F456
-        m->position_target_reached =
-            m->position_target_reached && outer->stop_shaper.tail_ticks == 0U;
+        if (outer->stream.mode == 2U && outer->stream.applied != 0U)
+        {
+            m->position_target_reached = outer->stream.settled && output.target_reached;
+        }
+        else
+        {
+            m->position_target_reached =
+                m->position_target_reached && outer->stop_shaper.tail_ticks == 0U;
+        }
 #endif
         m->position_trajectory_speed_rad_s = reference.speed_rad_s;
         m->position_trajectory_acceleration_rad_s2 = reference.acceleration_rad_s2;

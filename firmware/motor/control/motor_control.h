@@ -5,6 +5,7 @@
 #include "motor_types.h"
 #include "position_control.h"
 #include "position_otg.h"
+#include "position_stream.h"
 #include "speed_feedforward.h"
 #include "encoder_feedback.h"
 #include "foc.h"
@@ -75,6 +76,7 @@ typedef struct
     PositionCascadeState cascade;
     PositionPlanQueue plan;
 #if BSP_BOARD == BSP_BOARD_AT32F456
+    PositionStream stream;          /**< 周期位置参考及计时统计。 */
     PositionStopShaper stop_shaper; /**< 仅 AT32F456 的 Pitch/Yaw 位置模式使用。 */
 #endif
     uint32_t plan_serial;

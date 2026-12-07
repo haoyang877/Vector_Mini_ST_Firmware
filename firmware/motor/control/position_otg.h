@@ -58,6 +58,15 @@ bool PositionOtg_Reset(PositionOtg *otg, PositionOtgReference initial);
 bool PositionOtg_SetTarget(PositionOtg *otg, float target_rad, PositionOtgLimits limits);
 
 /**
+ * @brief 从当前参考生成限跃度制动，目标为自然停下的位置。
+ * @param otg 调用方独占的目标规划器，失败时保留原计划。
+ * @param reference 制动交接的连续机械位置、速度和加速度。
+ * @param limits 当前电机轴速度、加速度及跃度上限。
+ * @return 输入有效且可生成有限制动终点时返回 true。
+ */
+bool PositionOtg_Brake(PositionOtg *otg, PositionOtgReference reference, PositionOtgLimits limits);
+
+/**
  * @brief 采样当前计划并把新参考发布到实例的 reference 字段。
  * @param otg 已接受目标的实例；finished 表示已到达静止终点。
  * @param dt_s 正且有限的推进时间，s。

@@ -72,7 +72,8 @@ void McuEncoder_Init(void)
     gpio_pin_mux_config(BSP_ENCODER_GPIO_PORT,
                         (gpio_pins_source_type)BSP_ENCODER_MOSI_PIN,
                         (gpio_mux_sel_type)BSP_ENCODER_GPIO_AF);
-    spi_i2s_reset(MCU_ENCODER_SPI);
+    crm_periph_reset(MCU_ENCODER_SPI_RESET, TRUE);
+    crm_periph_reset(MCU_ENCODER_SPI_RESET, FALSE);
     spi_init_type spi;
     spi_default_para_init(&spi);
     spi.transmission_mode = SPI_TRANSMIT_FULL_DUPLEX;

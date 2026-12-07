@@ -271,6 +271,7 @@ static void transfer_queue_is_bounded(void)
 /* 直接调用业务模块，验证拒绝目标和反馈无需依赖全局链路状态。 */
 void yg_protocol_canfd_test(void);
 void yg_protocol_contract_test(void);
+static void cyclic_position_contract(void);
 
 int main(void)
 {
@@ -284,9 +285,11 @@ int main(void)
     transfer_queue_is_bounded();
     yg_protocol_canfd_test();
     yg_protocol_contract_test();
+    cyclic_position_contract();
     puts("PASS yg_protocol core interfaces: codec, CAN ID, services, fragments and queue");
     return 0;
 }
 
 #include "yg_protocol_canfd_test.c"
 #include "yg_protocol_contract_test.c"
+#include "yg_protocol_cyclic_test.c"

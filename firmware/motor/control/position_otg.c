@@ -215,7 +215,9 @@ bool PositionOtg_Reset(PositionOtg *otg, PositionOtgReference initial)
     {
         return false;
     }
-    *otg = (PositionOtg){.reference = initial, .initialized = true};
+    memset(otg, 0, sizeof(*otg));
+    otg->reference = initial;
+    otg->initialized = true;
     return true;
 }
 
@@ -293,6 +295,36 @@ static PositionOtgReference scale_reference(PositionOtgReference reference, int 
                                   scalbnf(reference.acceleration_rad_s2, exponent)};
 }
 
+bool PositionOtg_Brake(PositionOtg *otg, PositionOtgReference reference, PositionOtgLimits limits)
+{
+    if (otg == NULL || !isfinite(reference.position_rad) || !isfinite(reference.speed_rad_s) ||
+        !isfinite(reference.acceleration_rad_s2) || !(limits.jerk_rad_s3 > 0.0f) ||
+        !isfinite(limits.jerk_rad_s3) || !(limits.acceleration_rad_s2 > 0.0f) ||
+        !isfinite(limits.acceleration_rad_s2) || !(limits.speed_rad_s > 0.0f) ||
+        !isfinite(limits.speed_rad_s) ||
+        fabsf(reference.acceleration_rad_s2) > limits.acceleration_rad_s2 ||
+        fabsf(reference.speed_rad_s) > limits.speed_rad_s)
+    {
+        return false;
+    }
+    PositionOtg plan;
+    memset(&plan, 0, sizeof(plan));
+    plan.reference = reference;
+    plan.initialized = true;
+    plan.has_plan = true;
+    plan.limits = limits;
+    RampState ramp = {0.0f, reference.speed_rad_s, reference.acceleration_rad_s2, 0.0f};
+    ramp_to_speed(&ramp, &plan, 0.0f, limits);
+    plan.target_rad = (reference.position_rad + ramp.displacement_rad) + ramp.displacement_tail_rad;
+    if (!isfinite(plan.target_rad))
+    {
+        return false;
+    }
+    plan.finished = plan.segment_count == 0U;
+    *otg = plan;
+    return true;
+}
+
 bool PositionOtg_SetTarget(PositionOtg *otg, float target_rad, PositionOtgLimits limits)
 {
     if (otg == NULL || !otg->initialized)
@@ -313,11 +345,13 @@ bool PositionOtg_SetTarget(PositionOtg *otg, float target_rad, PositionOtgLimits
     {
         return false;
     }
-    PositionOtg plan = {.reference = otg->reference,
-                        .initialized = true,
-                        .has_plan = true,
-                        .limits = limits,
-                        .target_rad = target_rad};
+    PositionOtg plan;
+    memset(&plan, 0, sizeof(plan));
+    plan.reference = otg->reference;
+    plan.initialized = true;
+    plan.has_plan = true;
+    plan.limits = limits;
+    plan.target_rad = target_rad;
     /* 全部角度量同时乘 2 的整数次幂不改变时间或轨迹形状。只在平方可能
      * 上溢或下溢的量级换单位，普通电机参数直接使用 rad。 */
     int exponent = 0;

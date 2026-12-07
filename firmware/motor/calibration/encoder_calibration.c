@@ -163,8 +163,7 @@ static EncoderCalibrationBuildResult build_bins(EncoderCalibrationWorkspace *wor
 
 void EncoderCalibration_Cancel(EncoderCalibrationSession *session)
 {
-    session->lut = (EncoderLutSession){0};
-    session->zero = (EncoderZeroSession){0};
+    memset(session, 0, sizeof(*session));
 }
 
 bool EncoderCalibration_IsIdle(const EncoderCalibrationSession *session)
@@ -348,15 +347,15 @@ static MotorTaskResult step_measure(EncoderCalibrationSession *session,
                 (uint32_t)(SENSORLESS_ENCODER_CALIB_SPEED_STABLE_TIME_S / FOC_TS_S))
             {
                 float elec_pos_rad = FluxObserver_GetElecPos(drive->observer);
-                session->lut.stage.sampling = (EncoderCalibrationSamplingState){
-                    .start_elec_rad = elec_pos_rad,
-                    .q15_per_elec_rad =
-                        (float)ENCODER_Q15_CPR /
-                        (_2PI * (float)drive->configuration->model.motor_pole_pairs),
-                    .start_q15 = drive->encoder->directed_q15,
-                    .previous_q15 = drive->encoder->directed_q15,
-                    .position_epoch = FluxObserver_GetPositionEpoch(drive->observer),
-                };
+                EncoderCalibrationSamplingState *sampling = &session->lut.stage.sampling;
+                memset(sampling, 0, sizeof(*sampling));
+                sampling->start_elec_rad = elec_pos_rad;
+                sampling->q15_per_elec_rad =
+                    (float)ENCODER_Q15_CPR /
+                    (_2PI * (float)drive->configuration->model.motor_pole_pairs);
+                sampling->start_q15 = drive->encoder->directed_q15;
+                sampling->previous_q15 = drive->encoder->directed_q15;
+                sampling->position_epoch = FluxObserver_GetPositionEpoch(drive->observer);
                 session->lut.phase = CS_OBS_SAMPLE_CW;
                 break;
             }
@@ -399,8 +398,8 @@ static MotorTaskResult step_measure(EncoderCalibrationSession *session,
                 return fail_lut(session, drive, MOTOR_FAULT_SENSORLESS);
             }
             uint32_t position_epoch = sampling->position_epoch;
-            session->lut.stage.build =
-                (EncoderCalibrationBuildState){.position_epoch = position_epoch};
+            memset(&session->lut.stage.build, 0, sizeof(session->lut.stage.build));
+            session->lut.stage.build.position_epoch = position_epoch;
             session->lut.phase = CS_OBS_BUILD_LUT;
         }
         else if (++sampling->ticks >=
@@ -424,9 +423,8 @@ static MotorTaskResult step_measure(EncoderCalibrationSession *session,
         }
         if (build_result == ENCODER_CALIBRATION_BUILD_COMPLETE)
         {
-            session->lut.stage.stop = (EncoderCalibrationStopState){
-                .speed_rad_s = drive->motor->speed_ramped_rad_s,
-            };
+            memset(&session->lut.stage.stop, 0, sizeof(session->lut.stage.stop));
+            session->lut.stage.stop.speed_rad_s = drive->motor->speed_ramped_rad_s;
             float stop_rad_s = get_stop_speed(drive->configuration);
             if (session->lut.stage.stop.speed_rad_s < stop_rad_s)
             {
@@ -511,7 +509,9 @@ MotorTaskResult EncoderCalibration_StepLut(EncoderCalibrationSession *session,
     switch (session->lut.phase)
     {
     case CS_NULL:
-        session->lut = (EncoderLutSession){.workspace = workspace, .phase = CS_OBS_STARTUP};
+        memset(&session->lut, 0, sizeof(session->lut));
+        session->lut.workspace = workspace;
+        session->lut.phase = CS_OBS_STARTUP;
         SensorlessStartup_Reset(drive->startup);
         /* 首拍仅建立会话，下一拍由无感启动统一复位 FOC 和速度 PI。 */
         return (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE};
@@ -539,7 +539,7 @@ MotorTaskResult EncoderCalibration_StepElecZero(EncoderCalibrationSession *sessi
 
     if (session->zero.ticks == 0U)
     {
-        session->zero.mean = (EncoderCalibrationAngleMean){0};
+        memset(&session->zero.mean, 0, sizeof(session->zero.mean));
         calibration->calib_flag &= (uint8_t)~ENC_CALIB_ELECTRICAL_ZERO;
         Foc_ResetCurrent(foc);
     }
@@ -565,7 +565,7 @@ MotorTaskResult EncoderCalibration_StepElecZero(EncoderCalibrationSession *sessi
         motor->id_target_a = 0.0f;
         motor->iq_target_a = 0.0f;
         Foc_ResetCurrent(foc);
-        session->zero = (EncoderZeroSession){0};
+        memset(&session->zero, 0, sizeof(session->zero));
         if (!calibrated)
         {
             MotorFault_Report(motor, MOTOR_FAULT_ENCODER);

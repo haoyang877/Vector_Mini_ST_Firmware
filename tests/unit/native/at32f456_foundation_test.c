@@ -125,9 +125,21 @@ void gpio_pin_mux_config(gpio_type *gpio, unsigned pin, unsigned mux)
     (void)pin;
     assert(mux == 1U);
 }
-void tmr_reset(tmr_type *timer)
+void crm_periph_reset(unsigned id, unsigned enabled)
 {
-    memset(timer, 0, sizeof(*timer));
+    static unsigned asserted;
+    assert(id == CRM_TMR1_PERIPH_RESET || id == CRM_TMR6_PERIPH_RESET);
+    if (enabled)
+    {
+        assert(asserted == 0U);
+        asserted = id;
+        memset(id == CRM_TMR1_PERIPH_RESET ? &fake_tmr1 : &fake_tmr6, 0, sizeof(tmr_type));
+    }
+    else
+    {
+        assert(asserted == id);
+        asserted = 0U;
+    }
 }
 void tmr_base_init(tmr_type *timer, unsigned period, unsigned divider)
 {

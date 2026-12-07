@@ -1,0 +1,43 @@
+#ifndef YG_PROTOCOL_CYCLIC_H
+#define YG_PROTOCOL_CYCLIC_H
+
+#include <stdint.h>
+
+/* 输出轴周期位置 v1；结构仅描述值，线路逐字段小端编码。 */
+#define PROTOCOL_CYCLIC_CONTROL 200U
+#define PROTOCOL_CYCLIC_SYNC 201U
+#define PROTOCOL_CYCLIC_POINT 202U
+#define PROTOCOL_FEATURE_CYCLIC_POSITION (1UL << 29U)
+
+enum
+{
+    PROTOCOL_CYCLIC_STATUS = 0U,
+    PROTOCOL_CYCLIC_ARM_SHADOW = 1U,
+    PROTOCOL_CYCLIC_ARM_ACTIVE = 2U,
+    PROTOCOL_CYCLIC_DISARM = 3U
+};
+
+/** @brief 输出轴绝对位置、速度及加速度；固定点分辨率为 10⁻⁶ SI。 */
+typedef struct
+{
+    int32_t position_urad, speed_urad_s, acceleration_urad_s2;
+} ProtocolCyclicAxis;
+
+/** @brief 同一执行拍的三个参考；固定槽次序为 Roll、Pitch、Yaw。 */
+typedef struct
+{
+    uint32_t session, execute_tick_ms;
+    uint16_t sequence, settled_mask;
+    ProtocolCyclicAxis axes[3];
+} ProtocolCyclicPoint;
+
+/** @brief 本次会话统计；flags bit0 有有效时钟映射，bit1 已执行首个参考。 */
+typedef struct
+{
+    uint8_t mode, flags;
+    uint16_t last_sequence;
+    uint32_t session, last_execute_tick_ms, received, applied, rejected, missing, max_late_us;
+    int32_t captured_reference_output_urad; /**< ARM_ACTIVE 成功页末尾的原闭环参考。 */
+} ProtocolCyclicStatus;
+
+#endif

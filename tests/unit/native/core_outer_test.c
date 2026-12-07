@@ -790,6 +790,38 @@ static void check_roll_sustained_phase_current(void)
 }
 
 /** @brief 执行单项核心组合合同；失败返回非零，不接触硬件。 */
+#if BSP_BOARD == BSP_BOARD_AT32F456
+static void check_cyclic_braking(const MotorAxisPreset *preset)
+{
+    setup(MOTOR_CONTROL_POSITION);
+    s_configuration.preset = preset;
+    s_configuration.application.axis_profile.maximum_position_rad = 2.0f;
+    s_configuration.application.axis_profile.minimum_position_rad = -2.0f;
+    tick();
+    outer.stream =
+        (PositionStream){.mode = 2U, .applied = 1U, .reference = {s_position_rad, 0.30f, 0.2f}};
+    tick();
+    CHECK(outer.ready && fabsf(s_motor.position_trajectory_speed_rad_s - 0.30f) < 0.00001f);
+    outer.stream.braking = true;
+    float old_acceleration = 0.2f;
+    for (unsigned i = 0U; i < 6000U; ++i)
+    {
+        tick();
+        CHECK(s_motor.fault_code == MOTOR_FAULT_NONE && outer.ready);
+        CHECK(fabsf(s_motor.iq_target_a) <= s_configuration.application.current_limit_a);
+        CHECK(fabsf(s_motor.position_trajectory_acceleration_rad_s2 - old_acceleration) <=
+              0.00251f);
+        old_acceleration = s_motor.position_trajectory_acceleration_rad_s2;
+        s_position_rad = s_motor.position_reference_rad;
+        s_speed_rad_s = s_motor.position_trajectory_speed_rad_s;
+    }
+    CHECK(outer.stream.settled && outer.position_otg.finished);
+    CHECK(s_motor.position_target_reached && s_motor.position_reference_rad > 0.30f);
+    CHECK(s_motor.position_trajectory_speed_rad_s == 0.0f);
+    outer.stream = (PositionStream){0};
+}
+#endif
+
 int main(int argc, char **argv)
 {
     if (argc != 2)
@@ -818,6 +850,10 @@ int main(int argc, char **argv)
 #if BSP_BOARD == BSP_BOARD_AT32F456
         static const MotorAxisPreset s_pitch = {.joint = MOTOR_JOINT_PITCH};
         static const MotorAxisPreset s_yaw = {.joint = MOTOR_JOINT_YAW};
+        static const MotorAxisPreset s_roll = {.joint = MOTOR_JOINT_ROLL};
+        check_cyclic_braking(&s_roll);
+        check_cyclic_braking(&s_pitch);
+        check_cyclic_braking(&s_yaw);
         check_stop_shaping(
             &s_pitch, POSITION_STOP_SHAPER_MAX_DELAY_SAMPLES * POSITION_STOP_SHAPER_SAMPLE_TICKS);
         check_stop_shaping(&s_yaw,

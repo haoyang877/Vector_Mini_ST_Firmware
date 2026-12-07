@@ -92,6 +92,7 @@ def main() -> None:
                 f"-DBSP_BOARD={board}",
                 str(source),
                 str(ROOT / "firmware/motor/control/pi_controller.c"),
+                str(ROOT / "firmware/motor/control/position_stream.c"),
                 str(ROOT / "firmware/motor/calibration/phase_resistance.c"),
                 str(ROOT / "firmware/motor/math/control_math.c"),
                 str(ROOT / "firmware/motor/feedback/linear_hall.c"),

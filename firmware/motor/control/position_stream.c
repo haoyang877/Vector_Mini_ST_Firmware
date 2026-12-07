@@ -1,0 +1,125 @@
+#include "position_stream.h"
+#include <math.h>
+
+void PositionStream_Tick(PositionStream *stream, uint32_t tick)
+{
+    if (!stream->mode || stream->braking)
+    {
+        return;
+    }
+    while (stream->count != 0U)
+    {
+        const PositionStreamPoint *point = &stream->points[stream->head];
+        int32_t late = (int32_t)(tick - point->tick);
+        if (late < 0)
+        {
+            if (stream->applied != 0U)
+            {
+                float fraction = (float)(tick - stream->previous.tick) /
+                                 (float)(point->tick - stream->previous.tick);
+                const PositionOtgReference *left = &stream->previous.reference;
+                const PositionOtgReference *right = &point->reference;
+                stream->reference = (PositionOtgReference){
+                    left->position_rad + fraction * (right->position_rad - left->position_rad),
+                    left->speed_rad_s + fraction * (right->speed_rad_s - left->speed_rad_s),
+                    left->acceleration_rad_s2 +
+                        fraction * (right->acceleration_rad_s2 - left->acceleration_rad_s2)};
+                stream->settled = stream->previous.settled && point->settled &&
+                                  left->position_rad == right->position_rad;
+            }
+            return;
+        }
+        uint32_t late_us = (uint32_t)late * 250U;
+        if (late_us > stream->max_late_us)
+        {
+            stream->max_late_us = late_us;
+        }
+        stream->reference = point->reference;
+        stream->settled = point->settled;
+        stream->previous = *point;
+        stream->head = (stream->head + 1U) % POSITION_STREAM_CAPACITY;
+        --stream->count;
+        ++stream->applied;
+        stream->applied_ms = point->master_ms;
+    }
+    if (stream->applied != 0U && tick != stream->previous.tick)
+    {
+        ++stream->missing;
+        stream->braking = true;
+    }
+}
+
+/* AT32 仅为协议前台入队选择紧凑实现。4 kHz 外环必须在此编译选项前生成。 */
+#if defined(__CC_ARM) && defined(AT32F456CCU7)
+#pragma push
+#pragma Ospace
+#endif
+void PositionStream_Sync(PositionStream *stream, uint32_t master_ms, uint32_t tick)
+{
+    if (stream->synchronized)
+    {
+        int32_t elapsed = (int32_t)(master_ms - stream->master_ms);
+        if (elapsed <= 0)
+        {
+            return;
+        }
+        uint32_t expected = stream->local_tick + (uint32_t)elapsed * POSITION_STREAM_TICKS_PER_MS;
+        int32_t error = (int32_t)(tick - expected);
+        if (error > 4 || error < -4)
+        {
+            ++stream->rejected;
+            /* 延迟收到的同步不能移动已排队参考。 */
+            return;
+        }
+        /* 首个锚点定相；已有未来样本时不跳变时基。 */
+        tick = expected + (uint32_t)((error > 0) - (error < 0));
+    }
+    stream->master_ms = master_ms;
+    stream->local_tick = tick;
+    stream->synchronized = true;
+}
+
+bool PositionStream_Push(PositionStream *stream,
+                         PositionOtgReference reference,
+                         uint32_t master_ms,
+                         uint32_t tick,
+                         uint16_t sequence,
+                         bool settled)
+{
+    uint16_t step = (uint16_t)(sequence - stream->sequence);
+    uint32_t time_step = master_ms - stream->last_ms;
+    uint32_t due =
+        stream->local_tick + (master_ms - stream->master_ms) * POSITION_STREAM_TICKS_PER_MS;
+    int32_t ahead = (int32_t)(due - tick);
+    unsigned tail =
+        (stream->head + stream->count + POSITION_STREAM_CAPACITY - 1U) % POSITION_STREAM_CAPACITY;
+    uint32_t last_due = stream->count != 0U ? stream->points[tail].tick : stream->previous.tick;
+    if (!stream->mode || !stream->synchronized || stream->braking ||
+        stream->count == POSITION_STREAM_CAPACITY || ahead <= 0 ||
+        ahead > (int32_t)(POSITION_STREAM_CAPACITY * POSITION_STREAM_TICKS_PER_MS) ||
+        (int32_t)(master_ms - stream->master_ms) < 0 || master_ms - stream->master_ms > 2000U ||
+        (stream->received != 0U &&
+         (step == 0U || step > 3U || time_step != step || (int32_t)(due - last_due) <= 0)) ||
+        !isfinite(reference.position_rad) || !isfinite(reference.speed_rad_s) ||
+        !isfinite(reference.acceleration_rad_s2) ||
+        (settled && (reference.speed_rad_s != 0.0f || reference.acceleration_rad_s2 != 0.0f)))
+    {
+        ++stream->rejected;
+        return false;
+    }
+    uint8_t index = (stream->head + stream->count) % POSITION_STREAM_CAPACITY;
+    stream->points[index] = (PositionStreamPoint){reference, due, master_ms, settled};
+    if (stream->received != 0U)
+    {
+        stream->missing += step - 1U;
+    }
+    ++stream->received;
+    ++stream->count;
+    stream->sequence = sequence;
+    stream->last_ms = master_ms;
+    return true;
+}
+
+#if defined(__CC_ARM) && defined(AT32F456CCU7)
+#pragma pop
+#endif

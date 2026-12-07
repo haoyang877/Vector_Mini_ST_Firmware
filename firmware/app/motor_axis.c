@@ -254,6 +254,27 @@ void MotorAxis_OuterTick(MotorAxis *axis)
     update_outer_loop_encoder_feedback(axis);
     MotorOuterWork work;
     MotorStateMachine_ReadOuterInputs(&axis->state_machine, &work);
+#if BSP_BOARD == BSP_BOARD_AT32F456
+    PositionStream *stream = &axis->outer.stream;
+    MotorStateMachine *machine = &axis->state_machine;
+    if (stream->mode != 0U)
+    {
+        bool allowed = stream->mode == 1U
+                           ? machine->state == MOTOR_STATE_IDLE && !machine->start_pending
+                           : work.allowed && work.motor.control_mode == MOTOR_CONTROL_POSITION &&
+                                 work.motor.fault_code == MOTOR_FAULT_NONE &&
+                                 machine->motion_lease_active && !machine->stop_pending;
+        if (!allowed || stream->epoch != machine->epoch)
+        {
+            stream->mode = 0U;
+            stream->count = 0U;
+        }
+        else
+        {
+            PositionStream_Tick(stream, machine->outer_ticks);
+        }
+    }
+#endif
     if (work.allowed)
     {
         MotorOuterLoop_SlowTick(
@@ -316,6 +337,19 @@ void MotorAxis_OuterTick(MotorAxis *axis)
                                                        .direction = output->params.direction};
     }
     MotorStateMachine_CommitOuterResult(&axis->state_machine, &work);
+#if BSP_BOARD == BSP_BOARD_AT32F456
+    if (stream->mode == 2U && stream->disarming && stream->brake_started &&
+        work.motor.position_target_reached && work.epoch == machine->epoch)
+    {
+        /* 已在自然刹停点持位。将同一静止参考交还原规划器，零位和电流积分均连续。 */
+        machine->drive.motor->position_target_rad = stream->reference.position_rad;
+        axis->outer.plan.state = PLAN_IDLE;
+        axis->outer.stop_shaper.armed = false;
+        axis->outer.stop_shaper.count = 0U;
+        axis->outer.stop_shaper.tail_ticks = 0U;
+        stream->mode = 0U;
+    }
+#endif
 }
 
 void MotorAxis_OuterOverrun(MotorAxis *axis)

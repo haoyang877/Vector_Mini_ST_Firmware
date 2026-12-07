@@ -1,0 +1,146 @@
+#include "app_cyclic.h"
+#include "bsp_system.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+
+static uint32_t s_ms;
+static bool s_phases_off = true;
+static MotorOutputCoordinates s_coordinates = {
+    .output_position_rad = 0.5f, .motor_position_rad = 2.0f, .gear_ratio = 12.0f, .direction = -1};
+uint32_t BspSystem_TimeMs(void)
+{
+    return s_ms;
+}
+uint32_t BspSystem_EnterControlCritical(void)
+{
+    return 0U;
+}
+void BspSystem_ExitControlCritical(uint32_t saved_state)
+{
+    (void)saved_state;
+}
+bool MotorStateMachine_ArePhasesDisabled(const MotorStateMachine *machine)
+{
+    (void)machine;
+    return s_phases_off;
+}
+bool MotorStateMachine_ReadOutputCoordinates(const MotorStateMachine *machine,
+                                             MotorOutputCoordinates *out)
+{
+    (void)machine;
+    *out = s_coordinates;
+    return true;
+}
+
+/* 同一套线路事件喂三个实际角色，包括影子旁路和定位会话坐标变换。 */
+static void test_reference_stream(MotorJointType role, unsigned node)
+{
+    MotorConfiguration config = {0};
+    MotorStateMachine machine = {0};
+    MotorOuterLoop outer = {0};
+    MotorControlState motor = {0};
+    ProtocolEndpoint endpoint = {0};
+    ProtocolCyclicStatus status = {0};
+    MotorAxisPreset preset = {.joint = role};
+    config.device.node_id = node;
+    config.preset = &preset;
+    config.application.axis_profile_valid = true;
+    config.application.axis_profile.maximum_speed_rad_s = 5.0f;
+    config.application.position_maximum_speed_rad_s = 5.0f;
+    config.application.axis_profile.minimum_position_rad = -3.0f;
+    config.application.axis_profile.maximum_position_rad = 3.0f;
+    config.application.position_acceleration_rad_s2 = 5.0f;
+    config.application.position_deceleration_rad_s2 = 5.0f;
+    config.application.position_error_window_rad = 0.001f;
+    machine.drive.outer = &outer;
+    machine.drive.motor = &motor;
+    machine.drive.configuration = &config;
+    machine.state = MOTOR_STATE_IDLE;
+    machine.outer_ticks = 100;
+    AppCyclic_Init(&endpoint, &machine);
+    ProtocolCyclic *service = &endpoint.cyclic;
+    assert(service->control != NULL);
+    assert(service->control(&machine, 2, 21, &status) == PROTOCOL_RESULT_DENIED);
+    assert(service->control(&machine, 1, 21, &status) == PROTOCOL_RESULT_OK);
+    service->sync(&machine, 21, 0xfffffff0U);
+    ProtocolCyclicPoint point = {.session = 21, .sequence = 65535, .execute_tick_ms = 0xfffffff3U};
+    unsigned slot = node - 5;
+    point.axes[slot].position_urad = 1000000;
+    service->point(&machine, &point);
+    service->point(&machine, &point);
+    point.session = 22;
+    service->point(&machine, &point);
+    point.session = 21;
+    point.sequence = 1;
+    point.execute_tick_ms += 2;
+    point.axes[slot].position_urad = 3000000;
+    service->point(&machine, &point);
+    assert(service->control(&machine, 1, 21, &status) == PROTOCOL_RESULT_OK &&
+           status.received == 2 && status.rejected == 2);
+    assert(service->control(&machine, 3, 22, &status) == PROTOCOL_RESULT_DENIED);
+    for (unsigned i = 100; i <= 116; i++)
+    {
+        PositionStream_Tick(&outer.stream, i);
+    }
+    assert(fabsf(outer.stream.reference.position_rad - 2.0f) < 1e-5f);
+    service->control(&machine, 0, 0, &status);
+    assert(status.applied == 1 && status.last_sequence == 65535 && status.missing == 1);
+    PositionStream_Tick(&outer.stream, 120);
+    PositionStream_Tick(&outer.stream, 121);
+    assert(outer.stream.braking);
+    service->control(&machine, 0, 0, &status);
+    assert(status.applied == 2 && status.last_sequence == 1 && status.missing == 2);
+    assert(motor.iq_target_a == 0 && s_phases_off);
+    assert(service->control(&machine, 3, 21, &status) == PROTOCOL_RESULT_OK);
+    assert(service->control(&machine, 1, 21, &status) == PROTOCOL_RESULT_DENIED);
+    s_phases_off = false;
+    machine.state = MOTOR_STATE_RUNNING;
+    machine.motion_lease_active = true;
+    motor.control_mode = MOTOR_CONTROL_POSITION;
+    motor.position_target_reached = true;
+    /* mrad 反馈会把 0.49951 rad 显示为 0.500 rad；使用握手整数可精确接上原参考。 */
+    motor.position_reference_rad = 2.00588f;
+    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_OK);
+    assert(status.captured_reference_output_urad == 499510);
+    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_OK &&
+           status.captured_reference_output_urad == 499510);
+    service->sync(&machine, 22, 0);
+    point = (ProtocolCyclicPoint){.session = 22, .sequence = 42, .execute_tick_ms = 3};
+    point.axes[slot].position_urad = 500000;
+    service->point(&machine, &point);
+    assert(outer.stream.received == 0);
+    point.axes[slot].position_urad = status.captured_reference_output_urad;
+    service->point(&machine, &point);
+    assert(outer.stream.received == 1 &&
+           outer.stream.points[0].reference.position_rad == motor.position_reference_rad);
+    point.sequence++;
+    point.execute_tick_ms++;
+    point.axes[slot].acceleration_urad_s2 = 1000;
+    service->point(&machine, &point);
+    PositionStream_Tick(&outer.stream, 112);
+    PositionStream_Tick(&outer.stream, 114);
+    assert(outer.stream.applied == 1 &&
+           fabsf(outer.stream.reference.acceleration_rad_s2 + 0.006f) < 1e-6f);
+    s_ms = PROTOCOL_MOTION_LEASE_MS;
+    point.sequence++;
+    point.execute_tick_ms++;
+    service->point(&machine, &point);
+    assert(outer.stream.received == 2);
+    assert(service->control(&machine, 3, 22, &status) == PROTOCOL_RESULT_ACCEPTED &&
+           outer.stream.braking);
+    s_ms = 0;
+    s_phases_off = true;
+    preset.joint = MOTOR_JOINT_LIFT;
+    endpoint = (ProtocolEndpoint){0};
+    AppCyclic_Init(&endpoint, &machine);
+    assert(endpoint.cyclic.control == NULL);
+}
+int main(void)
+{
+    test_reference_stream(MOTOR_JOINT_ROLL, 5);
+    test_reference_stream(MOTOR_JOINT_PITCH, 6);
+    test_reference_stream(MOTOR_JOINT_YAW, 7);
+    puts("PASS cyclic session, shadow, future clock, loss, wrap, interpolation, role and lease");
+    return 0;
+}

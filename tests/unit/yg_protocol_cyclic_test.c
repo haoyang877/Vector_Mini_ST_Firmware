@@ -1,0 +1,167 @@
+/* Type 200/201/202 单帧收发、字节序及权限边界。通过装配替身观测路由。 */
+#define CYCLIC_TEST_SESSION 0x12345678UL
+#define CYCLIC_TEST_TICK 0x10203040UL
+
+typedef struct
+{
+    unsigned controls, clocks, points;
+    ProtocolCyclicPoint last;
+} CyclicProbe;
+
+static ProtocolCode cyclic_control_probe(void *context,
+                                         uint8_t operation,
+                                         uint32_t session,
+                                         ProtocolCyclicStatus *status)
+{
+    CyclicProbe *probe = context;
+    assert((operation == PROTOCOL_CYCLIC_ARM_SHADOW || operation == PROTOCOL_CYCLIC_ARM_ACTIVE) &&
+           session == CYCLIC_TEST_SESSION);
+    ++probe->controls;
+    *status = (ProtocolCyclicStatus){.mode = operation,
+                                     .flags = 3U,
+                                     .last_sequence = 65534U,
+                                     .session = session,
+                                     .last_execute_tick_ms = CYCLIC_TEST_TICK,
+                                     .received = 19U,
+                                     .applied = 17U,
+                                     .rejected = 1U,
+                                     .missing = 2U,
+                                     .max_late_us = 250U,
+                                     .captured_reference_output_urad = -123451};
+    return PROTOCOL_RESULT_OK;
+}
+
+static void cyclic_sync_probe(void *context, uint32_t session, uint32_t master_tick_ms)
+{
+    CyclicProbe *probe = context;
+    assert(session == CYCLIC_TEST_SESSION && master_tick_ms == CYCLIC_TEST_TICK - 3U);
+    ++probe->clocks;
+}
+
+static void cyclic_point_probe(void *context, const ProtocolCyclicPoint *point)
+{
+    CyclicProbe *probe = context;
+    ++probe->points;
+    probe->last = *point;
+}
+
+static void cyclic_print_frame(const char *name, const BspCanFrame *frame)
+{
+    printf("CYCLIC %s ", name);
+    for (unsigned i = 0U; i < frame->length; ++i)
+    {
+        printf("%02x", frame->data[i]);
+    }
+    puts("");
+}
+
+static yg_protocol_result_t cyclic_receive(yg_protocol_message_t request, const char *vector)
+{
+    BspCanFrame frame;
+    assert(encode_can_frame(&request, 2U, &frame) == YG_PROTOCOL_OK);
+    if (vector != NULL)
+    {
+        cyclic_print_frame(vector, &frame);
+    }
+    return handle_can_request(&endpoint, &frame);
+}
+
+static void cyclic_expect_error(yg_protocol_message_t request, ProtocolCode code)
+{
+    BspCanFrame reply;
+    yg_protocol_message_t decoded;
+    assert(cyclic_receive(request, NULL) == YG_PROTOCOL_OK);
+    assert(queue_pop(&endpoint.tx_queue, &reply));
+    assert(decode_can_frame(&reply, request.source_node, &decoded) == YG_PROTOCOL_OK);
+    assert(decoded.payload_length == 4U && YgProtocol_ReadU16Le(decoded.payload) == code);
+}
+
+static void cyclic_position_contract(void)
+{
+    assert(test_reset_protocol(5U));
+    CyclicProbe probe = {0};
+    endpoint.cyclic =
+        (ProtocolCyclic){&probe, cyclic_control_probe, cyclic_sync_probe, cyclic_point_probe};
+    uint8_t payload[46] = {PROTOCOL_CYCLIC_ARM_SHADOW};
+    YgProtocol_WriteU32Le(payload + 4U, CYCLIC_TEST_SESSION);
+    yg_protocol_message_t request = {1U,
+                                     YG_PROTOCOL_FLAGS_ACK_REQUEST,
+                                     2U,
+                                     5U,
+                                     PROTOCOL_CYCLIC_CONTROL,
+                                     65532U,
+                                     8U,
+                                     0U,
+                                     payload};
+    cyclic_expect_error(request, PROTOCOL_RESULT_UNSUPPORTED);
+    endpoint.device.capabilities.features |= PROTOCOL_FEATURE_CYCLIC_POSITION;
+    request.source_node = 3U;
+    cyclic_expect_error(request, PROTOCOL_RESULT_FORBIDDEN);
+    request.source_node = 2U;
+    request.payload_length = 7U;
+    cyclic_expect_error(request, PROTOCOL_RESULT_BAD_LENGTH);
+    request.payload_length = 8U;
+    payload[2] = 1U;
+    cyclic_expect_error(request, PROTOCOL_RESULT_BAD_FIELD);
+    payload[2] = 0U;
+    assert(cyclic_receive(request, "arm_shadow") == YG_PROTOCOL_OK);
+    BspCanFrame reply;
+    assert(queue_pop(&endpoint.tx_queue, &reply));
+    cyclic_print_frame("control_reply", &reply);
+    payload[0] = PROTOCOL_CYCLIC_ARM_ACTIVE;
+    request.sequence = 300U;
+    assert(cyclic_receive(request, "arm_active") == YG_PROTOCOL_OK);
+    assert(queue_pop(&endpoint.tx_queue, &reply));
+    cyclic_print_frame("active_reply", &reply);
+    request.sequence = 65532U;
+
+    request.message_type = PROTOCOL_CYCLIC_SYNC;
+    request.flags = 0U;
+    request.destination_node = YG_PROTOCOL_BROADCAST_NODE_ID;
+    ++request.sequence;
+    YgProtocol_WriteU32Le(payload, CYCLIC_TEST_SESSION);
+    YgProtocol_WriteU32Le(payload + 4U, CYCLIC_TEST_TICK - 3U);
+    assert(cyclic_receive(request, "sync") == YG_PROTOCOL_OK);
+    request.message_type = PROTOCOL_CYCLIC_POINT;
+    request.payload_length = sizeof(payload);
+    ++request.sequence;
+    YgProtocol_WriteU32Le(payload + 4U, CYCLIC_TEST_TICK);
+    YgProtocol_WriteU16Le(payload + 8U, 4U);
+    const int32_t values[] = {-90000, 3000, -411, 100000, -7000, 150000, -500000, 0, 0};
+    for (unsigned i = 0U; i < 9U; ++i)
+    {
+        YgProtocol_WriteU32Le(payload + 10U + 4U * i, (uint32_t)values[i]);
+    }
+    assert(cyclic_receive(request, "point") == YG_PROTOCOL_OK);
+    assert(probe.last.sequence == 65534U && probe.last.session == CYCLIC_TEST_SESSION &&
+           probe.last.execute_tick_ms == CYCLIC_TEST_TICK && probe.last.settled_mask == 4U);
+    for (unsigned i = 0U; i < 3U; ++i)
+    {
+        assert(probe.last.axes[i].position_urad == values[3U * i]);
+        assert(probe.last.axes[i].speed_urad_s == values[3U * i + 1U]);
+        assert(probe.last.axes[i].acceleration_urad_s2 == values[3U * i + 2U]);
+    }
+    request.payload_length = 45U;
+    assert(cyclic_receive(request, NULL) != YG_PROTOCOL_OK);
+    request.payload_length = 46U;
+    payload[8] = 8U;
+    assert(cyclic_receive(request, NULL) != YG_PROTOCOL_OK);
+    payload[8] = 0U;
+    request.reserved = 1U;
+    assert(cyclic_receive(request, NULL) != YG_PROTOCOL_OK);
+    request.reserved = 0U;
+    request.flags = YG_PROTOCOL_FLAGS_ACK_REQUEST;
+    assert(cyclic_receive(request, NULL) != YG_PROTOCOL_OK);
+    request.flags = 0U;
+    request.source_node = 3U;
+    assert(cyclic_receive(request, NULL) != YG_PROTOCOL_OK);
+    request.source_node = 2U;
+    request.destination_node = 5U;
+    assert(cyclic_receive(request, NULL) != YG_PROTOCOL_OK);
+    request.destination_node = YG_PROTOCOL_BROADCAST_NODE_ID;
+    request.message_type = PROTOCOL_STOP;
+    assert(cyclic_receive(request, NULL) != YG_PROTOCOL_OK);
+    assert(!queue_count(&endpoint.tx_queue) && probe.controls == 2U && probe.clocks == 1U &&
+           probe.points == 1U);
+    assert(test_reset_protocol(3U));
+}

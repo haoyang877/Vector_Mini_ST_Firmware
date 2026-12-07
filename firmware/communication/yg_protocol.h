@@ -2,6 +2,7 @@
 #define YG_PROTOCOL_H
 
 #include "yg_protocol_common.h"
+#include "yg_protocol_cyclic.h"
 #include "../../shared/protocol/hardware_check_limits.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -27,6 +28,18 @@ typedef enum
 } ProtocolCode;
 
 typedef struct ProtocolEndpoint ProtocolEndpoint;
+
+/** @brief 周期位置服务的前台回调。轴所有者验证会话、时钟、序号、时限及运动准入。 */
+typedef struct
+{
+    void *context;
+    ProtocolCode (*control)(void *context,
+                            uint8_t operation,
+                            uint32_t session,
+                            ProtocolCyclicStatus *status);
+    void (*sync)(void *context, uint32_t session, uint32_t master_tick_ms);
+    void (*point)(void *context, const ProtocolCyclicPoint *point);
+} ProtocolCyclic;
 
 /** @brief 命令回复的载荷；地址、序号和 CAN 发送由 yg_protocol.c 统一处理。 */
 typedef struct
@@ -714,6 +727,7 @@ struct ProtocolEndpoint
     volatile ProtocolReceivedCommand command;
     BootState boot;
     ProtocolMotor motor;
+    ProtocolCyclic cyclic;
     ProtocolHardwareCheck hardware_check;
     ProtocolJobs jobs;
     ProtocolParameters parameters;

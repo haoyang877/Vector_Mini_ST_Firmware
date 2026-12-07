@@ -100,6 +100,14 @@ static void set_motor_target(void *context, const ProtocolCommand *request, Prot
     {
         return;
     }
+#if BSP_BOARD == BSP_BOARD_AT32F456
+    if (adapter->state_machine->drive.outer != NULL &&
+        adapter->state_machine->drive.outer->stream.mode == PROTOCOL_CYCLIC_ARM_ACTIVE)
+    {
+        reply->status = PROTOCOL_BUSY;
+        return;
+    }
+#endif
     /* 线路模式 0 无法受理，零初始化的记录表示尚未收到有效目标。 */
     if (adapter->last_target.mode != 0U)
     {

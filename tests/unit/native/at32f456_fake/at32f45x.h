@@ -65,6 +65,8 @@ extern uint32_t system_core_clock;
 #define CRM_GPIOB_PERIPH_CLOCK 2U
 #define CRM_TMR1_PERIPH_CLOCK 3U
 #define CRM_TMR6_PERIPH_CLOCK 4U
+#define CRM_TMR1_PERIPH_RESET 1U
+#define CRM_TMR6_PERIPH_RESET 6U
 #define CRM_PWC_PERIPH_CLOCK 5U
 #define CRM_CLOCK_SOURCE_HEXT 1U
 #define CRM_CLOCK_SOURCE_PLL 2U
@@ -223,9 +225,10 @@ void gpio_init(gpio_type *gpio, gpio_init_type *pins);
 void gpio_pin_mux_config(gpio_type *gpio, unsigned pin, unsigned mux);
 /**
  * @brief 供离线测试记录或核对SDK调用，不访问硬件。
- * @param timer 模拟定时器寄存器。
+ * @param id 待复位的定时器资源。
+ * @param enabled 置位或解除该外设的复位信号。
  */
-void tmr_reset(tmr_type *timer);
+void crm_periph_reset(unsigned id, unsigned enabled);
 /**
  * @brief 供离线测试记录或核对SDK调用，不访问硬件。
  * @param timer 模拟定时器寄存器。

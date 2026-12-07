@@ -307,15 +307,17 @@ static bool position_cascade_run(PositionCascadeState *state,
         {
             speed_limit_rad_s = config->speed_limit_rad_s;
         }
-        speed_command_rad_s = position_cascade_clamp(config->reference_speed_rad_s +
-                                                         config->position_kp * position_error_rad -
-                                                         config->position_kd * filtered_speed_rad_s,
-                                                     speed_limit_rad_s);
+        speed_command_rad_s = position_cascade_clamp(
+            config->reference_speed_rad_s + config->position_kp * position_error_rad -
+                config->position_kd *
+                    (filtered_speed_rad_s -
+                     (config->cyclic_roll ? config->reference_speed_rad_s : 0.0f)),
+            speed_limit_rad_s);
         float terminal_weight = 0.0f;
         float acceleration_rad_s2 = config->reference_acceleration_rad_s2;
         const float final_error_rad = config->final_target_rad - measured_position_rad;
         const PositionTerminalState *terminal = &state->terminal;
-        if (config->roll_motion_enabled)
+        if (config->roll_motion_enabled && !config->cyclic_roll)
         {
             update_roll_terminal(
                 &state->terminal, config, measured_position_rad, filtered_speed_rad_s);

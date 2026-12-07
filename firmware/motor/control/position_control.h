@@ -26,6 +26,7 @@ typedef struct
     float final_target_rad;
     float reference_acceleration_rad_s2;
     uint16_t measured_position_q15;
+    bool cyclic_roll; /**< 周期参考使用连续位置误差导数和原惯量前馈。 */
     bool roll_motion_enabled;
     bool trajectory_matches_target;
 } PositionCascadeConfig;

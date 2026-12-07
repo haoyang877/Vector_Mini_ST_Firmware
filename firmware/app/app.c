@@ -3,6 +3,7 @@
 #include "app_protocol.h"
 #include "motor_axis.h"
 #include "motor_state_machine.h"
+#include "app_cyclic.h"
 #include "yg_protocol.h"
 
 #include "boot_hw.h"
@@ -190,6 +191,7 @@ void App_Init(AppContext *app)
     app->initialized = true;
     MotorAxis_Init(&app->axis);
     AppProtocol_Init(&app->protocol, &app->endpoint, &app->axis.state_machine);
+    AppCyclic_Init(&app->endpoint, &app->axis.state_machine);
     AppMotorConfiguration_Init(&app->motor_configuration, &app->axis, &app->endpoint);
 
     app->endpoint.parameters = (ProtocolParameters){&app->axis, handle_parameter_request};
@@ -319,6 +321,10 @@ static bool configure_protocol_device_info(AppContext *app)
         capabilities.features |= PROTOCOL_FEATURE_HALL_RAW;
     }
 #endif
+    if (app->endpoint.cyclic.point != NULL)
+    {
+        capabilities.features |= PROTOCOL_FEATURE_CYCLIC_POSITION;
+    }
     if (app->endpoint.hardware_check.handle != NULL)
     {
         capabilities.features |= PROTOCOL_FEATURE_HARDWARE_CHECK;

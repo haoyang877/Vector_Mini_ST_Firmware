@@ -173,6 +173,7 @@ class MotorStateMachineBoundaryTests(unittest.TestCase):
             {p.name for p in module.glob("*.c")},
             {
                 "app.c",
+                "app_cyclic.c",
                 "app_loader.c",
                 "app_protocol.c",
                 "app_motor_configuration.c",

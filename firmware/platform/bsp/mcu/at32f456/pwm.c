@@ -16,7 +16,8 @@ void McuPwm_Init(void)
     {
         crm_periph_clock_enable(BSP_ENCODER_GPIO_CLOCK, TRUE);
     }
-    tmr_reset(MCU_PWM_TIMER);
+    crm_periph_reset(MCU_PWM_RESET, TRUE);
+    crm_periph_reset(MCU_PWM_RESET, FALSE);
     gpio_bits_reset(MCU_PWM_HIGH_PORT,
                     MCU_PWM_A_HIGH_PIN | MCU_PWM_B_HIGH_PIN | MCU_PWM_C_HIGH_PIN);
     gpio_bits_reset(MCU_PWM_LOW_PORT, MCU_PWM_A_LOW_PIN | MCU_PWM_B_LOW_PIN | MCU_PWM_C_LOW_PIN);

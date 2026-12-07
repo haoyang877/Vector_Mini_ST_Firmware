@@ -78,6 +78,10 @@ void AppProtocol_Init(AppProtocol *protocol, ProtocolEndpoint *endpoint, MotorSt
     assert(protocol == &app.protocol && endpoint == &app.endpoint &&
            machine == &app.axis.state_machine);
 }
+void AppCyclic_Init(ProtocolEndpoint *endpoint, MotorStateMachine *machine)
+{
+    assert(endpoint == &app.endpoint && machine == &app.axis.state_machine);
+}
 void AppMotorConfiguration_Init(AppMotorConfiguration *service,
                                 MotorAxis *axis,
                                 ProtocolEndpoint *endpoint)

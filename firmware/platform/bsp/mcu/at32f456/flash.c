@@ -55,7 +55,9 @@ static void lock_if_idle(void)
     }
 }
 
-static bool write_record(const void *record, uint32_t size_bytes)
+/* 此事务仅由 BspFlash_Write 调用；共用栈帧，满足 BSP 间接调用的 64 B 预算。 */
+static inline __attribute__((always_inline)) bool write_record(const void *record,
+                                                               uint32_t size_bytes)
 {
     if (record == NULL || size_bytes == 0U || size_bytes > AT32_PARAM_RAW_BYTES ||
         s_flash_blocked || __get_IPSR() != 0U || __get_PRIMASK() == 0U ||

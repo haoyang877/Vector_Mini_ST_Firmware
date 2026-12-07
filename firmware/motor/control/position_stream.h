@@ -37,7 +37,7 @@ typedef struct
  * @param error_rad 闭环参考与实测电机轴角度之差。
  * @param motor_speed_rad_s 原闭环使用的实测滤波电机轴速度。
  * @param ratio 转子每转动多少弧度对应输出轴转动一弧度，取正值。
- * @return 规划结束且输出轴偏差在 1 mrad、速度在 10 mrad/s 以内时为真。
+ * @return 规划结束且输出轴绝对偏差 ≤0.1°、速度绝对值 ≤10 mrad/s 时为真。
  */
 bool PositionStream_CanTransfer(const PositionOtg *plan,
                                 float expected_rad,

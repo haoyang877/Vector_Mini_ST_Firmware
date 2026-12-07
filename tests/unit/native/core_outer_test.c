@@ -827,7 +827,21 @@ static void check_cyclic_braking(const MotorAxisPreset *preset)
     CHECK(!s_motor.position_target_reached);
     CHECK(PositionStream_CanTransfer(&outer.position_otg, target, target - s_position_rad, 0, 40));
     CHECK(!PositionStream_CanTransfer(&outer.position_otg, target + 0.01f, 0, 0, 40));
-    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target, -0.041f, 0, 40));
+    /* 以各轴对应电机角的最近 binary32 表示测试边界及相邻一格，两侧同样含边界。 */
+    const float ratios[] = {1.0f, 40.0f};
+    for (unsigned i = 0; i < 2U; ++i)
+    {
+        const float ratio = ratios[i];
+        const float edge = (float)(0.1 * 3.14159265358979323846 / 180.0 * ratio);
+        for (int sign = -1; sign <= 1; sign += 2)
+        {
+            CHECK(PositionStream_CanTransfer(
+                &outer.position_otg, target, sign * nextafterf(edge, 0.0f), 0, ratio));
+            CHECK(PositionStream_CanTransfer(&outer.position_otg, target, sign * edge, 0, ratio));
+            CHECK(!PositionStream_CanTransfer(
+                &outer.position_otg, target, sign * nextafterf(edge, INFINITY), 0, ratio));
+        }
+    }
     CHECK(!PositionStream_CanTransfer(&outer.position_otg, target, 0, -0.401f, 40));
     CHECK(!PositionStream_CanTransfer(&outer.position_otg, target, NAN, 0, 40));
     outer.stream = (PositionStream){0};

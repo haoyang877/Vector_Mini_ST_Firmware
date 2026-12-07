@@ -1,6 +1,8 @@
 #include "position_stream.h"
 #include <math.h>
 
+#define POSITION_STREAM_TRANSFER_ANGLE_RAD 0.0017453292519943296f /* 输出轴 0.1°，即 π/1800。 */
+
 bool PositionStream_CanTransfer(const PositionOtg *plan,
                                 float expected_rad,
                                 float error_rad,
@@ -9,7 +11,8 @@ bool PositionStream_CanTransfer(const PositionOtg *plan,
 {
     /* 完成态的 OTG 参考速度、加速度均为零；实际轴允许有限静差，接管仍沿用同一参考。 */
     return plan->finished && plan->target_rad == expected_rad &&
-           fabsf(error_rad) <= 0.001f * ratio && fabsf(motor_speed_rad_s) <= 0.010f * ratio;
+           fabsf(error_rad) <= POSITION_STREAM_TRANSFER_ANGLE_RAD * ratio &&
+           fabsf(motor_speed_rad_s) <= 0.010f * ratio;
 }
 
 void PositionStream_Tick(PositionStream *stream, uint32_t tick)

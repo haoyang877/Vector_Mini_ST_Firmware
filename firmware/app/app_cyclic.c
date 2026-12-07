@@ -178,6 +178,7 @@ static void stream_sync(void *context, uint32_t session, uint32_t master_ms)
 static bool reference_allowed(const MotorStateMachine *machine,
                               const PositionStream *stream,
                               const PositionOtgReference *value,
+                              int32_t output_urad,
                               uint32_t master_ms)
 {
     const MotorApplicationConfig *params = &machine->drive.configuration->application;
@@ -209,8 +210,13 @@ static bool reference_allowed(const MotorStateMachine *machine,
     float quantization = 1.1e-6f * fabsf(stream->scale);
     float rounding =
         4.0f * FLT_EPSILON * (1.0f + fabsf(value->position_rad) + fabsf(old->position_rad));
+    /* 主控规划与整形分别舍入绝对输出角。按两个端点的幅值估计舍入误差，
+     * 前一端点的幅值至多另差一步位移；转换到电机轴后只补偿位置差。 */
+    float wire_magnitude =
+        fabsf((float)output_urad * 1.0e-6f) * fabsf(stream->scale) + max_speed * dt;
+    float wire_rounding = 2.0f * FLT_EPSILON * wire_magnitude;
     return fabsf(value->position_rad - old->position_rad - old->speed_rad_s * dt) <=
-               0.5f * max_accel * dt * dt + quantization + rounding &&
+               0.5f * max_accel * dt * dt + quantization + rounding + wire_rounding &&
            fabsf(value->speed_rad_s - old->speed_rad_s) <= max_accel * dt + quantization &&
            fabsf(value->acceleration_rad_s2 - old->acceleration_rad_s2) <=
                max_accel / POSITION_OTG_ACCEL_RISE_TIME_S * dt + quantization;
@@ -246,7 +252,8 @@ static void stream_point(void *context, const ProtocolCyclicPoint *point)
         if (active &&
             ((stream->received == 0U && axis->position_urad != stream->captured_output_urad) ||
              !active_session_valid(machine) ||
-             !reference_allowed(machine, stream, &ref, point->execute_tick_ms)))
+             !reference_allowed(
+                 machine, stream, &ref, axis->position_urad, point->execute_tick_ms)))
         {
             ++stream->rejected;
         }

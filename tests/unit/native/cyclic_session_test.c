@@ -168,11 +168,80 @@ static void test_reference_stream(MotorJointType role, unsigned node)
     AppCyclic_Init(&endpoint, &machine);
     assert(endpoint.cyclic.control == NULL);
 }
+/* 从已消费的前一条线路参考继续收实际 Type202 槽，保留整数相对原点变换。 */
+static bool accepts_next_yaw(int32_t origin, ProtocolCyclicAxis previous, ProtocolCyclicAxis next)
+{
+    MotorAxisPreset preset = {.joint = MOTOR_JOINT_YAW};
+    MotorConfiguration config = {.preset = &preset, .device = {.node_id = 7}};
+    MotorOuterLoop outer = {0};
+    MotorControlState motor = {.control_mode = MOTOR_CONTROL_POSITION};
+    MotorStateMachine machine = {.state = MOTOR_STATE_RUNNING, .motion_lease_active = true};
+    ProtocolEndpoint endpoint = {0};
+    config.application.axis_profile_valid = true;
+    config.application.axis_profile.minimum_position_rad = -56.0f;
+    config.application.axis_profile.maximum_position_rad = 56.0f;
+    config.application.axis_profile.maximum_speed_rad_s = 41.887f;
+    config.application.position_maximum_speed_rad_s = 41.887f;
+    config.application.position_acceleration_rad_s2 = 41.887f;
+    config.application.position_deceleration_rad_s2 = 41.887f;
+    machine.drive.configuration = &config;
+    machine.drive.outer = &outer;
+    machine.drive.motor = &motor;
+    AppCyclic_Init(&endpoint, &machine);
+    PositionStream *stream = &outer.stream;
+    stream->mode = PROTOCOL_CYCLIC_ARM_ACTIVE;
+    stream->session = 9U;
+    stream->scale = 40.0f;
+    stream->captured_output_urad = origin;
+    PositionStream_Sync(stream, 0, 0);
+    stream->received = 1U;
+    stream->previous.reference = (PositionOtgReference){
+        (float)((int64_t)previous.position_urad - origin) * (1.0e-6f * stream->scale),
+        previous.speed_urad_s * 1.0e-6f * stream->scale,
+        previous.acceleration_urad_s2 * 1.0e-6f * stream->scale};
+    ProtocolCyclicPoint point = {.session = 9U, .sequence = 1U, .execute_tick_ms = 1U};
+    point.axes[2] = next;
+    endpoint.cyclic.point(&machine, &point);
+    return stream->received == 2U && stream->rejected == 0U;
+}
+
+static void test_absolute_position_rounding(void)
+{
+    /* Yaw 负向回零的真实相邻点，局部位置残差 1.778 µrad，v1.13.3 会误拒。 */
+    const int32_t origin = 6283000;
+    ProtocolCyclicAxis prior = {6252910, 233778, -1045452};
+    ProtocolCyclicAxis next = {6253142, 232732, -1045452};
+    assert(accepts_next_yaw(origin, prior, next));
+    assert(accepts_next_yaw(-origin,
+                            (ProtocolCyclicAxis){-6252910, -233778, 1045452},
+                            (ProtocolCyclicAxis){-6253142, -232732, 1045452}));
+    next.position_urad -= 6;
+    assert(!accepts_next_yaw(origin, prior, next));
+    next = (ProtocolCyclicAxis){6253142, 237000, -1045452};
+    assert(!accepts_next_yaw(origin, prior, next));
+    next = (ProtocolCyclicAxis){6253142, 232732, -1000000};
+    assert(!accepts_next_yaw(origin, prior, next));
+    /* 同一残差平移到零附近不再适用整圈的余量。 */
+    assert(!accepts_next_yaw(0,
+                             (ProtocolCyclicAxis){-30090, 233778, -1045452},
+                             (ProtocolCyclicAxis){-29858, 232732, -1045452}));
+    /* 线路两端均可接受静止输出；2 mrad 突跳在最宽的单精度间隔处仍被拒。 */
+    for (int sign = -1; sign <= 1; sign += 2)
+    {
+        int32_t edge = sign < 0 ? INT32_MIN : INT32_MAX;
+        prior = (ProtocolCyclicAxis){edge, 0, 0};
+        assert(accepts_next_yaw(edge, prior, prior));
+        next = (ProtocolCyclicAxis){edge - sign * 2000, 0, 0};
+        assert(!accepts_next_yaw(edge, prior, next));
+    }
+}
+
 int main(void)
 {
     test_reference_stream(MOTOR_JOINT_ROLL, 5);
     test_reference_stream(MOTOR_JOINT_PITCH, 6);
     test_reference_stream(MOTOR_JOINT_YAW, 7);
+    test_absolute_position_rounding();
     puts("PASS cyclic session, shadow, future clock, loss, wrap, interpolation, role and lease");
     return 0;
 }

@@ -3,6 +3,15 @@
 
 #define POSITION_STREAM_TRANSFER_ANGLE_RAD 0.0017453292519943296f /* 输出轴 0.1°，即 π/1800。 */
 
+enum
+{
+    SYNC_NORMAL_TICKS = 4,
+    SYNC_RELOCK_TICKS = 12,
+    SYNC_CONSISTENCY_TICKS = 2,
+    SYNC_CONFIRM_MIN_MS = 25,
+    SYNC_CONFIRM_MAX_MS = 100
+};
+
 bool PositionStream_CanTransfer(const PositionOtg *plan,
                                 float expected_rad,
                                 float error_rad,
@@ -72,22 +81,43 @@ void PositionStream_Sync(PositionStream *stream, uint32_t master_ms, uint32_t ti
 {
     if (stream->synchronized)
     {
-        int32_t elapsed = (int32_t)(master_ms - stream->master_ms);
-        if (elapsed <= 0)
+        int32_t interval = (int32_t)(master_ms - stream->sync_observed_ms);
+        if (interval <= 0)
         {
             return;
         }
-        uint32_t expected = stream->local_tick + (uint32_t)elapsed * POSITION_STREAM_TICKS_PER_MS;
+        uint32_t expected =
+            stream->local_tick + (master_ms - stream->master_ms) * POSITION_STREAM_TICKS_PER_MS;
         int32_t error = (int32_t)(tick - expected);
-        if (error > 4 || error < -4)
+        if (error < -SYNC_RELOCK_TICKS || error > SYNC_RELOCK_TICKS)
         {
+            stream->sync_error_ticks = 0;
             ++stream->rejected;
-            /* 延迟收到的同步不能移动已排队参考。 */
             return;
         }
-        /* 首个锚点定相；已有未来样本时不跳变时基。 */
-        tick = expected + (uint32_t)((error > 0) - (error < 0));
+        int correction = (error > 0) - (error < 0);
+        if (error < -SYNC_NORMAL_TICKS || error > SYNC_NORMAL_TICKS)
+        {
+            int32_t change = error - stream->sync_error_ticks;
+            stream->sync_error_ticks = (int8_t)error;
+            if (interval < SYNC_CONFIRM_MIN_MS || interval > SYNC_CONFIRM_MAX_MS ||
+                change < -SYNC_CONSISTENCY_TICKS || change > SYNC_CONSISTENCY_TICKS)
+            {
+                /* 暂存一次中等偏差，等独立的下一次同步确认，单次接收延迟不改相位。 */
+                stream->sync_observed_ms = master_ms;
+                ++stream->rejected;
+                return;
+            }
+            stream->sync_error_ticks -= (int8_t)correction;
+        }
+        else
+        {
+            stream->sync_error_ticks = 0;
+        }
+        /* 重锁仍只移动未来参考的映射一拍，已排队的执行拍号不变。 */
+        tick = expected + (uint32_t)correction;
     }
+    stream->sync_observed_ms = master_ms;
     stream->master_ms = master_ms;
     stream->local_tick = tick;
     stream->synchronized = true;

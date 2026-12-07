@@ -240,12 +240,105 @@ static void test_absolute_position_rounding(void)
     }
 }
 
+/* 同时跨过两种时标的回绕；重锁只改变新点的时标，已发布的两段插值必须按原拍执行。 */
+static void test_bounded_clock_slew(int phase)
+{
+    const uint32_t master = UINT32_MAX - 70U, local = UINT32_MAX - 300U;
+    const int direction = phase > 0 ? 1 : -1;
+    PositionStream stream = {.mode = PROTOCOL_CYCLIC_ARM_SHADOW};
+    PositionOtgReference reference = {0};
+    PositionStream_Sync(&stream, master, local);
+    PositionStream_Sync(&stream, master + 50U, local + 200U + phase);
+    PositionStream_Sync(&stream, master + 50U, local + 200U);
+    PositionStream_Sync(&stream, master + 49U, local + 196U);
+    assert(stream.master_ms == master && stream.local_tick == local && stream.rejected == 1U);
+
+    uint32_t now = local + 400U + phase;
+    assert(PositionStream_Push(&stream, reference, master + 104U, now, 65535U, true));
+    uint32_t old_due = stream.points[0].tick;
+    PositionStream_Sync(&stream, master + 100U, now);
+    assert(stream.master_ms == master + 100U && stream.local_tick == local + 400U + direction);
+    assert(PositionStream_Push(&stream, reference, master + 105U, now, 0, true));
+    assert(stream.points[0].tick == old_due && old_due == local + 416U);
+    assert(stream.points[1].tick == old_due + 4U + direction);
+    uint32_t last_due = stream.points[1].tick;
+    for (; now != last_due + 2U; ++now)
+    {
+        PositionStream_Tick(&stream, now);
+    }
+    assert(stream.applied == 2U && stream.braking && stream.missing == 1U);
+
+    /* 后续独立同步可渐进消除同一方向的偏移，但不能解除已经触发的断流制动。 */
+    for (int i = 2; i <= direction * phase; ++i)
+    {
+        uint32_t ms = 50U * (uint32_t)(i + 1);
+        PositionStream_Sync(&stream, master + ms, local + 4U * ms + phase);
+        assert(stream.local_tick == local + 4U * ms + i * direction);
+    }
+    assert(!PositionStream_Push(
+        &stream, reference, stream.master_ms + 4U, stream.local_tick, 1, true));
+    assert(stream.braking && stream.applied == 2U && stream.rejected == 2U);
+}
+
+static void test_inconsistent_sync(void)
+{
+    PositionStream stream = {0};
+    PositionStream_Sync(&stream, 0, 0);
+    PositionStream_Sync(&stream, 50, 208);
+    PositionStream_Sync(&stream, 100, 392);
+    PositionStream_Sync(&stream, 150, 613);
+    PositionStream_Sync(&stream, 200, 792);
+    PositionStream_Sync(&stream, 250, 989);
+    PositionStream_Sync(&stream, 251, 993);
+    PositionStream_Sync(&stream, 352, 1397);
+    assert(stream.rejected == 7U && stream.master_ms == 0U && stream.local_tick == 0U);
+    PositionStream_Sync(&stream, 402, 1604);
+    assert(stream.master_ms == 402U && stream.local_tick == 1607U);
+    PositionStream_Sync(&stream, 452, 1800);
+    assert(stream.master_ms == 402U && stream.local_tick == 1607U && stream.rejected == 8U);
+}
+
+static void test_clock_session_isolation(void)
+{
+    MotorAxisPreset preset = {.joint = MOTOR_JOINT_ROLL};
+    MotorConfiguration config = {.device = {.node_id = 5}, .preset = &preset};
+    MotorOuterLoop outer = {0};
+    MotorStateMachine machine = {.state = MOTOR_STATE_IDLE};
+    ProtocolEndpoint endpoint = {0};
+    ProtocolCyclicStatus status = {0};
+    machine.drive.outer = &outer;
+    machine.drive.configuration = &config;
+    AppCyclic_Init(&endpoint, &machine);
+    ProtocolCyclic *service = &endpoint.cyclic;
+    assert(service->control(&machine, 1, 41, &status) == PROTOCOL_RESULT_OK);
+    service->sync(&machine, 41, 0);
+    machine.outer_ticks = 208;
+    service->sync(&machine, 41, 50);
+    machine.outer_ticks = 408;
+    service->sync(&machine, 99, 100);
+    ++machine.epoch;
+    service->sync(&machine, 41, 100);
+    assert(outer.stream.master_ms == 0 && outer.stream.rejected == 3);
+    assert(service->control(&machine, 3, 41, &status) == PROTOCOL_RESULT_OK);
+    assert(service->control(&machine, 1, 42, &status) == PROTOCOL_RESULT_OK);
+    machine.outer_ticks = 1000;
+    service->sync(&machine, 42, 200);
+    machine.outer_ticks = 1208;
+    service->sync(&machine, 42, 250);
+    assert(outer.stream.master_ms == 200 && outer.stream.local_tick == 1000 &&
+           outer.stream.rejected == 1);
+}
+
 int main(void)
 {
     test_reference_stream(MOTOR_JOINT_ROLL, 5);
     test_reference_stream(MOTOR_JOINT_PITCH, 6);
     test_reference_stream(MOTOR_JOINT_YAW, 7);
     test_absolute_position_rounding();
+    test_bounded_clock_slew(12);
+    test_bounded_clock_slew(-12);
+    test_inconsistent_sync();
+    test_clock_session_isolation();
     puts("PASS cyclic session, shadow, future clock, loss, wrap, interpolation, role and lease");
     return 0;
 }

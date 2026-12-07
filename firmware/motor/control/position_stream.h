@@ -26,8 +26,10 @@ typedef struct
     uint16_t sequence;
     uint8_t mode, head, count;
     bool synchronized, braking, brake_started, settled, disarming;
+    int8_t sync_error_ticks;
     float scale, motor_origin_rad;
     int32_t captured_output_urad;
+    uint32_t sync_observed_ms;
 } PositionStream;
 
 /**

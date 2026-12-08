@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "tools/bench"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import five_axis_can_stability as can  # noqa: E402
 import five_axis_jlink as swd  # noqa: E402
+from ports import controlcanfd  # noqa: E402
 from test_device_maintenance import Probe  # noqa: E402
 from upgrade_client import crc8, crc16  # noqa: E402
 
@@ -245,6 +246,7 @@ class FlashGuiTests(unittest.TestCase):
         with (
             patch.dict(sys.modules, {"pylink": self.pylink}),
             patch.object(can, "ControlCanFd", return_value=self.bus),
+            patch.object(controlcanfd, "ControlCanFd", return_value=self.bus),
             patch.object(can.os, "add_dll_directory", return_value=MagicMock(), create=True),
             patch.object(
                 swd, "controlcan_dll_path", return_value=self.directory / "ControlCANFD.dll"

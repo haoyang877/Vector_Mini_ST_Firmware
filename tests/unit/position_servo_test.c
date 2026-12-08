@@ -571,6 +571,45 @@ static void test_roll_zero_current_near_target(float direction)
            output.iq_reference * direction > 0.0f);
 }
 
+static void test_roll_relief_after_late_arrival(float direction)
+{
+    PositionCascadeState state = {0};
+    PositionCascadeConfig value = config();
+    PositionCascadeControlOutput output;
+    value.target_position = 0.0f;
+    value.hold_confirm_ticks = CASCADE_POSITION_LOOP_FREQ / 20U;
+    value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
+    value.roll_motion_enabled = true;
+    value.current_limit_a = 7.0f;
+    value.position_kp = 28.0f;
+
+    /* 先在 0.1 度外停住，再进入 0.04 至 0.08 度之间，仍能缓退高电流。 */
+    const float outside_rad = -direction * 0.0021f;
+    assert(PositionCascade_UpdateControl(&state, &value, outside_rad, 0.0f, &output));
+    state.speed_controller.integral_output = direction * 3.7f;
+    state.speed_controller.output = direction * 3.7f;
+    for (unsigned i = 0; i < CASCADE_POSITION_LOOP_FREQ * 3U / 5U; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, outside_rad, 0.0f, &output));
+    }
+    const float inside_rad = -direction * 0.0011f;
+    assert(PositionCascade_UpdateControl(&state, &value, inside_rad, 0.0f, &output));
+    float previous_a = output.iq_reference;
+    assert(previous_a * direction > 3.7f);
+    for (unsigned i = 1U; i < 11U * CASCADE_POSITION_LOOP_FREQ; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, inside_rad, 0.0f, &output));
+        if (i < CASCADE_POSITION_LOOP_FREQ * 4U / 5U)
+        {
+            assert(output.iq_reference == previous_a);
+        }
+        assert(fabsf(output.iq_reference) <= fabsf(previous_a) + 1e-6f);
+        assert(fabsf(output.iq_reference - previous_a) <= 0.001f);
+        previous_a = output.iq_reference;
+    }
+    assert(output.iq_reference == 0.0f);
+}
+
 /* 已有微动表明轴需要支撑时，仍以原位置保持，不反复卸流。 */
 static void test_roll_loaded_hold(void)
 {
@@ -587,11 +626,12 @@ static void test_roll_loaded_hold(void)
     assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
     state.speed_controller.integral_output = 3.05f;
     state.speed_controller.output = 3.05f;
-    for (unsigned i = 0U; i < 2U * CASCADE_POSITION_LOOP_FREQ; ++i)
+    for (unsigned i = 0U; i < 4U * CASCADE_POSITION_LOOP_FREQ; ++i)
     {
         assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
     }
-    assert(output.iq_reference < 3.0f && output.iq_reference > 0.5f);
+    const float before_drift_a = output.iq_reference;
+    assert(before_drift_a < 1.7f && before_drift_a > 1.4f);
     value.measured_position_q15 = UINT16_MAX - 11U;
     for (unsigned i = 0U; i < CASCADE_POSITION_LOOP_FREQ / 10U; ++i)
     {
@@ -603,12 +643,73 @@ static void test_roll_loaded_hold(void)
         assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
     }
     const float support_a = output.iq_reference;
-    assert(support_a > 0.5f && state.hold_phase == POSITION_CASCADE_HOLD);
+    assert(support_a > before_drift_a && support_a < before_drift_a + 0.67f &&
+           state.hold_phase == POSITION_CASCADE_HOLD);
     for (unsigned i = 0U; i < 3U * CASCADE_POSITION_LOOP_FREQ; ++i)
     {
         assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
         assert(fabsf(output.iq_reference - support_a) < 0.001f && output.target_reached);
     }
+}
+
+static void test_roll_relief_tolerates_encoder_noise(void)
+{
+    PositionCascadeState state = {0};
+    PositionCascadeConfig value = config();
+    PositionCascadeControlOutput output;
+    value.target_position = 0.0f;
+    value.hold_confirm_ticks = CASCADE_POSITION_LOOP_FREQ / 20U;
+    value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
+    value.roll_motion_enabled = true;
+    assert(PositionCascade_UpdateControl(&state, &value, -0.0011f, 0.0f, &output));
+    state.speed_controller.integral_output = 3.05f;
+    state.speed_controller.output = 3.05f;
+    for (unsigned i = 0U; i < 2U * CASCADE_POSITION_LOOP_FREQ; ++i)
+    {
+        const float position_rad = (i % 2U) == 0U ? -0.0011f : -0.00119587f;
+        assert(PositionCascade_UpdateControl(&state, &value, position_rad, 0.0f, &output));
+    }
+    assert(output.iq_reference > 2.4f && output.iq_reference < 2.65f);
+    const float before_pulse_a = output.iq_reference;
+    for (unsigned i = 0U; i < CASCADE_POSITION_LOOP_FREQ * 3U / 1000U; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, -0.00129174f, 0.0f, &output));
+    }
+    for (unsigned i = 0U; i < CASCADE_POSITION_LOOP_FREQ; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, -0.00119587f, 0.0f, &output));
+    }
+    assert(output.iq_reference < before_pulse_a - 0.4f);
+}
+
+static void test_roll_relief_does_not_restore_cut_current(void)
+{
+    PositionCascadeState state = {0};
+    PositionCascadeConfig value = config();
+    PositionCascadeControlOutput output;
+    value.target_position = 0.0f;
+    value.hold_confirm_ticks = CASCADE_POSITION_LOOP_FREQ / 20U;
+    value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
+    value.roll_motion_enabled = true;
+    assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
+    state.speed_controller.integral_output = 3.05f;
+    state.speed_controller.output = 3.05f;
+    for (unsigned i = 0U; i < 2U * CASCADE_POSITION_LOOP_FREQ; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
+    }
+    assert(output.iq_reference > 2.0f && output.iq_reference < 3.0f);
+    assert(PositionCascade_UpdateControlLimited(&state, &value, 0.0f, 0.0f, 0.0f, &output));
+    assert(output.iq_reference == 0.0f);
+    assert(PositionCascade_UpdateControl(&state, &value, -0.0003f, 0.0f, &output));
+    assert(output.iq_reference > 0.0f && output.iq_reference < 0.01f);
+
+    /* 新微小目标也重新确认静稳，避免沿用旧终点的试探进度。 */
+    value.target_position = -0.0002f;
+    value.hold_confirm_ticks = 0U;
+    assert(PositionCascade_UpdateControl(&state, &value, -0.0003f, 0.0f, &output));
+    assert(output.position_reference == value.target_position && output.iq_reference > 0.0f);
+    assert(state.roll_relief_ticks == 0U && state.roll_relief_recovery_a == 0.0f);
 }
 
 int main(void)
@@ -617,7 +718,11 @@ int main(void)
     test_roll_hold_current_relief(-1.90f);
     test_roll_zero_current_near_target(1.0f);
     test_roll_zero_current_near_target(-1.0f);
+    test_roll_relief_after_late_arrival(1.0f);
+    test_roll_relief_after_late_arrival(-1.0f);
     test_roll_loaded_hold();
+    test_roll_relief_tolerates_encoder_noise();
+    test_roll_relief_does_not_restore_cut_current();
     test_roll_speed_window();
     test_roll_braking_and_endpoint(1.0f);
     test_roll_braking_and_endpoint(-1.0f);

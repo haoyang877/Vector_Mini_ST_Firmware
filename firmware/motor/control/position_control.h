@@ -66,10 +66,11 @@ typedef struct
     PositionCascadeHoldPhase hold_phase;
     uint16_t hold_settle_ticks;
     uint16_t roll_relief_ticks; /* UINT16_MAX 表示本终点已发现负载，不再尝试卸流。 */
-    uint16_t roll_guard_ticks;
+    uint16_t roll_relief_drift_ticks;
     float roll_relief_target_rad;
-    float roll_relief_reserve_a; /* 试探前静止积分；识别偏载后改记待缓复的有符号差额。 */
-    float roll_relief_error_rad;
+    float roll_relief_recovery_a; /* 近期主动减流的有符号差额；只在识别偏载后缓复。 */
+    float roll_relief_min_error_rad;
+    float roll_relief_max_error_rad;
     uint16_t loop_count;
     bool configured;
 } PositionCascadeState;

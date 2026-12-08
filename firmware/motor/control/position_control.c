@@ -17,10 +17,14 @@
 #define POSITION_DAMPER_ENTER_RAD 0.0078539816f   /* 0.45 度 */
 #define POSITION_DAMPER_RELEASE_RAD 0.0026179939f /* 0.15 度 */
 #define POSITION_DAMPER_FULL_RAD 0.012217305f     /* 0.70 度 */
-#define ROLL_RELIEF_WINDOW_RAD 0.0006981317f      /* 输出轴 0.04 度；Roll 为直驱。 */
 #define ROLL_RELIEF_QUIET_RAD_S 0.008f
-#define ROLL_ZERO_HOLD_WINDOW_RAD 0.0013962634f /* 输出轴 0.08 度。 */
-#define ROLL_ZERO_HOLD_ENTRY_A 0.25f
+#define ROLL_RELIEF_ENTRY_RAD 0.0013962634f /* 输出轴 0.08 度；Roll 为直驱。 */
+#define ROLL_RELIEF_EXIT_RAD 0.0015707963f  /* 输出轴 0.09 度，给回补留下余量。 */
+#define ROLL_RELIEF_STILL_SPAN_RAD 0.00019f /* 静稳期间允许约两个编码器码的波动。 */
+#define ROLL_RELIEF_DRIFT_RAD 0.000095f     /* 超出已见静态范围约一码。 */
+#define ROLL_RELIEF_DRIFT_CONFIRM_TICKS (CASCADE_POSITION_LOOP_FREQ / 250U) /* 4 ms */
+#define ROLL_RELIEF_LOW_CURRENT_A 0.25f
+#define ROLL_RELIEF_MAX_RECOVERY_A 0.65f
 
 typedef enum
 {
@@ -210,90 +214,94 @@ static void position_cascade_update_hold(PositionCascadeState *state,
     }
 }
 
-/* 锁住试探前能稳定承载的积分。编码器离开原静止位置两码前后即结束试探，
- * 仅在原电流有助于制止偏移时缓复，避免在同一终点反复推过静摩擦。 */
-static RollHoldAction update_roll_hold_relief(PositionCascadeState *state,
-                                              float error_rad,
-                                              float speed_rad_s,
-                                              float previous_iq_a)
+/* 只把退流期间向外的实际偏移用作承载依据。窗外驻留或单次速度扰动重新计时。 */
+static RollHoldAction
+update_roll_hold_relief(PositionCascadeState *state, float error_rad, float speed_rad_s)
 {
     const PositionCascadeConfig *config = &state->config;
-    const float dt_s = config->update_period_s;
-    if (fabsf(config->target_position - state->roll_relief_target_rad) > ROLL_RELIEF_WINDOW_RAD)
-    {
-        state->roll_relief_ticks = 0U;
-        state->roll_guard_ticks = 0U;
-        state->roll_relief_reserve_a = 0.0f;
-    }
-    if (state->roll_relief_ticks == 0U)
-    {
-        state->roll_relief_target_rad = config->target_position;
-    }
     const bool endpoint = config->hold_confirm_ticks != 0U &&
                           config->reference_speed_rad_s == 0.0f &&
                           config->reference_acceleration_rad_s2 == 0.0f;
+    if (!endpoint || config->target_position != state->roll_relief_target_rad)
+    {
+        state->roll_relief_ticks = 0U;
+        state->roll_relief_drift_ticks = 0U;
+        state->roll_relief_target_rad = config->target_position;
+        state->roll_relief_recovery_a = 0.0f;
+    }
+    if (!endpoint)
+    {
+        return ROLL_HOLD_TRACK;
+    }
     const float absolute_error_rad = fabsf(error_rad);
-    const bool stopped = endpoint && fabsf(speed_rad_s) <= ROLL_RELIEF_QUIET_RAD_S;
-    /* 静止但偏离目标时保留支撑积分，停止对本终点的卸流试探。 */
-    if (stopped && state->roll_relief_ticks < CASCADE_POSITION_LOOP_FREQ &&
-        absolute_error_rad > 0.00174532925f)
-    {
-        if (++state->roll_guard_ticks == CASCADE_POSITION_LOOP_FREQ / 2U)
-        {
-            state->roll_relief_ticks = UINT16_MAX;
-            state->roll_relief_reserve_a = 0.0f;
-            return ROLL_HOLD_SUPPORT;
-        }
-    }
-    else
-    {
-        state->roll_guard_ticks = 0U;
-    }
-    const bool low_current = absolute_error_rad <= ROLL_ZERO_HOLD_WINDOW_RAD &&
-                             fabsf(previous_iq_a) <= ROLL_ZERO_HOLD_ENTRY_A;
-    const bool quiet = stopped && (low_current || (state->hold_phase == POSITION_CASCADE_HOLD &&
-                                                   absolute_error_rad <= ROLL_RELIEF_WINDOW_RAD &&
-                                                   state->damper_feedforward_a == 0.0f));
+    const bool quiet =
+        fabsf(speed_rad_s) <= ROLL_RELIEF_QUIET_RAD_S && state->damper_feedforward_a == 0.0f;
     if (state->roll_relief_ticks < CASCADE_POSITION_LOOP_FREQ)
     {
-        state->roll_relief_ticks = quiet ? state->roll_relief_ticks + 1U : 0U;
-        state->roll_relief_reserve_a = state->speed_controller.integral_output;
-        state->roll_relief_error_rad = error_rad;
-    }
-    else if (state->roll_relief_ticks != UINT16_MAX && quiet &&
-             fabsf(error_rad - state->roll_relief_error_rad) < 0.00019f)
-    {
-        if (low_current)
+        if (!quiet || absolute_error_rad > ROLL_RELIEF_ENTRY_RAD || state->current_budget_a == 0.0f)
         {
-            return ROLL_HOLD_UNLOAD;
+            state->roll_relief_ticks = 0U;
         }
-        float take_a = position_cascade_clamp(state->speed_controller.integral_output, 0.5f * dt_s);
-        state->speed_controller.integral_output -= take_a;
-        if (take_a == 0.0f)
+        else
         {
-            state->roll_relief_reserve_a = 0.0f;
-        }
-    }
-    else
-    {
-        if (state->roll_relief_ticks != UINT16_MAX)
-        {
-            state->roll_relief_ticks = UINT16_MAX;
-            state->roll_relief_reserve_a -= state->speed_controller.integral_output;
-            if (state->roll_relief_reserve_a * (error_rad - 0.040f * speed_rad_s) <= 0.0f)
+            const float min_error_rad = fminf(error_rad, state->roll_relief_min_error_rad);
+            const float max_error_rad = fmaxf(error_rad, state->roll_relief_max_error_rad);
+            if (state->roll_relief_ticks == 0U ||
+                max_error_rad - min_error_rad > ROLL_RELIEF_STILL_SPAN_RAD)
             {
-                state->roll_relief_reserve_a = 0.0f;
+                state->roll_relief_min_error_rad = error_rad;
+                state->roll_relief_max_error_rad = error_rad;
+                state->roll_relief_ticks = 1U;
+            }
+            else
+            {
+                state->roll_relief_min_error_rad = min_error_rad;
+                state->roll_relief_max_error_rad = max_error_rad;
+                ++state->roll_relief_ticks;
             }
         }
-        if (endpoint)
-        {
-            float restore_a = position_cascade_clamp(state->roll_relief_reserve_a, 12.0f * dt_s);
-            state->speed_controller.integral_output += restore_a;
-            state->roll_relief_reserve_a -= restore_a;
-        }
-        return endpoint ? ROLL_HOLD_SUPPORT : ROLL_HOLD_TRACK;
     }
-    return ROLL_HOLD_TRACK;
+    else if (state->roll_relief_ticks == CASCADE_POSITION_LOOP_FREQ)
+    {
+        const float drift_rad =
+            error_rad - fminf(fmaxf(error_rad, state->roll_relief_min_error_rad),
+                              state->roll_relief_max_error_rad);
+        const bool moved = fabsf(drift_rad) >= ROLL_RELIEF_DRIFT_RAD;
+        if (quiet && absolute_error_rad <= ROLL_RELIEF_EXIT_RAD)
+        {
+            if (!moved)
+            {
+                state->roll_relief_drift_ticks = 0U;
+                return ROLL_HOLD_UNLOAD;
+            }
+            /* 首个异常码暂停退流，短时跳码结束后可继续试探。 */
+            if (++state->roll_relief_drift_ticks < ROLL_RELIEF_DRIFT_CONFIRM_TICKS)
+            {
+                return ROLL_HOLD_SUPPORT;
+            }
+        }
+        state->roll_relief_drift_ticks = 0U;
+        const float recovery_a = state->roll_relief_recovery_a;
+        if (recovery_a * drift_rad > 0.0f &&
+            recovery_a * (error_rad - 0.040f * speed_rad_s) > 0.0f &&
+            (moved || absolute_error_rad > ROLL_RELIEF_EXIT_RAD))
+        {
+            state->roll_relief_ticks = UINT16_MAX;
+        }
+        else
+        {
+            state->roll_relief_ticks = 0U;
+            state->roll_relief_recovery_a = 0.0f;
+        }
+    }
+    if (state->roll_relief_ticks == UINT16_MAX)
+    {
+        const float restore_a =
+            position_cascade_clamp(state->roll_relief_recovery_a, 24.0f * config->update_period_s);
+        state->speed_controller.integral_output += restore_a;
+        state->roll_relief_recovery_a -= restore_a;
+    }
+    return ROLL_HOLD_SUPPORT;
 }
 
 static bool position_cascade_run(PositionCascadeState *state,
@@ -368,8 +376,7 @@ static bool position_cascade_run(PositionCascadeState *state,
                                     (state->damper_feedforward_a + state->inertia_feedforward_a);
         const RollHoldAction action =
             config->roll_motion_enabled
-                ? update_roll_hold_relief(
-                      state, position_error_rad, filtered_speed_rad_s, previous_iq_a)
+                ? update_roll_hold_relief(state, position_error_rad, filtered_speed_rad_s)
                 : ROLL_HOLD_TRACK;
         const bool support_load = action == ROLL_HOLD_SUPPORT;
         if (!isfinite(speed_command_rad_s - filtered_speed_rad_s))
@@ -392,9 +399,10 @@ static bool position_cascade_run(PositionCascadeState *state,
         }
         PiController *speed_pi = &state->speed_controller;
         const float integral_gain = speed_pi->integral_gain;
-        if (support_load
-                ? fabsf(position_error_rad) <= 0.0015f && fabsf(filtered_speed_rad_s) <= 0.015f
-                : state->hold_phase == POSITION_CASCADE_HOLD)
+        if (action == ROLL_HOLD_UNLOAD ||
+            (support_load
+                 ? fabsf(position_error_rad) <= 0.0015f && fabsf(filtered_speed_rad_s) <= 0.015f
+                 : state->hold_phase == POSITION_CASCADE_HOLD))
         {
             /* 暂停本拍误差积分，保留支撑积分和 PI 的常规配置。 */
             speed_pi->integral_gain = 0.0f;
@@ -403,9 +411,15 @@ static bool position_cascade_run(PositionCascadeState *state,
         if (action == ROLL_HOLD_UNLOAD)
         {
             const float feedforward_a = state->damper_feedforward_a + state->inertia_feedforward_a;
-            const float next_iq_a =
-                previous_iq_a -
-                position_cascade_clamp(previous_iq_a, 0.5f * config->update_period_s);
+            /* 高电流时保留本拍比例纠偏。低电流用连续的总电流斜坡收敛到零。 */
+            const float unload_from_a = fabsf(previous_iq_a) <= ROLL_RELIEF_LOW_CURRENT_A
+                                            ? previous_iq_a
+                                            : iq_reference_a + feedforward_a;
+            const float removed_a =
+                position_cascade_clamp(unload_from_a, 0.5f * config->update_period_s);
+            const float next_iq_a = unload_from_a - removed_a;
+            state->roll_relief_recovery_a = position_cascade_clamp(
+                state->roll_relief_recovery_a + removed_a, ROLL_RELIEF_MAX_RECOVERY_A);
             iq_reference_a =
                 position_cascade_clamp(next_iq_a, state->current_budget_a) - feedforward_a;
         }
@@ -487,7 +501,15 @@ bool PositionCascade_UpdateControlLimited(PositionCascadeState *state,
     state->config = *config;
     state->velocity_filter_alpha = alpha;
     state->configured = true;
-    state->current_budget_a = fminf(available_current_a, config->current_limit_a);
+    const float budget_a = fminf(available_current_a, config->current_limit_a);
+    if (budget_a < state->current_budget_a)
+    {
+        /* 动态额度截去的电流不得变成试探的回补量。 */
+        state->roll_relief_ticks = 0U;
+        state->roll_relief_drift_ticks = 0U;
+        state->roll_relief_recovery_a = 0.0f;
+    }
+    state->current_budget_a = budget_a;
     if (config->damper_current_a == 0.0f)
     {
         state->damper_feedforward_a = 0.0f;

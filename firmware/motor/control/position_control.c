@@ -20,8 +20,9 @@
 #define ROLL_RELIEF_QUIET_RAD_S 0.008f
 #define ROLL_RELIEF_ENTRY_RAD 0.0013962634f /* 输出轴 0.08 度；Roll 为直驱。 */
 #define ROLL_RELIEF_EXIT_RAD 0.0015707963f  /* 输出轴 0.09 度，给回补留下余量。 */
-#define ROLL_RELIEF_STILL_SPAN_RAD 0.00019f /* 静稳期间允许约两个编码器码的波动。 */
-#define ROLL_RELIEF_DRIFT_RAD 0.000095f     /* 超出已见静态范围约一码。 */
+#define ROLL_RELIEF_STILL_SPAN_RAD 0.00029f /* 静稳期间允许三个编码器码的波动。 */
+#define ROLL_RELIEF_ENCODER_STEP_RAD 0.000095f
+#define ROLL_RELIEF_DRIFT_RAD 0.00028f /* 离开固定静稳窗口约三码。 */
 #define ROLL_RELIEF_DRIFT_CONFIRM_TICKS (CASCADE_POSITION_LOOP_FREQ / 250U) /* 4 ms */
 #define ROLL_RELIEF_LOW_CURRENT_A 0.25f
 #define ROLL_RELIEF_MAX_RECOVERY_A 0.65f
@@ -266,15 +267,17 @@ update_roll_hold_relief(PositionCascadeState *state, float error_rad, float spee
         const float drift_rad =
             error_rad - fminf(fmaxf(error_rad, state->roll_relief_min_error_rad),
                               state->roll_relief_max_error_rad);
-        const bool moved = fabsf(drift_rad) >= ROLL_RELIEF_DRIFT_RAD;
-        if (quiet && absolute_error_rad <= ROLL_RELIEF_EXIT_RAD)
+        const float projected_error_rad = error_rad - 0.040f * speed_rad_s;
+        const bool moved = fabsf(drift_rad) >= ROLL_RELIEF_ENCODER_STEP_RAD;
+        if (quiet && absolute_error_rad <= ROLL_RELIEF_EXIT_RAD &&
+            !(moved && fabsf(projected_error_rad) >= ROLL_RELIEF_EXIT_RAD))
         {
-            if (!moved)
+            if (fabsf(drift_rad) < ROLL_RELIEF_DRIFT_RAD)
             {
                 state->roll_relief_drift_ticks = 0U;
                 return ROLL_HOLD_UNLOAD;
             }
-            /* 首个异常码暂停退流，短时跳码结束后可继续试探。 */
+            /* 固定基线排除缓滑被不断吸收，短时跳码结束后可继续试探。 */
             if (++state->roll_relief_drift_ticks < ROLL_RELIEF_DRIFT_CONFIRM_TICKS)
             {
                 return ROLL_HOLD_SUPPORT;
@@ -282,8 +285,7 @@ update_roll_hold_relief(PositionCascadeState *state, float error_rad, float spee
         }
         state->roll_relief_drift_ticks = 0U;
         const float recovery_a = state->roll_relief_recovery_a;
-        if (recovery_a * drift_rad > 0.0f &&
-            recovery_a * (error_rad - 0.040f * speed_rad_s) > 0.0f &&
+        if (recovery_a * drift_rad > 0.0f && recovery_a * projected_error_rad > 0.0f &&
             (moved || absolute_error_rad > ROLL_RELIEF_EXIT_RAD))
         {
             state->roll_relief_ticks = UINT16_MAX;

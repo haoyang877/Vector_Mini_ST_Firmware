@@ -519,6 +519,31 @@ static void test_roll_hold_current_relief(float initial_a, bool cyclic)
            output.position_reference == disturbance_rad);
 }
 
+/* 稳定在 0.057 度到位窗之外、0.08 度试探窗之内时，保留到位判据并退去积分。 */
+static void test_roll_hold_relief_near_target(void)
+{
+    PositionCascadeState state = {0};
+    PositionCascadeConfig value = config();
+    PositionCascadeControlOutput output;
+    const float measured_rad = -0.0012f;
+    value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
+    value.target_position = 0.0f;
+    value.position_error_window = 0.001f;
+    value.hold_confirm_ticks = CASCADE_POSITION_LOOP_FREQ / 20U;
+    value.roll_motion_enabled = true;
+    value.current_limit_a = 7.0f;
+    value.measured_position_q15 = UINT16_MAX - 12U;
+    assert(PositionCascade_UpdateControl(&state, &value, measured_rad, 0.0f, &output));
+    state.speed_controller.integral_output = 3.4f;
+    for (unsigned i = 0U; i < 9U * CASCADE_POSITION_LOOP_FREQ; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, measured_rad, 0.0f, &output));
+        assert(!output.target_reached);
+    }
+    assert(fabsf(state.speed_controller.integral_output) < 0.2f);
+    assert(fabsf(output.iq_reference) < 0.25f);
+}
+
 /* 已有微动表明轴需要支撑时，同一参考从周期流交还普通位置应保留支撑量。 */
 static void test_roll_loaded_hold_handoff(void)
 {
@@ -566,6 +591,7 @@ int main(void)
 {
     test_roll_hold_current_relief(3.05f, false);
     test_roll_hold_current_relief(-1.90f, true);
+    test_roll_hold_relief_near_target();
     test_roll_loaded_hold_handoff();
     test_roll_speed_window_and_terminal();
     test_damper_feedforward_with_current_budget();

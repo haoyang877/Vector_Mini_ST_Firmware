@@ -14,10 +14,11 @@
 #define POSITION_CASCADE_HOLD_EXIT_WINDOW_RATIO 1.5f
 #define POSITION_CASCADE_HOLD_EXIT_SPEED_RAD_S 0.08f
 #define POSITION_DAMPER_PLAN_BLEND_RAD_S 0.04f
-#define POSITION_DAMPER_ENTER_RAD 0.0078539816f   /* 0.45 度 */
-#define POSITION_DAMPER_RELEASE_RAD 0.0026179939f /* 0.15 度 */
-#define POSITION_DAMPER_FULL_RAD 0.012217305f     /* 0.70 度 */
-#define ROLL_RELIEF_WINDOW_RAD 0.0006981317f      /* 输出轴 0.04 度；Roll 为直驱。 */
+#define POSITION_DAMPER_ENTER_RAD 0.0078539816f     /* 0.45 度 */
+#define POSITION_DAMPER_RELEASE_RAD 0.0026179939f   /* 0.15 度 */
+#define POSITION_DAMPER_FULL_RAD 0.012217305f       /* 0.70 度 */
+#define ROLL_RELIEF_TARGET_CHANGE_RAD 0.0006981317f /* 输出轴 0.04 度；Roll 为直驱。 */
+#define ROLL_RELIEF_ENTRY_RAD 0.0013962634f         /* 输出轴 0.08 度。 */
 #define ROLL_RELIEF_QUIET_RAD_S 0.008f
 
 static float position_cascade_clamp(float value, float limit)
@@ -259,7 +260,8 @@ static bool update_roll_hold_relief(PositionCascadeState *state, float error_rad
 {
     const PositionCascadeConfig *config = &state->config;
     const float dt_s = config->update_period_s;
-    if (fabsf(config->target_position - state->roll_relief_target_rad) > ROLL_RELIEF_WINDOW_RAD)
+    if (fabsf(config->target_position - state->roll_relief_target_rad) >
+        ROLL_RELIEF_TARGET_CHANGE_RAD)
     {
         state->roll_relief_ticks = 0U;
         state->roll_guard_ticks = 0U;
@@ -287,8 +289,7 @@ static bool update_roll_hold_relief(PositionCascadeState *state, float error_rad
     {
         state->roll_guard_ticks = 0U;
     }
-    const bool quiet = endpoint && state->hold_phase == POSITION_CASCADE_HOLD &&
-                       fabsf(error_rad) <= ROLL_RELIEF_WINDOW_RAD &&
+    const bool quiet = endpoint && fabsf(error_rad) <= ROLL_RELIEF_ENTRY_RAD &&
                        fabsf(speed_rad_s) <= ROLL_RELIEF_QUIET_RAD_S &&
                        state->damper_feedforward_a == 0.0f;
     if (state->roll_relief_ticks < CASCADE_POSITION_LOOP_FREQ)
@@ -459,9 +460,11 @@ static bool position_cascade_run(PositionCascadeState *state,
             speed_pi->proportional_gain += terminal_weight * (2.0f + 5.0f * moving);
             speed_pi->integral_gain *= terminal->parked ? 0.0f : 1.0f - 0.65f * terminal_weight;
         }
-        if (support_load
-                ? fabsf(position_error_rad) <= 0.0015f && fabsf(filtered_speed_rad_s) <= 0.015f
-                : state->hold_phase == POSITION_CASCADE_HOLD)
+        const bool unloading =
+            config->roll_motion_enabled && state->roll_relief_ticks == CASCADE_POSITION_LOOP_FREQ;
+        if (unloading || (support_load ? fabsf(position_error_rad) <= 0.0015f &&
+                                             fabsf(filtered_speed_rad_s) <= 0.015f
+                                       : state->hold_phase == POSITION_CASCADE_HOLD))
         {
             /* 暂停本拍误差积分，保留支撑积分和 PI 的常规配置。 */
             speed_pi->integral_gain = 0.0f;

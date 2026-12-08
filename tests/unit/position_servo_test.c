@@ -519,6 +519,48 @@ static void test_roll_hold_current_relief(float initial_a, bool cyclic)
            output.position_reference == disturbance_rad);
 }
 
+static void test_roll_zero_current_near_target(float direction, bool cyclic)
+{
+    PositionCascadeState state = {0};
+    PositionCascadeConfig value = config();
+    PositionCascadeControlOutput output;
+    const float position_rad = -direction * 0.0012f;
+    value.target_position = 0.0f;
+    value.hold_confirm_ticks = CASCADE_POSITION_LOOP_FREQ / 20U;
+    value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
+    value.roll_motion_enabled = true;
+    value.cyclic_roll = cyclic;
+    value.trajectory_matches_target = !cyclic;
+    value.current_limit_a = 7.0f;
+    assert(PositionCascade_UpdateControl(&state, &value, position_rad, 0.0f, &output));
+    state.speed_controller.integral_output = direction * 0.15f;
+    state.speed_controller.output = direction * 0.15f;
+    float previous_a = state.speed_controller.output;
+    for (unsigned i = 0U; i < 3U * CASCADE_POSITION_LOOP_FREQ; ++i)
+    {
+        assert(PositionCascade_UpdateControl(&state, &value, position_rad, 0.0f, &output));
+        assert(!output.target_reached && output.position_reference == 0.0f);
+        if (i < CASCADE_POSITION_LOOP_FREQ * 4U / 5U)
+        {
+            assert(fabsf(output.iq_reference) > 0.1f);
+        }
+        if (i >= 2U * CASCADE_POSITION_LOOP_FREQ)
+        {
+            assert(output.iq_reference == 0.0f);
+        }
+        assert(i == 0U || fabsf(output.iq_reference - previous_a) <= 0.001f);
+        previous_a = output.iq_reference;
+    }
+
+    assert(PositionCascade_UpdateControl(&state, &value, 2.0f * position_rad, 0.0f, &output));
+    assert(output.iq_reference * direction > 0.0f);
+    value.final_target_rad = direction * 0.02f;
+    value.target_position = value.final_target_rad;
+    assert(PositionCascade_UpdateControl(&state, &value, position_rad, 0.0f, &output));
+    assert(output.position_reference == value.target_position &&
+           output.iq_reference * direction > 0.0f);
+}
+
 /* 已有微动表明轴需要支撑时，同一参考从周期流交还普通位置应保留支撑量。 */
 static void test_roll_loaded_hold_handoff(void)
 {
@@ -566,6 +608,8 @@ int main(void)
 {
     test_roll_hold_current_relief(3.05f, false);
     test_roll_hold_current_relief(-1.90f, true);
+    test_roll_zero_current_near_target(1.0f, false);
+    test_roll_zero_current_near_target(-1.0f, true);
     test_roll_loaded_hold_handoff();
     test_roll_speed_window_and_terminal();
     test_damper_feedforward_with_current_budget();

@@ -426,7 +426,7 @@ static void test_damper_feedforward_with_current_budget(void)
     assert(output.iq_reference == 0.0f);
 }
 
-static void test_roll_speed_window_and_terminal(void)
+static void test_roll_speed_window(void)
 {
     PositionCascadeState state = {0};
     PositionCascadeConfig value = config();
@@ -449,47 +449,60 @@ static void test_roll_speed_window_and_terminal(void)
     }
     assert(peak_rad_s > 0.0020f && peak_rad_s < 0.0024f);
     assert(fabsf(output.speed_feedback_rad_s) < 1e-7f);
+}
 
-    PositionCascade_Reset(&state);
-    value.trajectory_matches_target = true;
-    value.final_target_rad = 0.3f;
-    value.reference_speed_rad_s = 0.3f;
-    value.reference_acceleration_rad_s2 = -0.7f;
+static void test_roll_braking_and_endpoint(float direction)
+{
+    PositionCascadeState state = {0};
+    PositionCascadeConfig value = config();
+    PositionCascadeControlOutput output;
+    value.roll_motion_enabled = true;
+    value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
+    value.position_kp = 28.0f;
+    value.position_kd = 1.6f;
+    value.target_position = direction * 0.2f;
+    value.reference_speed_rad_s = direction * 0.3f;
+    value.reference_acceleration_rad_s2 = -direction * 0.7f;
     value.damper_current_a = 2.72f;
-    assert(PositionCascade_UpdateControl(&state, &value, 0.2f, 0.3f, &output));
-    assert(state.terminal.direction == 1.0f && state.inertia_feedforward_a < 0.0f);
+    assert(PositionCascade_UpdateControl(
+        &state, &value, value.target_position, value.reference_speed_rad_s, &output));
+    assert(output.speed_reference == value.reference_speed_rad_s);
+    assert(fabsf(state.inertia_feedforward_a -
+                 (0.57f / 0.55f) * value.reference_acceleration_rad_s2) < 1e-6f);
+    assert(PositionCascade_UpdateControl(
+        &state, &value, value.target_position, direction * 0.35f, &output));
+    assert(fabsf(output.speed_reference - direction * 0.22f) < 1e-6f);
 
     value.hold_confirm_ticks = 3U;
-    value.target_position = value.final_target_rad;
+    value.target_position = 0.0f;
     value.reference_speed_rad_s = 0.0f;
     value.reference_acceleration_rad_s2 = 0.0f;
-    for (unsigned i = 0; i < CASCADE_POSITION_LOOP_FREQ / 2U; ++i)
+    const float late_position_rad = -direction * 0.0076f;
+    /* 固定在实测二次加速附近的误差，跨过旧版半秒切换点仍应连续纠偏。 */
+    for (unsigned i = 0; i < CASCADE_POSITION_LOOP_FREQ * 3U / 5U; ++i)
     {
-        assert(PositionCascade_UpdateControlLimited(&state, &value, 0.297f, 0.0f, 0.15f, &output));
+        assert(PositionCascade_UpdateControlLimited(
+            &state, &value, late_position_rad, 0.0f, 0.15f, &output));
+        assert(fabsf(output.speed_reference + value.position_kp * late_position_rad) < 1e-6f);
+        assert(!output.target_reached);
         assert(fabsf(output.iq_reference) <= 0.15f);
     }
-    assert(!state.terminal.parked && !output.target_reached);
-    assert(PositionCascade_UpdateControl(&state, &value, 0.2995f, 0.0f, &output));
-    assert(state.terminal.parked && output.target_reached && output.speed_reference == 0.0f);
-    value.final_target_rad = -0.1f;
-    value.trajectory_matches_target = false;
-    assert(PositionCascade_UpdateControl(&state, &value, 0.2995f, 0.0f, &output));
-    assert(!state.terminal.parked && state.terminal.direction == 0.0f);
+    assert(PositionCascade_UpdateControl(&state, &value, -direction * 0.0005f, 0.0f, &output));
+    assert(output.target_reached && fabsf(output.speed_reference - direction * 0.014f) < 1e-6f);
+    assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
+    assert(output.target_reached && output.speed_reference == 0.0f);
 }
 
 /* 固定反馈隔离积分记忆。负载能否保持还取决于实际角度和速度是否开始变化。 */
-static void test_roll_hold_current_relief(float initial_a, bool cyclic)
+static void test_roll_hold_current_relief(float initial_a)
 {
     PositionCascadeState state = {0};
     PositionCascadeConfig value = config();
     PositionCascadeControlOutput output;
     value.target_position = 0.0f;
-    value.final_target_rad = 0.0f;
     value.hold_confirm_ticks = CASCADE_POSITION_LOOP_FREQ / 20U;
     value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
     value.roll_motion_enabled = true;
-    value.cyclic_roll = cyclic;
-    value.trajectory_matches_target = !cyclic;
     value.current_limit_a = 7.0f;
     value.damper_current_a = 2.72f;
     value.velocity_filter_hz = ROLL_POSITION_VELOCITY_FILTER_HZ;
@@ -519,7 +532,7 @@ static void test_roll_hold_current_relief(float initial_a, bool cyclic)
            output.position_reference == disturbance_rad);
 }
 
-static void test_roll_zero_current_near_target(float direction, bool cyclic)
+static void test_roll_zero_current_near_target(float direction)
 {
     PositionCascadeState state = {0};
     PositionCascadeConfig value = config();
@@ -529,8 +542,6 @@ static void test_roll_zero_current_near_target(float direction, bool cyclic)
     value.hold_confirm_ticks = CASCADE_POSITION_LOOP_FREQ / 20U;
     value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
     value.roll_motion_enabled = true;
-    value.cyclic_roll = cyclic;
-    value.trajectory_matches_target = !cyclic;
     value.current_limit_a = 7.0f;
     assert(PositionCascade_UpdateControl(&state, &value, position_rad, 0.0f, &output));
     state.speed_controller.integral_output = direction * 0.15f;
@@ -554,15 +565,14 @@ static void test_roll_zero_current_near_target(float direction, bool cyclic)
 
     assert(PositionCascade_UpdateControl(&state, &value, 2.0f * position_rad, 0.0f, &output));
     assert(output.iq_reference * direction > 0.0f);
-    value.final_target_rad = direction * 0.02f;
-    value.target_position = value.final_target_rad;
+    value.target_position = direction * 0.02f;
     assert(PositionCascade_UpdateControl(&state, &value, position_rad, 0.0f, &output));
     assert(output.position_reference == value.target_position &&
            output.iq_reference * direction > 0.0f);
 }
 
-/* 已有微动表明轴需要支撑时，同一参考从周期流交还普通位置应保留支撑量。 */
-static void test_roll_loaded_hold_handoff(void)
+/* 已有微动表明轴需要支撑时，仍以原位置保持，不反复卸流。 */
+static void test_roll_loaded_hold(void)
 {
     PositionCascadeState state = {0};
     PositionCascadeConfig value = config();
@@ -571,7 +581,6 @@ static void test_roll_loaded_hold_handoff(void)
     value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
     value.hold_confirm_ticks = CASCADE_POSITION_LOOP_FREQ / 20U;
     value.roll_motion_enabled = true;
-    value.cyclic_roll = true;
     value.current_limit_a = 7.0f;
     value.damper_current_a = 2.72f;
     value.velocity_filter_hz = ROLL_POSITION_VELOCITY_FILTER_HZ;
@@ -595,8 +604,6 @@ static void test_roll_loaded_hold_handoff(void)
     }
     const float support_a = output.iq_reference;
     assert(support_a > 0.5f && state.hold_phase == POSITION_CASCADE_HOLD);
-    value.cyclic_roll = false;
-    value.trajectory_matches_target = true;
     for (unsigned i = 0U; i < 3U * CASCADE_POSITION_LOOP_FREQ; ++i)
     {
         assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.0f, &output));
@@ -606,12 +613,14 @@ static void test_roll_loaded_hold_handoff(void)
 
 int main(void)
 {
-    test_roll_hold_current_relief(3.05f, false);
-    test_roll_hold_current_relief(-1.90f, true);
-    test_roll_zero_current_near_target(1.0f, false);
-    test_roll_zero_current_near_target(-1.0f, true);
-    test_roll_loaded_hold_handoff();
-    test_roll_speed_window_and_terminal();
+    test_roll_hold_current_relief(3.05f);
+    test_roll_hold_current_relief(-1.90f);
+    test_roll_zero_current_near_target(1.0f);
+    test_roll_zero_current_near_target(-1.0f);
+    test_roll_loaded_hold();
+    test_roll_speed_window();
+    test_roll_braking_and_endpoint(1.0f);
+    test_roll_braking_and_endpoint(-1.0f);
     test_damper_feedforward_with_current_budget();
     test_hold_confirmation_and_hysteresis();
     test_hold_limit_and_new_reference();

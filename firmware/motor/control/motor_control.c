@@ -398,13 +398,8 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
     config.current_limit_a = configuration->application.current_limit_a;
     if (config.roll_motion_enabled)
     {
-        config.cyclic_roll = cyclic;
-        config.final_target_rad = cyclic ? reference->position_rad : motor->position_target_rad;
-        config.reference_acceleration_rad_s2 =
-            cyclic ? reference->acceleration_rad_s2 : otg->reference.acceleration_rad_s2;
+        config.reference_acceleration_rad_s2 = reference->acceleration_rad_s2;
         config.measured_position_q15 = position_q15;
-        config.trajectory_matches_target =
-            otg->has_plan && otg->target_rad == config.final_target_rad;
         config.velocity_filter_hz = ROLL_POSITION_VELOCITY_FILTER_HZ;
         config.speed_limit_rad_s = configuration->application.speed_limit_rad_s;
         float torque_per_amp =

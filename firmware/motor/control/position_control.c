@@ -76,50 +76,6 @@ static float update_roll_speed_window(PositionSpeedWindow *window,
     return window->speed_rad_s;
 }
 
-static void update_roll_terminal(PositionTerminalState *terminal,
-                                 const PositionCascadeConfig *config,
-                                 float position_rad,
-                                 float speed_rad_s)
-{
-    if (!config->trajectory_matches_target || terminal->target_rad != config->final_target_rad)
-    {
-        *terminal = (PositionTerminalState){.target_rad = config->final_target_rad};
-    }
-    if (!config->trajectory_matches_target)
-    {
-        return;
-    }
-    const float remaining_rad = terminal->target_rad - position_rad;
-    const float reference_rad_s = config->reference_speed_rad_s;
-    if (terminal->direction == 0.0f &&
-        reference_rad_s * config->reference_acceleration_rad_s2 < -0.004f &&
-        fabsf(reference_rad_s) > 0.12f && fabsf(speed_rad_s) > 0.12f &&
-        remaining_rad * reference_rad_s > 0.0f && speed_rad_s * reference_rad_s > 0.0f)
-    {
-        terminal->direction = copysignf(1.0f, reference_rad_s);
-        terminal->entry_speed_rad_s = fabsf(speed_rad_s);
-        terminal->distance_gain_per_s =
-            terminal->entry_speed_rad_s / fmaxf(0.045f, fabsf(remaining_rad));
-    }
-    if (terminal->direction != 0.0f)
-    {
-        terminal->transition = fminf(1.0f, terminal->transition + config->update_period_s / 0.12f);
-        /* 停车入口不得放宽现有到位窗口。离开窗口后恢复纠偏。 */
-        if (terminal->parked)
-        {
-            terminal->parked =
-                fabsf(remaining_rad) <= fminf(0.00837758f, config->position_error_window * 1.5f) &&
-                fabsf(speed_rad_s) <= 0.035f;
-        }
-        else if (config->hold_confirm_ticks != 0U &&
-                 fabsf(remaining_rad) <= fminf(0.00733038f, config->position_error_window) &&
-                 fabsf(speed_rad_s) < 0.018f)
-        {
-            terminal->parked = true;
-        }
-    }
-}
-
 static void track_current_budget(PositionCascadeState *state)
 {
     PiController *pi = &state->speed_controller;
@@ -137,9 +93,7 @@ static void track_current_budget(PositionCascadeState *state)
 static void update_damper_feedforward(PositionCascadeState *state,
                                       float error_rad,
                                       float speed_rad_s,
-                                      float plan_weight,
-                                      float terminal_weight,
-                                      float final_error_rad)
+                                      float plan_weight)
 {
     const PositionCascadeConfig *config = &state->config;
     const float dt_s = config->update_period_s;
@@ -174,14 +128,6 @@ static void update_damper_feedforward(PositionCascadeState *state,
                          ? 0.0f
                          : config->damper_current_a * (plan_sign * plan_weight * tracking_weight +
                                                        (1.0f - plan_weight) * correction);
-    if (terminal_weight > 0.0f && !holding)
-    {
-        const float terminal_direction = state->terminal.direction;
-        const float assist_a =
-            terminal_direction * config->damper_current_a *
-            smooth_fraction(terminal_direction * final_error_rad / POSITION_DAMPER_FULL_RAD);
-        target_a += terminal_weight * (assist_a - target_a);
-    }
     target_a = position_cascade_clamp(target_a, state->current_budget_a);
     float previous_a = state->damper_feedforward_a;
     float slew_a_s =
@@ -288,7 +234,7 @@ static RollHoldAction update_roll_hold_relief(PositionCascadeState *state,
                           config->reference_acceleration_rad_s2 == 0.0f;
     const float absolute_error_rad = fabsf(error_rad);
     const bool stopped = endpoint && fabsf(speed_rad_s) <= ROLL_RELIEF_QUIET_RAD_S;
-    /* 从未进入卸流窄窗但已静止偏离 0.1 度，需恢复纠偏，不能留在 parked。 */
+    /* 静止但偏离目标时保留支撑积分，停止对本终点的卸流试探。 */
     if (stopped && state->roll_relief_ticks < CASCADE_POSITION_LOOP_FREQ &&
         absolute_error_rad > 0.00174532925f)
     {
@@ -406,12 +352,14 @@ static bool position_cascade_run(PositionCascadeState *state,
         {
             speed_limit_rad_s = config->speed_limit_rad_s;
         }
-        speed_command_rad_s = position_cascade_clamp(
-            config->reference_speed_rad_s + config->position_kp * position_error_rad -
-                config->position_kd *
-                    (filtered_speed_rad_s -
-                     (config->cyclic_roll ? config->reference_speed_rad_s : 0.0f)),
-            speed_limit_rad_s);
+        /* Roll 以同一反馈律跟随巡航、减速和终点。规划速度归零时继续用位置误差纠偏。 */
+        const float damping_speed_rad_s =
+            filtered_speed_rad_s -
+            (config->roll_motion_enabled ? config->reference_speed_rad_s : 0.0f);
+        speed_command_rad_s = position_cascade_clamp(config->reference_speed_rad_s +
+                                                         config->position_kp * position_error_rad -
+                                                         config->position_kd * damping_speed_rad_s,
+                                                     speed_limit_rad_s);
         if (config->hold_confirm_ticks != 0U)
         {
             position_cascade_update_hold(state, position_error_rad, filtered_speed_rad_s);
@@ -424,53 +372,19 @@ static bool position_cascade_run(PositionCascadeState *state,
                       state, position_error_rad, filtered_speed_rad_s, previous_iq_a)
                 : ROLL_HOLD_TRACK;
         const bool support_load = action == ROLL_HOLD_SUPPORT;
-        float terminal_weight = 0.0f;
-        float acceleration_rad_s2 = config->reference_acceleration_rad_s2;
-        const float final_error_rad = config->final_target_rad - measured_position_rad;
-        const PositionTerminalState *terminal = &state->terminal;
-        if (config->roll_motion_enabled && !config->cyclic_roll && !support_load)
-        {
-            update_roll_terminal(
-                &state->terminal, config, measured_position_rad, filtered_speed_rad_s);
-            if (terminal->direction != 0.0f)
-            {
-                terminal_weight = smooth_fraction(terminal->transition);
-                float distance_speed_rad_s = terminal->distance_gain_per_s * final_error_rad;
-                const float limit_rad_s = terminal->direction * final_error_rad < 0.0f
-                                              ? 0.025f
-                                              : terminal->entry_speed_rad_s;
-                const float terminal_speed_rad_s =
-                    terminal->parked ? 0.0f
-                                     : position_cascade_clamp(distance_speed_rad_s, limit_rad_s);
-                speed_command_rad_s = position_cascade_clamp(
-                    speed_command_rad_s +
-                        terminal_weight * (terminal_speed_rad_s - speed_command_rad_s),
-                    speed_limit_rad_s);
-                const float closing_rad_s = fmaxf(0.0f, terminal->direction * filtered_speed_rad_s);
-                const float braking_rad_s2 =
-                    -terminal->direction *
-                    fminf(1.5f, terminal->distance_gain_per_s * closing_rad_s);
-                acceleration_rad_s2 += terminal_weight * (braking_rad_s2 - acceleration_rad_s2);
-            }
-        }
         if (!isfinite(speed_command_rad_s - filtered_speed_rad_s))
         {
             return false;
         }
         if (config->damper_current_a > 0.0f)
         {
-            update_damper_feedforward(state,
-                                      position_error_rad,
-                                      filtered_speed_rad_s,
-                                      plan_weight,
-                                      terminal_weight,
-                                      final_error_rad);
+            update_damper_feedforward(state, position_error_rad, filtered_speed_rad_s, plan_weight);
         }
         if (config->roll_motion_enabled)
         {
             const float remaining_a = state->current_budget_a - fabsf(state->damper_feedforward_a);
-            state->inertia_feedforward_a =
-                position_cascade_clamp((0.57f / 0.55f) * acceleration_rad_s2, remaining_a);
+            state->inertia_feedforward_a = position_cascade_clamp(
+                (0.57f / 0.55f) * config->reference_acceleration_rad_s2, remaining_a);
         }
         if (config->damper_current_a > 0.0f || config->roll_motion_enabled)
         {
@@ -478,13 +392,6 @@ static bool position_cascade_run(PositionCascadeState *state,
         }
         PiController *speed_pi = &state->speed_controller;
         const float integral_gain = speed_pi->integral_gain;
-        const float proportional_gain = speed_pi->proportional_gain;
-        if (terminal_weight > 0.0f)
-        {
-            const float moving = smooth_fraction(fabsf(filtered_speed_rad_s) / 0.035f);
-            speed_pi->proportional_gain += terminal_weight * (2.0f + 5.0f * moving);
-            speed_pi->integral_gain *= terminal->parked ? 0.0f : 1.0f - 0.65f * terminal_weight;
-        }
         if (support_load
                 ? fabsf(position_error_rad) <= 0.0015f && fabsf(filtered_speed_rad_s) <= 0.015f
                 : state->hold_phase == POSITION_CASCADE_HOLD)
@@ -503,7 +410,6 @@ static bool position_cascade_run(PositionCascadeState *state,
                 position_cascade_clamp(next_iq_a, state->current_budget_a) - feedforward_a;
         }
         speed_pi->integral_gain = integral_gain;
-        speed_pi->proportional_gain = proportional_gain;
         if (!isfinite(iq_reference_a))
         {
             return false;
@@ -548,7 +454,7 @@ bool PositionCascade_UpdateControlLimited(PositionCascadeState *state,
         !position_cascade_config_valid(config) ||
         (config->roll_motion_enabled &&
          (config->call_divider != 1U || config->update_period_s != CASCADE_POSITION_LOOP_TS_S ||
-          !isfinite(config->final_target_rad) || !isfinite(config->reference_acceleration_rad_s2))))
+          !isfinite(config->reference_acceleration_rad_s2))))
     {
         return false;
     }
@@ -575,7 +481,6 @@ bool PositionCascade_UpdateControlLimited(PositionCascadeState *state,
     }
     if (state->config.roll_motion_enabled && !config->roll_motion_enabled)
     {
-        state->terminal = (PositionTerminalState){0};
         state->speed_window = (PositionSpeedWindow){0};
         state->inertia_feedforward_a = 0.0f;
     }
@@ -621,7 +526,6 @@ bool PositionCascade_UpdateTargetControl(PositionCascadeState *state,
         position_cascade_reset_hold(state);
     }
     state->config.target_position = target_position;
-    state->config.trajectory_matches_target = false;
     state->config.reference_acceleration_rad_s2 = 0.0f;
     return position_cascade_run(state, measured_position, measured_speed, output);
 }

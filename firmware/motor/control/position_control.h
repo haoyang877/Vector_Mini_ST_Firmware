@@ -23,12 +23,9 @@ typedef struct
     float speed_ki;
     float current_limit_a;
     float damper_current_a; /* 标称阻尼补偿电流，0 关闭。 */
-    float final_target_rad;
     float reference_acceleration_rad_s2;
     uint16_t measured_position_q15;
-    bool cyclic_roll; /**< 周期参考使用连续位置误差导数和原惯量前馈。 */
-    bool roll_motion_enabled;
-    bool trajectory_matches_target;
+    bool roll_motion_enabled; /* Roll 使用速度误差反馈、惯量前馈和终点卸流。 */
 } PositionCascadeConfig;
 
 /* 零初始化从普通跟踪开始。 */
@@ -43,16 +40,6 @@ enum
 {
     POSITION_ROLL_SPEED_WINDOW_MS = 40
 };
-
-typedef struct
-{
-    float target_rad;
-    float direction;
-    float entry_speed_rad_s;
-    float distance_gain_per_s;
-    float transition;
-    bool parked;
-} PositionTerminalState;
 
 typedef struct
 {
@@ -75,7 +62,6 @@ typedef struct
     float damper_assist_direction;
     float damper_assist_speed_rad_s;
     float inertia_feedforward_a;
-    PositionTerminalState terminal;
     PositionSpeedWindow speed_window;
     PositionCascadeHoldPhase hold_phase;
     uint16_t hold_settle_ticks;

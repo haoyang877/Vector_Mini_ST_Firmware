@@ -71,6 +71,7 @@ typedef struct
     float roll_relief_recovery_a; /* 近期主动减流的有符号差额；只在识别偏载后缓复。 */
     float roll_relief_min_error_rad;
     float roll_relief_max_error_rad;
+    float roll_relief_first_drift_rad; /* 第一次越出静稳范围的有符号误差增量。 */
     uint16_t loop_count;
     bool configured;
 } PositionCascadeState;

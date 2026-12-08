@@ -22,8 +22,10 @@
 #define ROLL_RELIEF_EXIT_RAD 0.0015707963f  /* 输出轴 0.09 度，给回补留下余量。 */
 #define ROLL_RELIEF_STILL_SPAN_RAD 0.00029f /* 静稳期间允许三个编码器码的波动。 */
 #define ROLL_RELIEF_ENCODER_STEP_RAD 0.000095f
-#define ROLL_RELIEF_DRIFT_RAD 0.00028f /* 离开固定静稳窗口约三码。 */
+#define ROLL_RELIEF_MAX_PLATEAU_RAD 0.0004f /* 可观察到约四个编码器码的偏移平台。 */
 #define ROLL_RELIEF_DRIFT_CONFIRM_TICKS (CASCADE_POSITION_LOOP_FREQ / 250U) /* 4 ms */
+#define ROLL_RELIEF_PROBE_TICKS (CASCADE_POSITION_LOOP_FREQ * 6U / 1000U)
+#define ROLL_RELIEF_PLATEAU_TICKS (CASCADE_POSITION_LOOP_FREQ * 120U / 1000U)
 #define ROLL_RELIEF_LOW_CURRENT_A 0.25f
 #define ROLL_RELIEF_MAX_RECOVERY_A 0.65f
 
@@ -215,6 +217,14 @@ static void position_cascade_update_hold(PositionCascadeState *state,
     }
 }
 
+static void restore_roll_support(PositionCascadeState *state)
+{
+    const float restore_a = position_cascade_clamp(state->roll_relief_recovery_a,
+                                                   24.0f * state->config.update_period_s);
+    state->speed_controller.integral_output += restore_a;
+    state->roll_relief_recovery_a -= restore_a;
+}
+
 /* 只把退流期间向外的实际偏移用作承载依据。窗外驻留或单次速度扰动重新计时。 */
 static RollHoldAction
 update_roll_hold_relief(PositionCascadeState *state, float error_rad, float speed_rad_s)
@@ -272,14 +282,36 @@ update_roll_hold_relief(PositionCascadeState *state, float error_rad, float spee
         if (quiet && absolute_error_rad <= ROLL_RELIEF_EXIT_RAD &&
             !(moved && fabsf(projected_error_rad) >= ROLL_RELIEF_EXIT_RAD))
         {
-            if (fabsf(drift_rad) < ROLL_RELIEF_DRIFT_RAD)
+            if (!moved)
             {
                 state->roll_relief_drift_ticks = 0U;
                 return ROLL_HOLD_UNLOAD;
             }
-            /* 固定基线排除缓滑被不断吸收，短时跳码结束后可继续试探。 */
-            if (++state->roll_relief_drift_ticks < ROLL_RELIEF_DRIFT_CONFIRM_TICKS)
+            if (state->roll_relief_drift_ticks == 0U ||
+                drift_rad * state->roll_relief_first_drift_rad <= 0.0f)
             {
+                state->roll_relief_first_drift_rad = drift_rad;
+                state->roll_relief_drift_ticks = 0U;
+            }
+            /* 新平台先给有限支撑；继续同向扩展才按真实滑移处理。 */
+            if (fabsf(drift_rad) <= ROLL_RELIEF_MAX_PLATEAU_RAD &&
+                fabsf(drift_rad) <
+                    fabsf(state->roll_relief_first_drift_rad) + ROLL_RELIEF_ENCODER_STEP_RAD)
+            {
+                if (state->roll_relief_drift_ticks >= ROLL_RELIEF_PLATEAU_TICKS)
+                {
+                    return ROLL_HOLD_UNLOAD;
+                }
+                ++state->roll_relief_drift_ticks;
+                if (state->roll_relief_drift_ticks <= ROLL_RELIEF_DRIFT_CONFIRM_TICKS ||
+                    state->roll_relief_drift_ticks >
+                        ROLL_RELIEF_DRIFT_CONFIRM_TICKS + ROLL_RELIEF_PROBE_TICKS ||
+                    state->roll_relief_recovery_a * drift_rad <= 0.0f ||
+                    state->roll_relief_recovery_a * projected_error_rad <= 0.0f)
+                {
+                    return ROLL_HOLD_SUPPORT;
+                }
+                restore_roll_support(state);
                 return ROLL_HOLD_SUPPORT;
             }
         }
@@ -298,10 +330,7 @@ update_roll_hold_relief(PositionCascadeState *state, float error_rad, float spee
     }
     if (state->roll_relief_ticks == UINT16_MAX)
     {
-        const float restore_a =
-            position_cascade_clamp(state->roll_relief_recovery_a, 24.0f * config->update_period_s);
-        state->speed_controller.integral_output += restore_a;
-        state->roll_relief_recovery_a -= restore_a;
+        restore_roll_support(state);
     }
     return ROLL_HOLD_SUPPORT;
 }

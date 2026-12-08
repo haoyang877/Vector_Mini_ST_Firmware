@@ -741,19 +741,13 @@ static void test_roll_relief_slip_margin(float direction, bool approaching_limit
         return;
     }
     const float before_a = direction * output.iq_reference;
-    for (unsigned i = 0U; i < CASCADE_POSITION_LOOP_FREQ / 4U; ++i)
+    for (unsigned i = 0U; i < 2U * CASCADE_POSITION_LOOP_FREQ; ++i)
     {
         assert(PositionCascade_UpdateControl(
             &state, &value, position_rad - direction * 2.0f * count_rad, 0.0f, &output));
     }
-    /* 两码平台上仍继续卸流。第三码外移持续后，使用同一个静稳窗口能识别缓滑。 */
-    assert(direction * output.iq_reference < before_a - 0.10f);
-    for (unsigned i = 1U; i < CASCADE_POSITION_LOOP_FREQ / 250U; ++i)
-    {
-        assert(PositionCascade_UpdateControl(
-            &state, &value, position_rad - direction * 3.0f * count_rad, 0.0f, &output));
-        assert(state.roll_relief_ticks != UINT16_MAX);
-    }
+    /* 两码平台恢复退流，再出现第三码才确认同向移动。 */
+    assert(direction * output.iq_reference < before_a - 0.65f);
     assert(PositionCascade_UpdateControl(
         &state, &value, position_rad - direction * 3.0f * count_rad, 0.0f, &output));
     assert(state.roll_relief_ticks == UINT16_MAX);

@@ -712,7 +712,7 @@ static void test_roll_relief_does_not_restore_cut_current(void)
     assert(state.roll_relief_ticks == 0U && state.roll_relief_recovery_a == 0.0f);
 }
 
-static void test_roll_relief_slip_margin(float direction, bool approaching_limit)
+static void test_roll_relief_slip_margin(float direction, unsigned plateau_counts)
 {
     PositionCascadeState state = {0};
     PositionCascadeConfig value = config();
@@ -722,7 +722,7 @@ static void test_roll_relief_slip_margin(float direction, bool approaching_limit
     value.update_period_s = CASCADE_POSITION_LOOP_TS_S;
     value.roll_motion_enabled = true;
     const float count_rad = 6.2831853072f / 65536.0f;
-    const float resting_error_rad = approaching_limit ? 0.00134f : 0.0010f;
+    const float resting_error_rad = plateau_counts == 0U ? 0.00134f : 0.0007f;
     const float position_rad = -direction * resting_error_rad;
     assert(PositionCascade_UpdateControl(&state, &value, position_rad, 0.0f, &output));
     state.speed_controller.integral_output = direction * 3.05f;
@@ -732,7 +732,7 @@ static void test_roll_relief_slip_margin(float direction, bool approaching_limit
         assert(PositionCascade_UpdateControl(&state, &value, position_rad, 0.0f, &output));
     }
     assert(direction * state.roll_relief_recovery_a > 0.4f);
-    if (approaching_limit)
+    if (plateau_counts == 0U)
     {
         /* 当前误差还在 0.09° 内，一码外移和 40 ms 外推已经越界，立即回补。 */
         assert(PositionCascade_UpdateControl(
@@ -741,15 +741,20 @@ static void test_roll_relief_slip_margin(float direction, bool approaching_limit
         return;
     }
     const float before_a = direction * output.iq_reference;
+    const float plateau_rad = position_rad - direction * plateau_counts * count_rad;
     for (unsigned i = 0U; i < 2U * CASCADE_POSITION_LOOP_FREQ; ++i)
     {
-        assert(PositionCascade_UpdateControl(
-            &state, &value, position_rad - direction * 2.0f * count_rad, 0.0f, &output));
+        /* 编码器跳变在 40 ms 差分测速窗内同时产生一个速度脉冲。 */
+        const float speed_rad_s = i < CASCADE_POSITION_LOOP_FREQ / 25U
+                                      ? -direction * plateau_counts * count_rad / 0.040f
+                                      : 0.0f;
+        assert(PositionCascade_UpdateControl(&state, &value, plateau_rad, speed_rad_s, &output));
+        assert(direction * output.iq_reference < before_a + 0.17f);
     }
-    /* 两码平台恢复退流，再出现第三码才确认同向移动。 */
+    /* 新平台恢复退流，再出现一码才确认同向移动。 */
     assert(direction * output.iq_reference < before_a - 0.65f);
     assert(PositionCascade_UpdateControl(
-        &state, &value, position_rad - direction * 3.0f * count_rad, 0.0f, &output));
+        &state, &value, plateau_rad - direction * count_rad, 0.0f, &output));
     assert(state.roll_relief_ticks == UINT16_MAX);
 }
 
@@ -764,10 +769,12 @@ int main(void)
     test_roll_loaded_hold();
     test_roll_relief_tolerates_encoder_noise();
     test_roll_relief_does_not_restore_cut_current();
-    test_roll_relief_slip_margin(1.0f, false);
-    test_roll_relief_slip_margin(-1.0f, false);
-    test_roll_relief_slip_margin(1.0f, true);
-    test_roll_relief_slip_margin(-1.0f, true);
+    test_roll_relief_slip_margin(1.0f, 2U);
+    test_roll_relief_slip_margin(-1.0f, 2U);
+    test_roll_relief_slip_margin(1.0f, 4U);
+    test_roll_relief_slip_margin(-1.0f, 4U);
+    test_roll_relief_slip_margin(1.0f, 0U);
+    test_roll_relief_slip_margin(-1.0f, 0U);
     test_roll_speed_window();
     test_roll_braking_and_endpoint(1.0f);
     test_roll_braking_and_endpoint(-1.0f);

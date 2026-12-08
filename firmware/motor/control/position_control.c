@@ -18,9 +18,10 @@
 #define POSITION_DAMPER_RELEASE_RAD 0.0026179939f /* 0.15 度 */
 #define POSITION_DAMPER_FULL_RAD 0.012217305f     /* 0.70 度 */
 #define ROLL_RELIEF_QUIET_RAD_S 0.008f
-#define ROLL_RELIEF_ENTRY_RAD 0.0013962634f /* 输出轴 0.08 度；Roll 为直驱。 */
-#define ROLL_RELIEF_EXIT_RAD 0.0015707963f  /* 输出轴 0.09 度，给回补留下余量。 */
-#define ROLL_RELIEF_STILL_SPAN_RAD 0.00029f /* 静稳期间允许三个编码器码的波动。 */
+#define ROLL_RELIEF_PLATEAU_SPEED_RAD_S 0.010f /* 四码台阶在 40 ms 测速窗内约 0.0096 rad/s。 */
+#define ROLL_RELIEF_ENTRY_RAD 0.0013962634f    /* 输出轴 0.08 度；Roll 为直驱。 */
+#define ROLL_RELIEF_EXIT_RAD 0.0015707963f     /* 输出轴 0.09 度，给回补留下余量。 */
+#define ROLL_RELIEF_STILL_SPAN_RAD 0.00029f    /* 静稳期间允许三个编码器码的波动。 */
 #define ROLL_RELIEF_ENCODER_STEP_RAD 0.000095f
 #define ROLL_RELIEF_MAX_PLATEAU_RAD 0.0004f /* 可观察到约四个编码器码的偏移平台。 */
 #define ROLL_RELIEF_DRIFT_CONFIRM_TICKS (CASCADE_POSITION_LOOP_FREQ / 250U) /* 4 ms */
@@ -279,7 +280,9 @@ update_roll_hold_relief(PositionCascadeState *state, float error_rad, float spee
                               state->roll_relief_max_error_rad);
         const float projected_error_rad = error_rad - 0.040f * speed_rad_s;
         const bool moved = fabsf(drift_rad) >= ROLL_RELIEF_ENCODER_STEP_RAD;
-        if (quiet && absolute_error_rad <= ROLL_RELIEF_EXIT_RAD &&
+        const bool plateau_speed = state->damper_feedforward_a == 0.0f &&
+                                   fabsf(speed_rad_s) <= ROLL_RELIEF_PLATEAU_SPEED_RAD_S;
+        if ((quiet || (moved && plateau_speed)) && absolute_error_rad <= ROLL_RELIEF_EXIT_RAD &&
             !(moved && fabsf(projected_error_rad) >= ROLL_RELIEF_EXIT_RAD))
         {
             if (!moved)

@@ -146,20 +146,20 @@ typedef struct
     float weight;           /**< 归一化系数，序列中包括当前样本的权重，合计为一。 */
 } PositionStopShaperTap;
 
-/** @brief Yaw 4.42 Hz、阻尼比 0.04 的 ZVD；零延迟权重由差值形式隐含。 */
-static const PositionStopShaperTap s_yaw_stop_taps[] = {
-    {YAW_STOP_SHAPER_HALF_SAMPLES, 0.4980320f}, {2U * YAW_STOP_SHAPER_HALF_SAMPLES, 0.2195892f}};
+/** @brief Yaw 4.3 Hz 单模态 ZVD；零延迟样本的权重由当前参考的差值形式隐含。 */
+static const PositionStopShaperTap s_yaw_stop_taps[] = {{YAW_STOP_SHAPER_HALF_SAMPLES, 0.5f},
+                                                        {2U * YAW_STOP_SHAPER_HALF_SAMPLES, 0.25f}};
 
-/** @brief Pitch 保留 2.75 Hz 低频 ZVD，叠加 7.30 Hz、阻尼比 0.04 的高频 ZVD。 */
+/** @brief Pitch 2.75 Hz 和 7.5 Hz 的 ZVD 卷积；抽头按延迟递增。 */
 static const PositionStopShaperTap s_pitch_stop_taps[] = {
-    {PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.1245117f},
-    {2U * PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.0549011f},
-    {PITCH_STOP_SHAPER_LOW_HALF_SAMPLES, 0.1411896f},
-    {PITCH_STOP_SHAPER_LOW_HALF_SAMPLES + PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.2489929f},
-    {PITCH_STOP_SHAPER_LOW_HALF_SAMPLES + 2U * PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.1097870f},
-    {2U * PITCH_STOP_SHAPER_LOW_HALF_SAMPLES, 0.0706024f},
-    {2U * PITCH_STOP_SHAPER_LOW_HALF_SAMPLES + PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.1245117f},
-    {POSITION_STOP_SHAPER_MAX_DELAY_SAMPLES, 0.0549011f}};
+    {PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.125f},
+    {2U * PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.0625f},
+    {PITCH_STOP_SHAPER_LOW_HALF_SAMPLES, 0.125f},
+    {PITCH_STOP_SHAPER_LOW_HALF_SAMPLES + PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.25f},
+    {PITCH_STOP_SHAPER_LOW_HALF_SAMPLES + 2U * PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.125f},
+    {2U * PITCH_STOP_SHAPER_LOW_HALF_SAMPLES, 0.0625f},
+    {2U * PITCH_STOP_SHAPER_LOW_HALF_SAMPLES + PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.125f},
+    {POSITION_STOP_SHAPER_MAX_DELAY_SAMPLES, 0.0625f}};
 
 /**
  * @brief 从外环独占的延迟线读取指定年龄的样本。

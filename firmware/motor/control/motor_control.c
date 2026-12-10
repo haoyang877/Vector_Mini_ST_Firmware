@@ -34,6 +34,7 @@ static float position_mode_maximum_speed(const MotorConfiguration *configuration
 
 #define ROLL_HOLD_CONFIRM_TICKS (CASCADE_POSITION_LOOP_FREQ / 20U) /* 50 ms */
 #define MIT_BRAKE_REVERSAL_S 0.040f
+#define MIT_DAMPING_FILTER_HZ 15.0f
 
 bool MotorOuterLoop_TakePositionPlan(MotorOuterLoop *outer, MotorPositionPlan *work)
 {
@@ -573,13 +574,19 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
             outer->ready = false;
             return;
         }
+        /* 连续测速的高频分量进入 D 项会放大电流换向。沿用位置外环已有速度状态，
+         * 只滤波 MIT 的阻尼反馈，制动及到位判断继续使用原始速度。 */
+        const float filter_ratio = _2PI * MIT_DAMPING_FILTER_HZ * CASCADE_POSITION_LOOP_TS_S;
+        float filtered_rad_s = m->position_velocity_filtered_rad_s;
+        UTILS_LP_FAST(filtered_rad_s, velocity, filter_ratio / (1.0f + filter_ratio));
+        const float stationary_speed_rad_s = 0.01f * fabsf(stream->scale);
         float requested_a = stream->kp_a_rad * (reference_rad - output_equivalent_rad) +
-                            stream->kd_a_rad_s * (stream->reference.speed_rad_s - velocity) +
+                            stream->kd_a_rad_s * (stream->reference.speed_rad_s - filtered_rad_s) +
                             stream->iq_per_nm * stream->feedforward_nm;
         float current_limit_a = configuration->application.current_limit_a;
         float slew_a = stream->slew_a_per_tick;
         /* 制动方向的电流变化可以更快，避免旧驱动力矩在换向时继续加速。 */
-        if (fabsf(velocity) > 0.01f * fabsf(stream->scale) &&
+        if (fabsf(velocity) > stationary_speed_rad_s &&
             (requested_a - m->iq_target_a) * velocity < 0.0f)
         {
             slew_a =
@@ -590,18 +597,18 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         float high = m->iq_target_a + slew_a;
         m->id_target_a = 0.0f;
         m->iq_target_a =
-            fminf(fmaxf(fminf(fmaxf(requested_a, low), high), -current_limit_a), current_limit_a);
+            Math_Constrain(fminf(fmaxf(requested_a, low), high), -current_limit_a, current_limit_a);
         /* 持续跟踪实际输出，使断流刹停可以接回已配置的速度积分器。 */
         PiController_TrackOutput(&outer->cascade.speed_controller, m->iq_target_a);
         m->position_reference_rad = reference_rad;
         m->speed_ramped_rad_s = stream->reference.speed_rad_s;
-        m->position_velocity_filtered_rad_s = velocity;
+        m->position_velocity_filtered_rad_s = filtered_rad_s;
         m->position_trajectory_speed_rad_s = stream->reference.speed_rad_s;
         m->position_trajectory_acceleration_rad_s2 = 0.0f;
         m->position_target_reached =
             stream->settled &&
             fabsf(reference_rad - output_equivalent_rad) <= 0.0017453293f * fabsf(stream->scale) &&
-            fabsf(velocity) <= 0.01f * fabsf(stream->scale);
+            fabsf(velocity) <= stationary_speed_rad_s;
         outer->ready = true;
         return;
     }

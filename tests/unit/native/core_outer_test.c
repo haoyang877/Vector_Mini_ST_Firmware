@@ -792,6 +792,41 @@ static void check_roll_sustained_phase_current(void)
 
 /** @brief 执行单项核心组合合同；失败返回非零，不接触硬件。 */
 #if BSP_BOARD == BSP_BOARD_AT32F456
+/** @brief MIT 阻尼低通衰减测速阶跃，稳态保持原系数且不会提前判定到位。 */
+static void check_mit_damping_filter(void)
+{
+    setup(MOTOR_CONTROL_POSITION);
+    s_configuration.application.axis_profile.minimum_position_rad = -2.0f;
+    s_configuration.application.axis_profile.maximum_position_rad = 2.0f;
+    tick();
+    outer.stream = (PositionStream){
+        .mode = PROTOCOL_CYCLIC_ARM_MIT,
+        .applied = 1U,
+        .reference = {.position_rad = s_position_rad},
+        .settled = true,
+        .scale = 1.0f,
+        .measured_output_rad = s_position_rad,
+        .kd_a_rad_s = 1.0f,
+        .slew_a_per_tick = 1.0f,
+    };
+    s_speed_rad_s = 0.2f;
+    tick();
+    CHECK(s_motor.iq_target_a < 0.0f && s_motor.iq_target_a > -0.01f);
+    CHECK(!s_motor.position_target_reached);
+    for (unsigned i = 0U; i < 280U; ++i)
+    {
+        tick();
+    }
+    CHECK(fabsf(s_motor.iq_target_a + 0.2f) < 0.001f);
+    s_speed_rad_s = 0.0f;
+    for (unsigned i = 0U; i < 280U; ++i)
+    {
+        tick();
+    }
+    CHECK(fabsf(s_motor.iq_target_a) < 0.001f && s_motor.position_target_reached);
+    outer.stream = (PositionStream){0};
+}
+
 static void check_mit_brake_current(void)
 {
     for (int direction = -1; direction <= 1; direction += 2)
@@ -927,6 +962,7 @@ int main(int argc, char **argv)
         static const MotorAxisPreset s_yaw = {.joint = MOTOR_JOINT_YAW};
         static const MotorAxisPreset s_roll = {.joint = MOTOR_JOINT_ROLL};
         check_mit_brake_current();
+        check_mit_damping_filter();
         check_cyclic_braking(&s_roll);
         check_cyclic_braking(&s_pitch);
         check_cyclic_braking(&s_yaw);

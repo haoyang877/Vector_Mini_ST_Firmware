@@ -338,7 +338,8 @@ void AppCyclic_PublishMit(ProtocolEndpoint *endpoint, MotorStateMachine *machine
     PositionStream *stream = &machine->drive.outer->stream;
     uint32_t mask = BspSystem_EnterControlCritical();
     uint32_t age = machine->outer_ticks - stream->previous.tick;
-    uint32_t slot = (uint32_t)endpoint->node_id - 5U;
+    /* 外环更新在提交结果时递增 outer_ticks，前台看到的首个可发送拍为 1。 */
+    uint32_t slot = (uint32_t)endpoint->node_id - 4U;
     if (stream->mode != PROTOCOL_CYCLIC_ARM_MIT || !stream->feedback_pending || stream->braking ||
         age != slot)
     {

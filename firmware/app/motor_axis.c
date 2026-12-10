@@ -281,10 +281,19 @@ void MotorAxis_OuterTick(MotorAxis *axis)
                                                   : NAN;
                 if (stream->applied != applied)
                 {
-                    stream->feedback_pending = true;
-                    stream->feedback_output_rad = stream->measured_output_rad;
-                    stream->feedback_output_speed_rad_s =
-                        axis->rotor_encoder.mechanical_velocity_continuous_rad_s / stream->scale;
+                    unsigned head = stream->feedback_head;
+                    stream->feedback[head] = (PositionStreamFeedback){
+                        .tick = machine->outer_ticks,
+                        .master_ms = stream->applied_ms,
+                        .position_rad = stream->measured_output_rad,
+                        .speed_rad_s = axis->rotor_encoder.mechanical_velocity_continuous_rad_s /
+                                       stream->scale,
+                    };
+                    stream->feedback_head ^= 1U;
+                    if (stream->feedback_count < 2U)
+                    {
+                        ++stream->feedback_count;
+                    }
                 }
             }
         }

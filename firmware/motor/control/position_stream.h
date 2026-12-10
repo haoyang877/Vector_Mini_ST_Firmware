@@ -18,6 +18,13 @@ typedef struct
     float feedforward_nm;
 } PositionStreamPoint;
 
+/** @brief 同一执行拍的反馈，外环写入，前台按槽发出。 */
+typedef struct
+{
+    uint32_t tick, master_ms;
+    float position_rad, speed_rad_s;
+} PositionStreamFeedback;
+
 typedef struct
 {
     PositionStreamPoint points[POSITION_STREAM_CAPACITY], previous;
@@ -32,9 +39,9 @@ typedef struct
     int32_t captured_output_urad;
     uint32_t sync_observed_ms;
     float feedforward_nm, kp_a_rad, kd_a_rad_s, iq_per_nm, slew_a_per_tick, measured_output_rad;
-    float feedback_output_rad, feedback_output_speed_rad_s;
     int32_t captured_iq_ma;
-    bool feedback_pending;
+    PositionStreamFeedback feedback[2];
+    uint8_t feedback_head, feedback_count;
 } PositionStream;
 
 /**

@@ -337,20 +337,22 @@ void AppCyclic_PublishMit(ProtocolEndpoint *endpoint, MotorStateMachine *machine
 #if BSP_BOARD == BSP_BOARD_AT32F456
     PositionStream *stream = &machine->drive.outer->stream;
     uint32_t mask = BspSystem_EnterControlCritical();
-    uint32_t age = machine->outer_ticks - stream->previous.tick;
+    unsigned index = (stream->feedback_head - stream->feedback_count) & 1U;
+    const PositionStreamFeedback *feedback = &stream->feedback[index];
+    uint32_t age = machine->outer_ticks - feedback->tick;
     /* 外环更新在提交结果时递增 outer_ticks，前台看到的首个可发送拍为 1。 */
     uint32_t slot = (uint32_t)endpoint->node_id - 4U;
-    if (stream->mode != PROTOCOL_CYCLIC_ARM_MIT || !stream->feedback_pending || stream->braking ||
-        age != slot)
+    if (stream->mode != PROTOCOL_CYCLIC_ARM_MIT || stream->feedback_count == 0U ||
+        stream->braking || age < slot)
     {
         BspSystem_ExitControlCritical(mask);
         return;
     }
-    stream->feedback_pending = false;
-    uint32_t sample = stream->applied_ms;
+    --stream->feedback_count;
+    uint32_t sample = feedback->master_ms;
     uint32_t session = stream->session;
-    float q = stream->feedback_output_rad;
-    float v = stream->feedback_output_speed_rad_s;
+    float q = feedback->position_rad;
+    float v = feedback->speed_rad_s;
     float budget = machine->drive.configuration->application.current_limit_a;
     BspSystem_ExitControlCritical(mask);
 

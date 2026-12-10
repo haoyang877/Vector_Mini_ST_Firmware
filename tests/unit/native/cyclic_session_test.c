@@ -152,7 +152,7 @@ static void test_reference_stream(MotorJointType role, unsigned node)
            outer.stream.points[0].reference.position_rad == motor.position_reference_rad);
     point.sequence++;
     point.execute_tick_ms++;
-    point.axes[slot].acceleration_urad_s2 = 1000;
+    point.axes[slot].dynamics.acceleration_urad_s2 = 1000;
     service->point(&machine, &point);
     PositionStream_Tick(&outer.stream, 112);
     PositionStream_Tick(&outer.stream, 114);
@@ -202,7 +202,7 @@ static bool accepts_next_yaw(int32_t origin, ProtocolCyclicAxis previous, Protoc
     stream->previous.reference = (PositionOtgReference){
         (float)((int64_t)previous.position_urad - origin) * (1.0e-6f * stream->scale),
         previous.speed_urad_s * 1.0e-6f * stream->scale,
-        previous.acceleration_urad_s2 * 1.0e-6f * stream->scale};
+        previous.dynamics.acceleration_urad_s2 * 1.0e-6f * stream->scale};
     ProtocolCyclicPoint point = {.session = 9U, .sequence = 1U, .execute_tick_ms = 1U};
     point.axes[2] = next;
     endpoint.cyclic.point(&machine, &point);
@@ -213,29 +213,29 @@ static void test_absolute_position_rounding(void)
 {
     /* Yaw 负向回零的真实相邻点，局部位置残差 1.778 µrad，v1.13.3 会误拒。 */
     const int32_t origin = 6283000;
-    ProtocolCyclicAxis prior = {6252910, 233778, -1045452};
-    ProtocolCyclicAxis next = {6253142, 232732, -1045452};
+    ProtocolCyclicAxis prior = {6252910, 233778, {-1045452}};
+    ProtocolCyclicAxis next = {6253142, 232732, {-1045452}};
     assert(accepts_next_yaw(origin, prior, next));
     assert(accepts_next_yaw(-origin,
-                            (ProtocolCyclicAxis){-6252910, -233778, 1045452},
-                            (ProtocolCyclicAxis){-6253142, -232732, 1045452}));
+                            (ProtocolCyclicAxis){-6252910, -233778, {1045452}},
+                            (ProtocolCyclicAxis){-6253142, -232732, {1045452}}));
     next.position_urad -= 6;
     assert(!accepts_next_yaw(origin, prior, next));
-    next = (ProtocolCyclicAxis){6253142, 237000, -1045452};
+    next = (ProtocolCyclicAxis){6253142, 237000, {-1045452}};
     assert(!accepts_next_yaw(origin, prior, next));
-    next = (ProtocolCyclicAxis){6253142, 232732, -1000000};
+    next = (ProtocolCyclicAxis){6253142, 232732, {-1000000}};
     assert(!accepts_next_yaw(origin, prior, next));
     /* 同一残差平移到零附近不再适用整圈的余量。 */
     assert(!accepts_next_yaw(0,
-                             (ProtocolCyclicAxis){-30090, 233778, -1045452},
-                             (ProtocolCyclicAxis){-29858, 232732, -1045452}));
+                             (ProtocolCyclicAxis){-30090, 233778, {-1045452}},
+                             (ProtocolCyclicAxis){-29858, 232732, {-1045452}}));
     /* 线路两端均可接受静止输出；2 mrad 突跳在最宽的单精度间隔处仍被拒。 */
     for (int sign = -1; sign <= 1; sign += 2)
     {
         int32_t edge = sign < 0 ? INT32_MIN : INT32_MAX;
-        prior = (ProtocolCyclicAxis){edge, 0, 0};
+        prior = (ProtocolCyclicAxis){edge, 0, {0}};
         assert(accepts_next_yaw(edge, prior, prior));
-        next = (ProtocolCyclicAxis){edge - sign * 2000, 0, 0};
+        next = (ProtocolCyclicAxis){edge - sign * 2000, 0, {0}};
         assert(!accepts_next_yaw(edge, prior, next));
     }
 }
@@ -254,11 +254,11 @@ static void test_bounded_clock_slew(int phase)
     assert(stream.master_ms == master && stream.local_tick == local && stream.rejected == 1U);
 
     uint32_t now = local + 400U + phase;
-    assert(PositionStream_Push(&stream, reference, master + 104U, now, 65535U, true));
+    assert(PositionStream_Push(&stream, reference, master + 104U, now, 65535U, true, 0.0f));
     uint32_t old_due = stream.points[0].tick;
     PositionStream_Sync(&stream, master + 100U, now);
     assert(stream.master_ms == master + 100U && stream.local_tick == local + 400U + direction);
-    assert(PositionStream_Push(&stream, reference, master + 105U, now, 0, true));
+    assert(PositionStream_Push(&stream, reference, master + 105U, now, 0, true, 0.0f));
     assert(stream.points[0].tick == old_due && old_due == local + 416U);
     assert(stream.points[1].tick == old_due + 4U + direction);
     uint32_t last_due = stream.points[1].tick;
@@ -276,8 +276,42 @@ static void test_bounded_clock_slew(int phase)
         assert(stream.local_tick == local + 4U * ms + i * direction);
     }
     assert(!PositionStream_Push(
-        &stream, reference, stream.master_ms + 4U, stream.local_tick, 1, true));
+        &stream, reference, stream.master_ms + 4U, stream.local_tick, 1, true, 0.0f));
     assert(stream.braking && stream.applied == 2U && stream.rejected == 2U);
+}
+
+yg_protocol_result_t Protocol_QueueMessage(ProtocolEndpoint *endpoint,
+                                           const yg_protocol_message_t *message,
+                                           uint8_t priority)
+{
+    (void)endpoint;
+    (void)message;
+    (void)priority;
+    return YG_PROTOCOL_OK;
+}
+
+static void test_mit_feedback_and_watchdog(void)
+{
+    PositionStream stream = {.mode = PROTOCOL_CYCLIC_ARM_MIT};
+    PositionOtgReference reference = {.speed_rad_s = 2.0f};
+    PositionStream_Sync(&stream, 100U, 1000U);
+    assert(PositionStream_Push(&stream, reference, 101U, 1000U, 1U, false, -0.5f));
+    assert(PositionStream_Push(&stream, reference, 102U, 1000U, 2U, false, 0.5f));
+    PositionStream_Tick(&stream, 1004U);
+    assert(stream.applied == 1U && stream.feedforward_nm == -0.5f);
+    PositionStream_Tick(&stream, 1006U);
+    assert(stream.feedforward_nm == 0.0f);
+    PositionStream_Tick(&stream, 1008U);
+    assert(stream.applied == 2U && stream.feedforward_nm == 0.5f);
+    for (uint32_t now = 1009U; now < 1068U; ++now)
+    {
+        PositionStream_Tick(&stream, now);
+        assert(!stream.braking);
+    }
+    assert(fabsf(stream.reference.position_rad - 0.004f) < 1.0e-6f);
+    assert(PositionStream_Push(&stream, reference, 117U, 1067U, 17U, false, 0.7f));
+    PositionStream_Tick(&stream, 1068U);
+    assert(stream.braking && stream.disarming && stream.applied == 2U && stream.count == 0U);
 }
 
 static void test_inconsistent_sync(void)
@@ -338,6 +372,7 @@ int main(void)
     test_bounded_clock_slew(12);
     test_bounded_clock_slew(-12);
     test_inconsistent_sync();
+    test_mit_feedback_and_watchdog();
     test_clock_session_isolation();
     puts("PASS cyclic session, shadow, future clock, loss, wrap, interpolation, role and lease");
     return 0;

@@ -5,6 +5,11 @@
 #include <stddef.h>
 #include <string.h>
 
+#if defined(__CC_ARM) && defined(AT32F456CCU7)
+#pragma push
+#pragma Ospace
+#endif
+
 bool SpeedFeedforward_IsValid(const SpeedFeedforwardConfig *config)
 {
     return config != NULL && isfinite(config->gain_a_per_rad_s2) &&
@@ -78,3 +83,7 @@ bool SpeedFeedforward_Update(SpeedFeedforwardState *state,
     *state = next;
     return true;
 }
+
+#if defined(__CC_ARM) && defined(AT32F456CCU7)
+#pragma pop
+#endif

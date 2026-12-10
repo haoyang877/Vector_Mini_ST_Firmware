@@ -429,3 +429,9 @@ int main(void)
            confirms);
     return 0;
 }
+
+void AppCyclic_PublishMit(ProtocolEndpoint *endpoint, MotorStateMachine *machine)
+{
+    (void)endpoint;
+    (void)machine;
+}

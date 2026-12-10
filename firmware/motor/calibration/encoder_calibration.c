@@ -11,6 +11,12 @@
 #include "sensorless_startup.h"
 #include "control_math.h"
 
+/* AT32 APP 的有限 Flash 中优先压缩标定代码，保持正常控制环编译选择。 */
+#if defined(__CC_ARM) && defined(AT32F456CCU7)
+#pragma push
+#pragma Ospace
+#endif
+
 /* 任务持有采样与阶段状态；生命周期负责功率许可、关相和持久化调度。 */
 #define ENCODER_CALIBRATION_PREPARE_BINS_PER_TICK 4U
 #define ENCODER_ELEC_ZERO_CURRENT_RAMP_TIME_S 0.50f
@@ -577,3 +583,7 @@ MotorTaskResult EncoderCalibration_StepElecZero(EncoderCalibrationSession *sessi
     session->zero.ticks++;
     return (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE};
 }
+
+#if defined(__CC_ARM) && defined(AT32F456CCU7)
+#pragma pop
+#endif

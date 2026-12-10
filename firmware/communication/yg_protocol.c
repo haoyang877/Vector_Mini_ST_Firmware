@@ -330,7 +330,10 @@ static yg_protocol_result_t handle_cyclic_broadcast(ProtocolEndpoint *endpoint,
         endpoint->cyclic.sync(endpoint->cyclic.context, session, YgProtocol_ReadU32Le(data + 4U));
         return YG_PROTOCOL_OK;
     }
-    if (request->message_type != PROTOCOL_CYCLIC_POINT || endpoint->cyclic.point == NULL)
+    bool mit = request->message_type == PROTOCOL_CYCLIC_MIT_POINT;
+    if ((request->message_type != PROTOCOL_CYCLIC_POINT && !mit) ||
+        (mit && (endpoint->device.capabilities.features & PROTOCOL_FEATURE_CYCLIC_MIT) == 0U) ||
+        endpoint->cyclic.point == NULL)
     {
         return YG_PROTOCOL_ROUTE_NOT_FOUND;
     }
@@ -341,6 +344,7 @@ static yg_protocol_result_t handle_cyclic_broadcast(ProtocolEndpoint *endpoint,
     ProtocolCyclicPoint point = {.session = YgProtocol_ReadU32Le(data),
                                  .execute_tick_ms = YgProtocol_ReadU32Le(data + 4U),
                                  .sequence = request->sequence,
+                                 .mit = mit,
                                  .settled_mask = YgProtocol_ReadU16Le(data + 8U)};
     if (point.session == 0U || point.settled_mask > 7U)
     {
@@ -351,7 +355,7 @@ static yg_protocol_result_t handle_cyclic_broadcast(ProtocolEndpoint *endpoint,
         const uint8_t *axis = data + 10U + 12U * i;
         point.axes[i].position_urad = (int32_t)YgProtocol_ReadU32Le(axis);
         point.axes[i].speed_urad_s = (int32_t)YgProtocol_ReadU32Le(axis + 4U);
-        point.axes[i].acceleration_urad_s2 = (int32_t)YgProtocol_ReadU32Le(axis + 8U);
+        point.axes[i].dynamics.acceleration_urad_s2 = (int32_t)YgProtocol_ReadU32Le(axis + 8U);
     }
     endpoint->cyclic.point(endpoint->cyclic.context, &point);
     return YG_PROTOCOL_OK;
@@ -706,15 +710,29 @@ static yg_protocol_result_t handle_cyclic_control(ProtocolEndpoint *endpoint,
     {
         code = PROTOCOL_RESULT_UNSUPPORTED;
     }
-    else if (request->payload_length != 8U)
+    else if (request->payload_length != 8U && request->payload_length != 24U)
     {
         code = PROTOCOL_RESULT_BAD_LENGTH;
     }
-    else if (payload[0] > PROTOCOL_CYCLIC_DISARM || payload[1] != 0U ||
-             YgProtocol_ReadU16Le(payload + 2U) != 0U ||
+    else if (payload[0] > PROTOCOL_CYCLIC_ARM_MIT ||
+             request->payload_length != (payload[0] == PROTOCOL_CYCLIC_ARM_MIT ? 24U : 8U) ||
+             payload[1] != 0U || YgProtocol_ReadU16Le(payload + 2U) != 0U ||
              (payload[0] != PROTOCOL_CYCLIC_STATUS && YgProtocol_ReadU32Le(payload + 4U) == 0U))
     {
         code = PROTOCOL_RESULT_BAD_FIELD;
+    }
+    else if (payload[0] == PROTOCOL_CYCLIC_ARM_MIT)
+    {
+        ProtocolMitGains gains = {YgProtocol_ReadU32Le(payload + 8U),
+                                  YgProtocol_ReadU32Le(payload + 12U),
+                                  YgProtocol_ReadU32Le(payload + 16U),
+                                  YgProtocol_ReadU32Le(payload + 20U)};
+        code =
+            endpoint->cyclic.control_mit != NULL &&
+                    (endpoint->device.capabilities.features & PROTOCOL_FEATURE_CYCLIC_MIT) != 0U
+                ? endpoint->cyclic.control_mit(
+                      endpoint->cyclic.context, YgProtocol_ReadU32Le(payload + 4U), &gains, &status)
+                : PROTOCOL_RESULT_UNSUPPORTED;
     }
     else
     {
@@ -736,11 +754,16 @@ static yg_protocol_result_t handle_cyclic_control(ProtocolEndpoint *endpoint,
         YgProtocol_WriteU32Le(reply->data + 28U, status.missing);
         YgProtocol_WriteU32Le(reply->data + 32U, status.max_late_us);
         reply->length = 36U;
-        if (payload[0] == PROTOCOL_CYCLIC_ARM_ACTIVE)
+        if (payload[0] == PROTOCOL_CYCLIC_ARM_ACTIVE || payload[0] == PROTOCOL_CYCLIC_ARM_MIT)
         {
             YgProtocol_WriteU32Le(reply->data + 36U,
                                   (uint32_t)status.captured_reference_output_urad);
             reply->length = 40U;
+            if (payload[0] == PROTOCOL_CYCLIC_ARM_MIT)
+            {
+                YgProtocol_WriteU32Le(reply->data + 40U, (uint32_t)status.captured_iq_ma);
+                reply->length = 44U;
+            }
         }
     }
     return YG_PROTOCOL_OK;

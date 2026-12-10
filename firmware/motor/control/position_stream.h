@@ -15,6 +15,7 @@ typedef struct
     PositionOtgReference reference;
     uint32_t tick, master_ms;
     bool settled;
+    float feedforward_nm;
 } PositionStreamPoint;
 
 typedef struct
@@ -30,6 +31,10 @@ typedef struct
     float scale, motor_origin_rad;
     int32_t captured_output_urad;
     uint32_t sync_observed_ms;
+    float feedforward_nm, kp_a_rad, kd_a_rad_s, iq_per_nm, slew_a_per_tick, measured_output_rad;
+    float feedback_output_rad, feedback_output_speed_rad_s;
+    int32_t captured_iq_ma;
+    bool feedback_pending;
 } PositionStream;
 
 /**
@@ -62,6 +67,7 @@ void PositionStream_Sync(PositionStream *stream, uint32_t master_ms, uint32_t ti
  * @param tick 当前接收拍号，用于拒绝迟到样本。
  * @param sequence 周期点序号，与执行时间步长共同验证。
  * @param settled 为真时参考须已停稳且结束整形。
+ * @param feedforward_nm MIT 输出轴前馈力矩，普通位置模式为零。
  * @return 参考通过序号及时限校验并进入队列时返回 true。
  */
 bool PositionStream_Push(PositionStream *stream,
@@ -69,7 +75,8 @@ bool PositionStream_Push(PositionStream *stream,
                          uint32_t master_ms,
                          uint32_t tick,
                          uint16_t sequence,
-                         bool settled);
+                         bool settled,
+                         float feedforward_nm);
 /**
  * @brief 每个外环拍执行，缺样后从最后合法参考制动。
  * @param stream 当前轴独占的周期参考，影子模式仅记录统计。

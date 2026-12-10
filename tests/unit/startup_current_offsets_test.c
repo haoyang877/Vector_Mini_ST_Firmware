@@ -13,6 +13,7 @@
 #include "bsp_adc.h"
 #include "bsp_pwm.h"
 #include "motor_state_machine.h"
+#include "yg_protocol_cyclic.h"
 #include "encoder_calibration.h"
 #include "motor_control.h"
 #include "control_math.h"

@@ -1,4 +1,5 @@
 #include "position_stream.h"
+#include "yg_protocol_cyclic.h"
 #include <math.h>
 
 #define POSITION_STREAM_TRANSFER_ANGLE_RAD 0.0017453292519943296f /* 输出轴 0.1°，即 π/1800。 */
@@ -30,6 +31,16 @@ void PositionStream_Tick(PositionStream *stream, uint32_t tick)
     {
         return;
     }
+    bool mit = stream->mode == PROTOCOL_CYCLIC_ARM_MIT;
+    if (mit && stream->applied != 0U &&
+        (uint32_t)(tick - stream->previous.tick) >= 15U * POSITION_STREAM_TICKS_PER_MS)
+    {
+        ++stream->missing;
+        stream->count = 0U;
+        stream->braking = true;
+        stream->disarming = true;
+        return;
+    }
     while (stream->count != 0U)
     {
         const PositionStreamPoint *point = &stream->points[stream->head];
@@ -47,6 +58,9 @@ void PositionStream_Tick(PositionStream *stream, uint32_t tick)
                     left->speed_rad_s + fraction * (right->speed_rad_s - left->speed_rad_s),
                     left->acceleration_rad_s2 +
                         fraction * (right->acceleration_rad_s2 - left->acceleration_rad_s2)};
+                stream->feedforward_nm =
+                    stream->previous.feedforward_nm +
+                    fraction * (point->feedforward_nm - stream->previous.feedforward_nm);
                 stream->settled = stream->previous.settled && point->settled &&
                                   left->position_rad == right->position_rad;
             }
@@ -58,6 +72,7 @@ void PositionStream_Tick(PositionStream *stream, uint32_t tick)
             stream->max_late_us = late_us;
         }
         stream->reference = point->reference;
+        stream->feedforward_nm = point->feedforward_nm;
         stream->settled = point->settled;
         stream->previous = *point;
         stream->head = (stream->head + 1U) % POSITION_STREAM_CAPACITY;
@@ -67,6 +82,15 @@ void PositionStream_Tick(PositionStream *stream, uint32_t tick)
     }
     if (stream->applied != 0U && tick != stream->previous.tick)
     {
+        if (mit)
+        {
+            /* 最多外推 2 ms，之后等待新帧或本地看门狗。 */
+            uint32_t elapsed = tick - stream->previous.tick;
+            float dt = (float)(elapsed < 8U ? elapsed : 8U) * 0.00025f;
+            stream->reference.position_rad = stream->previous.reference.position_rad +
+                                             stream->previous.reference.speed_rad_s * dt;
+            return;
+        }
         ++stream->missing;
         stream->braking = true;
     }
@@ -128,13 +152,15 @@ bool PositionStream_Push(PositionStream *stream,
                          uint32_t master_ms,
                          uint32_t tick,
                          uint16_t sequence,
-                         bool settled)
+                         bool settled,
+                         float feedforward_nm)
 {
     uint16_t step = (uint16_t)(sequence - stream->sequence);
     uint32_t time_step = master_ms - stream->last_ms;
     uint32_t due =
         stream->local_tick + (master_ms - stream->master_ms) * POSITION_STREAM_TICKS_PER_MS;
     int32_t ahead = (int32_t)(due - tick);
+    uint32_t max_step = stream->mode == PROTOCOL_CYCLIC_ARM_MIT ? 15U : 3U;
     unsigned tail =
         (stream->head + stream->count + POSITION_STREAM_CAPACITY - 1U) % POSITION_STREAM_CAPACITY;
     uint32_t last_due = stream->count != 0U ? stream->points[tail].tick : stream->previous.tick;
@@ -143,16 +169,17 @@ bool PositionStream_Push(PositionStream *stream,
         ahead > (int32_t)(POSITION_STREAM_CAPACITY * POSITION_STREAM_TICKS_PER_MS) ||
         (int32_t)(master_ms - stream->master_ms) < 0 || master_ms - stream->master_ms > 2000U ||
         (stream->received != 0U &&
-         (step == 0U || step > 3U || time_step != step || (int32_t)(due - last_due) <= 0)) ||
+         (step == 0U || step > max_step || time_step != step || (int32_t)(due - last_due) <= 0)) ||
         !isfinite(reference.position_rad) || !isfinite(reference.speed_rad_s) ||
-        !isfinite(reference.acceleration_rad_s2) ||
+        !isfinite(reference.acceleration_rad_s2) || !isfinite(feedforward_nm) ||
         (settled && (reference.speed_rad_s != 0.0f || reference.acceleration_rad_s2 != 0.0f)))
     {
         ++stream->rejected;
         return false;
     }
     uint8_t index = (stream->head + stream->count) % POSITION_STREAM_CAPACITY;
-    stream->points[index] = (PositionStreamPoint){reference, due, master_ms, settled};
+    stream->points[index] =
+        (PositionStreamPoint){reference, due, master_ms, settled, feedforward_nm};
     if (stream->received != 0U)
     {
         stream->missing += step - 1U;

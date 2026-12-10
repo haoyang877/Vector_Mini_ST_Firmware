@@ -37,6 +37,10 @@ typedef struct
                             uint8_t operation,
                             uint32_t session,
                             ProtocolCyclicStatus *status);
+    ProtocolCode (*control_mit)(void *context,
+                                uint32_t session,
+                                const ProtocolMitGains *gains,
+                                ProtocolCyclicStatus *status);
     void (*sync)(void *context, uint32_t session, uint32_t master_tick_ms);
     void (*point)(void *context, const ProtocolCyclicPoint *point);
 } ProtocolCyclic;

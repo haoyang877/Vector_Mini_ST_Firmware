@@ -258,6 +258,10 @@ void App_Process(AppContext *app)
     MotorAxis_ProcessPositionPlan(&app->axis);
     MotorCalibration_ProcessPublication(&app->axis.calibration);
     Protocol_Process(&app->endpoint, BspSystem_TimeMs());
+    if (app->endpoint.cyclic.control_mit != NULL)
+    {
+        AppCyclic_PublishMit(&app->endpoint, &app->axis.state_machine);
+    }
     if (app->motor_configuration.restart_requested)
     {
         AppMotorConfiguration_Process(&app->motor_configuration, BspSystem_TimeMs());
@@ -323,7 +327,7 @@ static bool configure_protocol_device_info(AppContext *app)
 #endif
     if (app->endpoint.cyclic.point != NULL)
     {
-        capabilities.features |= PROTOCOL_FEATURE_CYCLIC_POSITION;
+        capabilities.features |= PROTOCOL_FEATURE_CYCLIC_POSITION | PROTOCOL_FEATURE_CYCLIC_MIT;
     }
     if (app->endpoint.hardware_check.handle != NULL)
     {

@@ -1,4 +1,5 @@
 #include "motor_axis.h"
+#include "yg_protocol_cyclic.h"
 #include "application_config.h"
 #include "bsp_encoder.h"
 #include "bsp_adc.h"
@@ -271,7 +272,21 @@ void MotorAxis_OuterTick(MotorAxis *axis)
         }
         else
         {
+            uint32_t applied = stream->applied;
             PositionStream_Tick(stream, machine->outer_ticks);
+            if (stream->mode == PROTOCOL_CYCLIC_ARM_MIT)
+            {
+                stream->measured_output_rad = OutputEncoder_IsReady(&axis->output_encoder)
+                                                  ? axis->output_encoder.position_rad
+                                                  : NAN;
+                if (stream->applied != applied)
+                {
+                    stream->feedback_pending = true;
+                    stream->feedback_output_rad = stream->measured_output_rad;
+                    stream->feedback_output_speed_rad_s =
+                        axis->rotor_encoder.mechanical_velocity_continuous_rad_s / stream->scale;
+                }
+            }
         }
     }
 #endif
@@ -338,8 +353,8 @@ void MotorAxis_OuterTick(MotorAxis *axis)
     }
     MotorStateMachine_CommitOuterResult(&axis->state_machine, &work);
 #if BSP_BOARD == BSP_BOARD_AT32F456
-    if (stream->mode == 2U && stream->disarming && stream->brake_started && work.allowed &&
-        work.epoch == machine->epoch && machine->fast_samples_fresh &&
+    if (stream->mode >= PROTOCOL_CYCLIC_ARM_ACTIVE && stream->disarming && stream->brake_started &&
+        work.allowed && work.epoch == machine->epoch && machine->fast_samples_fresh &&
         PositionStream_CanTransfer(&axis->outer.position_otg,
                                    stream->reference.position_rad,
                                    stream->reference.position_rad -

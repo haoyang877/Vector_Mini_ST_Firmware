@@ -61,12 +61,13 @@ def main() -> None:
     ):
         if f"VECTOR {name} {vectors[name]}" not in result.stdout.splitlines():
             raise RuntimeError(f"驱动服务黄金字节不匹配：{name}")
-    cyclic = json.loads(
-        (ROOT / "tests/fixtures/protocol/cyclic_position_v1.json").read_text(encoding="utf-8")
-    )
-    for name, frame in cyclic["frames"].items():
-        if f"CYCLIC {name} {frame}" not in result.stdout.splitlines():
-            raise RuntimeError(f"周期位置完整 CAN FD 数据不匹配：{name}")
+    for fixture in ("cyclic_position_v1.json", "cyclic_mit_v1.json"):
+        cyclic = json.loads(
+            (ROOT / "tests/fixtures/protocol" / fixture).read_text(encoding="utf-8")
+        )
+        for name, frame in cyclic["frames"].items():
+            if f"CYCLIC {name} {frame}" not in result.stdout.splitlines():
+                raise RuntimeError(f"周期控制完整 CAN FD 数据不匹配：{name}")
 
 
 if __name__ == "__main__":

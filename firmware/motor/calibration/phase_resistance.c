@@ -2,6 +2,11 @@
 #include <math.h>
 #include <string.h>
 
+#if defined(__CC_ARM) && defined(AT32F456CCU7)
+#pragma push
+#pragma Ospace
+#endif
+
 #define MAX_TEST_VOLTAGE_V 12.5f
 
 static const uint8_t s_first[3] = {0U, 1U, 2U};
@@ -252,3 +257,7 @@ uint8_t PhaseResistance_Step(PhaseResistance *state,
     duty[second] += sign * state->voltage_v / (2.0f * bus_v);
     return mask;
 }
+
+#if defined(__CC_ARM) && defined(AT32F456CCU7)
+#pragma pop
+#endif

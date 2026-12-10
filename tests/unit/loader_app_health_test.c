@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include "app.h"
+#include "app_cyclic.h"
 #include "motor_axis.h"
 #include "application_config.h"
 #include "bsp_system.h"
@@ -54,6 +55,12 @@ void Protocol_Process(ProtocolEndpoint *instance, uint32_t now_ms)
     assert(foreground_stage == 2U && now_ms == model_now_ms - 1U);
     foreground_stage = 3U;
 }
+void AppCyclic_PublishMit(ProtocolEndpoint *endpoint, MotorStateMachine *machine)
+{
+    (void)endpoint;
+    (void)machine;
+}
+
 static void update_loader_entry_readiness(AppLoader *loader, uint32_t now_ms)
 {
     assert(loader == &g_app.loader);

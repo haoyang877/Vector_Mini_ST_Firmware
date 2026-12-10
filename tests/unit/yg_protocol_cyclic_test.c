@@ -37,6 +37,20 @@ static ProtocolCode cyclic_control_probe(void *context,
     return PROTOCOL_RESULT_OK;
 }
 
+static ProtocolCode cyclic_mit_control_probe(void *context,
+                                             uint32_t session,
+                                             const ProtocolMitGains *gains,
+                                             ProtocolCyclicStatus *status)
+{
+    assert(gains->kp == 2000000U && gains->kd == 100000U && gains->torque_per_amp == 1000000U &&
+           gains->current_slew == 50000000U);
+    ProtocolCode result =
+        cyclic_control_probe(context, PROTOCOL_CYCLIC_ARM_ACTIVE, session, status);
+    status->mode = PROTOCOL_CYCLIC_ARM_MIT;
+    status->captured_iq_ma = -200;
+    return result;
+}
+
 static void cyclic_sync_probe(void *context, uint32_t session, uint32_t master_tick_ms)
 {
     CyclicProbe *probe = context;
@@ -86,8 +100,11 @@ static void cyclic_position_contract(void)
 {
     assert(test_reset_protocol(5U));
     CyclicProbe probe = {0};
-    endpoint.cyclic =
-        (ProtocolCyclic){&probe, cyclic_control_probe, cyclic_sync_probe, cyclic_point_probe};
+    endpoint.cyclic = (ProtocolCyclic){.context = &probe,
+                                       .control = cyclic_control_probe,
+                                       .control_mit = cyclic_mit_control_probe,
+                                       .sync = cyclic_sync_probe,
+                                       .point = cyclic_point_probe};
     uint8_t payload[46] = {PROTOCOL_CYCLIC_ARM_SHADOW};
     YgProtocol_WriteU32Le(payload + 4U, CYCLIC_TEST_SESSION);
     yg_protocol_message_t request = {1U,
@@ -153,7 +170,7 @@ static void cyclic_position_contract(void)
     {
         assert(probe.last.axes[i].position_urad == values[3U * i]);
         assert(probe.last.axes[i].speed_urad_s == values[3U * i + 1U]);
-        assert(probe.last.axes[i].acceleration_urad_s2 == values[3U * i + 2U]);
+        assert(probe.last.axes[i].dynamics.acceleration_urad_s2 == values[3U * i + 2U]);
     }
     request.payload_length = 45U;
     assert(cyclic_receive(request, NULL) != YG_PROTOCOL_OK);
@@ -177,5 +194,52 @@ static void cyclic_position_contract(void)
     assert(cyclic_receive(request, NULL) != YG_PROTOCOL_OK);
     assert(!queue_count(&endpoint.tx_queue) && probe.controls == 3U && probe.clocks == 1U &&
            probe.points == 1U);
+    request.message_type = PROTOCOL_CYCLIC_MIT_POINT;
+    YgProtocol_WriteU32Le(payload + 18U, (uint32_t)-39000);
+    assert(cyclic_receive(request, NULL) == YG_PROTOCOL_ROUTE_NOT_FOUND);
+    endpoint.device.capabilities.features |= PROTOCOL_FEATURE_CYCLIC_MIT;
+    assert(cyclic_receive(request, "mit_point") == YG_PROTOCOL_OK);
+    assert(probe.points == 2U && probe.last.mit &&
+           probe.last.axes[0].dynamics.feedforward_unm == -39000);
+
+    request.message_type = PROTOCOL_CYCLIC_CONTROL;
+    request.destination_node = 5U;
+    request.flags = YG_PROTOCOL_FLAGS_ACK_REQUEST;
+    request.payload_length = 24U;
+    request.sequence = 301U;
+    memset(payload, 0, sizeof(payload));
+    payload[0] = PROTOCOL_CYCLIC_ARM_MIT;
+    YgProtocol_WriteU32Le(payload + 4U, CYCLIC_TEST_SESSION);
+    YgProtocol_WriteU32Le(payload + 8U, 2000000U);
+    YgProtocol_WriteU32Le(payload + 12U, 100000U);
+    YgProtocol_WriteU32Le(payload + 16U, 1000000U);
+    YgProtocol_WriteU32Le(payload + 20U, 50000000U);
+    probe.waiting = false;
+    assert(cyclic_receive(request, "arm_mit") == YG_PROTOCOL_OK);
+    assert(queue_pop(&endpoint.tx_queue, &reply));
+    yg_protocol_message_t decoded;
+    assert(decode_can_frame(&reply, 2U, &decoded) == YG_PROTOCOL_OK);
+    assert(decoded.payload_length == 44U && decoded.payload[4] == PROTOCOL_CYCLIC_ARM_MIT &&
+           (int32_t)YgProtocol_ReadU32Le(decoded.payload + 40U) == -200);
+    cyclic_print_frame("mit_arm_reply", &reply);
+
+    uint8_t feedback[16];
+    YgProtocol_WriteU32Le(feedback, CYCLIC_TEST_SESSION);
+    YgProtocol_WriteU32Le(feedback + 4U, CYCLIC_TEST_TICK);
+    YgProtocol_WriteU32Le(feedback + 8U, (uint32_t)-90000);
+    YgProtocol_WriteU16Le(feedback + 12U, (uint16_t)-9);
+    YgProtocol_WriteU16Le(feedback + 14U, 7000U);
+    const yg_protocol_message_t sample = {1U,
+                                          0U,
+                                          5U,
+                                          2U,
+                                          PROTOCOL_CYCLIC_MIT_FEEDBACK,
+                                          (uint16_t)CYCLIC_TEST_TICK,
+                                          sizeof(feedback),
+                                          0U,
+                                          feedback};
+    assert(Protocol_QueueMessage(&endpoint, &sample, 2U) == YG_PROTOCOL_OK);
+    assert(queue_pop(&endpoint.tx_queue, &reply));
+    cyclic_print_frame("mit_feedback", &reply);
     assert(test_reset_protocol(3U));
 }

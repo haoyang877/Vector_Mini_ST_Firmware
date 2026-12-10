@@ -32,8 +32,11 @@ static bool active_session_valid(const MotorStateMachine *machine)
 }
 
 /* 一次会话绑定一次输出零位与电机坐标；正常使能、位置闭环和租约仍归原状态机。 */
-static ProtocolCode
-arm(MotorStateMachine *machine, uint8_t mode, uint32_t session, uint16_t *detail)
+static ProtocolCode arm(MotorStateMachine *machine,
+                        uint8_t mode,
+                        uint32_t session,
+                        uint16_t *detail,
+                        const ProtocolMitGains *gains)
 {
     PositionStream *stream = &machine->drive.outer->stream;
     if (stream->mode != 0U)
@@ -73,7 +76,7 @@ arm(MotorStateMachine *machine, uint8_t mode, uint32_t session, uint16_t *detail
     int32_t captured = 0;
     float motor_origin = 0.0f;
     float scale = coordinates.gear_ratio * coordinates.direction;
-    if (mode == PROTOCOL_CYCLIC_ARM_ACTIVE)
+    if (mode != PROTOCOL_CYCLIC_ARM_SHADOW)
     {
         /* 驱动现有闭环参考为交接原点。协议整数固定整个会话，重复ARM返回同一值。 */
         motor_origin = machine->drive.motor->position_reference_rad;
@@ -107,20 +110,33 @@ arm(MotorStateMachine *machine, uint8_t mode, uint32_t session, uint16_t *detail
     stream->scale = scale;
     stream->motor_origin_rad = motor_origin;
     stream->captured_output_urad = captured;
+    if (gains != NULL)
+    {
+        stream->iq_per_nm = (scale > 0.0f ? 1.0e6f : -1.0e6f) / (float)gains->torque_per_amp;
+        stream->kp_a_rad = ((float)gains->kp * 1.0e-6f) * stream->iq_per_nm / scale;
+        stream->kd_a_rad_s = ((float)gains->kd * 1.0e-6f) * stream->iq_per_nm / scale;
+        stream->slew_a_per_tick = (float)gains->current_slew * 2.5e-10f;
+        stream->captured_iq_ma =
+            (int32_t)roundf(machine->drive.motor->iq_target_a * copysignf(1000.0f, scale));
+    }
     return PROTOCOL_RESULT_OK;
 }
 
-static ProtocolCode
-stream_control(void *context, uint8_t operation, uint32_t session, ProtocolCyclicStatus *status)
+static ProtocolCode control(void *context,
+                            uint8_t operation,
+                            uint32_t session,
+                            ProtocolCyclicStatus *status,
+                            const ProtocolMitGains *gains)
 {
     MotorStateMachine *machine = context;
     uint32_t mask = BspSystem_EnterControlCritical();
     PositionStream *stream = &machine->drive.outer->stream;
     ProtocolCode result = PROTOCOL_RESULT_OK;
     status->detail = 0U;
-    if (operation == PROTOCOL_CYCLIC_ARM_SHADOW || operation == PROTOCOL_CYCLIC_ARM_ACTIVE)
+    if (operation == PROTOCOL_CYCLIC_ARM_SHADOW || operation == PROTOCOL_CYCLIC_ARM_ACTIVE ||
+        operation == PROTOCOL_CYCLIC_ARM_MIT)
     {
-        result = arm(machine, operation, session, &status->detail);
+        result = arm(machine, operation, session, &status->detail, gains);
     }
     else if (operation == PROTOCOL_CYCLIC_DISARM)
     {
@@ -128,7 +144,7 @@ stream_control(void *context, uint8_t operation, uint32_t session, ProtocolCycli
         {
             result = PROTOCOL_RESULT_DENIED;
         }
-        else if (stream->mode == PROTOCOL_CYCLIC_ARM_ACTIVE && stream->applied != 0U)
+        else if (stream->mode != PROTOCOL_CYCLIC_ARM_SHADOW && stream->applied != 0U)
         {
             stream->braking = true;
             stream->disarming = true;
@@ -155,8 +171,29 @@ stream_control(void *context, uint8_t operation, uint32_t session, ProtocolCycli
     status->missing = stream->missing;
     status->max_late_us = stream->max_late_us;
     status->captured_reference_output_urad = stream->captured_output_urad;
+    status->captured_iq_ma = stream->captured_iq_ma;
     BspSystem_ExitControlCritical(mask);
     return result;
+}
+
+static ProtocolCode
+stream_control(void *context, uint8_t operation, uint32_t session, ProtocolCyclicStatus *status)
+{
+    return control(context, operation, session, status, NULL);
+}
+
+static ProtocolCode stream_control_mit(void *context,
+                                       uint32_t session,
+                                       const ProtocolMitGains *gains,
+                                       ProtocolCyclicStatus *status)
+{
+    /* 以会话固定增益，避免高速点任意改变闭环增益或电流量程。 */
+    if (gains->kp == 0U || gains->kd == 0U || gains->torque_per_amp < 10000U ||
+        gains->current_slew == 0U)
+    {
+        return PROTOCOL_RESULT_OUT_OF_RANGE;
+    }
+    return control(context, PROTOCOL_CYCLIC_ARM_MIT, session, status, gains);
 }
 
 static void stream_sync(void *context, uint32_t session, uint32_t master_ms)
@@ -198,7 +235,8 @@ static bool reference_allowed(const MotorStateMachine *machine,
                value->acceleration_rad_s2 == 0.0f;
     }
     uint32_t delta_ms = master_ms - stream->last_ms;
-    if (delta_ms == 0U || delta_ms > 3U)
+    uint32_t max_step = stream->mode == PROTOCOL_CYCLIC_ARM_MIT ? 15U : 3U;
+    if (delta_ms == 0U || delta_ms > max_step)
     {
         return false;
     }
@@ -228,7 +266,7 @@ static void stream_point(void *context, const ProtocolCyclicPoint *point)
     PositionStream *stream = &machine->drive.outer->stream;
     int slot = cyclic_slot(machine);
     if (!stream->mode || point->session != stream->session || slot < 0 ||
-        stream->epoch != machine->epoch)
+        stream->epoch != machine->epoch || point->mit != (stream->mode == PROTOCOL_CYCLIC_ARM_MIT))
     {
         ++stream->rejected;
     }
@@ -236,9 +274,16 @@ static void stream_point(void *context, const ProtocolCyclicPoint *point)
     {
         const ProtocolCyclicAxis *axis = &point->axes[slot];
         float output_rad = axis->position_urad * 1.0e-6f;
-        PositionOtgReference ref = {
-            output_rad, axis->speed_urad_s * 1.0e-6f, axis->acceleration_urad_s2 * 1.0e-6f};
-        bool active = stream->mode == PROTOCOL_CYCLIC_ARM_ACTIVE;
+        PositionOtgReference ref = {output_rad,
+                                    axis->speed_urad_s * 1.0e-6f,
+                                    axis->dynamics.acceleration_urad_s2 * 1.0e-6f};
+        bool active = stream->mode != PROTOCOL_CYCLIC_ARM_SHADOW;
+        float feedforward_nm = 0.0f;
+        if (point->mit)
+        {
+            feedforward_nm = axis->dynamics.feedforward_unm * 1.0e-6f;
+            ref.acceleration_rad_s2 = 0.0f;
+        }
         if (active)
         {
             /* 先以整数取相对位移，保证首帧严格等于驱动持位参考。 */
@@ -262,7 +307,8 @@ static void stream_point(void *context, const ProtocolCyclicPoint *point)
                                       point->execute_tick_ms,
                                       machine->outer_ticks,
                                       point->sequence,
-                                      (point->settled_mask & (1U << slot)) != 0U);
+                                      (point->settled_mask & (1U << slot)) != 0U,
+                                      feedforward_nm);
         }
     }
     BspSystem_ExitControlCritical(mask);
@@ -274,8 +320,60 @@ void AppCyclic_Init(ProtocolEndpoint *endpoint, MotorStateMachine *machine)
 #if BSP_BOARD == BSP_BOARD_AT32F456
     if (cyclic_slot(machine) >= 0 && machine->drive.outer != NULL)
     {
-        endpoint->cyclic = (ProtocolCyclic){machine, stream_control, stream_sync, stream_point};
+        endpoint->cyclic = (ProtocolCyclic){.context = machine,
+                                            .control = stream_control,
+                                            .control_mit = stream_control_mit,
+                                            .sync = stream_sync,
+                                            .point = stream_point};
     }
+#else
+    (void)endpoint;
+    (void)machine;
+#endif
+}
+
+void AppCyclic_PublishMit(ProtocolEndpoint *endpoint, MotorStateMachine *machine)
+{
+#if BSP_BOARD == BSP_BOARD_AT32F456
+    PositionStream *stream = &machine->drive.outer->stream;
+    uint32_t mask = BspSystem_EnterControlCritical();
+    uint32_t age = machine->outer_ticks - stream->previous.tick;
+    uint32_t slot = (uint32_t)endpoint->node_id - 5U;
+    if (stream->mode != PROTOCOL_CYCLIC_ARM_MIT || !stream->feedback_pending || stream->braking ||
+        age != slot)
+    {
+        BspSystem_ExitControlCritical(mask);
+        return;
+    }
+    stream->feedback_pending = false;
+    uint32_t sample = stream->applied_ms;
+    uint32_t session = stream->session;
+    float q = stream->feedback_output_rad;
+    float v = stream->feedback_output_speed_rad_s;
+    float budget = machine->drive.configuration->application.current_limit_a;
+    BspSystem_ExitControlCritical(mask);
+
+    /* 拒绝无效位置或不能表示的数值，反馈不影响驱动本地控制。 */
+    if (!(fabsf(q) < 2147.4835f && fabsf(v) < 32.768f && budget >= 0.0f && budget < 65.536f))
+    {
+        return;
+    }
+    uint8_t data[16];
+    YgProtocol_WriteU32Le(data, session);
+    YgProtocol_WriteU32Le(data + 4U, sample);
+    YgProtocol_WriteU32Le(data + 8U, (uint32_t)(int32_t)(q * 1.0e6f));
+    YgProtocol_WriteU16Le(data + 12U, (uint16_t)(int16_t)(v * 1000.0f));
+    YgProtocol_WriteU16Le(data + 14U, (uint16_t)(budget * 1000.0f));
+    const yg_protocol_message_t message = {
+        .version = YG_PROTOCOL_VERSION,
+        .source_node = endpoint->node_id,
+        .destination_node = PROTOCOL_MASTER_ID,
+        .message_type = PROTOCOL_CYCLIC_MIT_FEEDBACK,
+        .sequence = (uint16_t)sample,
+        .payload_length = sizeof(data),
+        .payload = data,
+    };
+    (void)Protocol_QueueMessage(endpoint, &message, 2U);
 #else
     (void)endpoint;
     (void)machine;

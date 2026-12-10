@@ -1,40 +1,64 @@
-/* 协议核心的纯 CRC 实现；不依赖 MCU、HAL 或可变全局状态。 */
+/* 两个半字节查表保持线路多项式和初值不变，缩短 CAN FD 满帧校验。 */
 #include "yg_protocol_crc.h"
+
+static const uint8_t CRC8_NIBBLE[16] = {
+    0x00U,
+    0x9BU,
+    0xADU,
+    0x36U,
+    0xC1U,
+    0x5AU,
+    0x6CU,
+    0xF7U,
+    0x19U,
+    0x82U,
+    0xB4U,
+    0x2FU,
+    0xD8U,
+    0x43U,
+    0x75U,
+    0xEEU,
+};
+
+static const uint16_t CRC16_NIBBLE[16] = {
+    0x0000U,
+    0xBAADU,
+    0xCFF7U,
+    0x755AU,
+    0x2543U,
+    0x9FEEU,
+    0xEAB4U,
+    0x5019U,
+    0x4A86U,
+    0xF02BU,
+    0x8571U,
+    0x3FDCU,
+    0x6FC5U,
+    0xD568U,
+    0xA032U,
+    0x1A9FU,
+};
 
 uint8_t yg_protocol_crc8(const uint8_t *data, size_t length)
 {
-    uint8_t crc = 0x00U;
-    size_t index;
-
-    for (index = 0U; index < length; ++index)
+    uint8_t crc = 0U;
+    for (size_t i = 0U; i < length; ++i)
     {
-        uint8_t bit;
-
-        crc ^= data[index];
-        for (bit = 0U; bit < 8U; ++bit)
-        {
-            crc = (crc & 0x80U) != 0U ? (uint8_t)((crc << 1U) ^ 0x9BU) : (uint8_t)(crc << 1U);
-        }
+        crc ^= data[i];
+        crc = (uint8_t)((crc << 4U) ^ CRC8_NIBBLE[crc >> 4U]);
+        crc = (uint8_t)((crc << 4U) ^ CRC8_NIBBLE[crc >> 4U]);
     }
-
     return crc;
 }
 
 uint16_t yg_protocol_crc16(const uint8_t *data, size_t length)
 {
     uint16_t crc = 0xFFFFU;
-    size_t index;
-
-    for (index = 0U; index < length; ++index)
+    for (size_t i = 0U; i < length; ++i)
     {
-        uint8_t bit;
-
-        crc ^= (uint16_t)data[index] << 8U;
-        for (bit = 0U; bit < 8U; ++bit)
-        {
-            crc = (crc & 0x8000U) != 0U ? (uint16_t)((crc << 1U) ^ 0xBAADU) : (uint16_t)(crc << 1U);
-        }
+        crc ^= (uint16_t)data[i] << 8U;
+        crc = (uint16_t)((crc << 4U) ^ CRC16_NIBBLE[crc >> 12U]);
+        crc = (uint16_t)((crc << 4U) ^ CRC16_NIBBLE[crc >> 12U]);
     }
-
     return crc;
 }

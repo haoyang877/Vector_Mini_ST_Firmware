@@ -1,4 +1,5 @@
 #include "motor_control.h"
+#include "yg_protocol_cyclic.h"
 #include <float.h>
 #include <math.h>
 #include <string.h>
@@ -302,7 +303,9 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
     bool cyclic = false, finished = false;
 #if BSP_BOARD == BSP_BOARD_AT32F456
     PositionStream *stream = &outer->stream;
-    cyclic = stream->mode == 2U && stream->applied != 0U;
+    cyclic =
+        (stream->mode == PROTOCOL_CYCLIC_ARM_ACTIVE || stream->mode == PROTOCOL_CYCLIC_ARM_MIT) &&
+        stream->applied != 0U;
     if (cyclic)
     {
         if (stream->braking && !stream->brake_started)
@@ -549,6 +552,50 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         return;
     }
 
+#if BSP_BOARD == BSP_BOARD_AT32F456
+    PositionStream *stream = &outer->stream;
+    if (stream->mode == PROTOCOL_CYCLIC_ARM_MIT && stream->applied != 0U && !stream->braking)
+    {
+        float output_rad = stream->measured_output_rad;
+        float reference_rad = stream->reference.position_rad;
+        float output_equivalent_rad =
+            stream->motor_origin_rad +
+            (output_rad - stream->captured_output_urad * 1.0e-6f) * stream->scale;
+        float velocity = Encoder_GetMechVelContinuous(encoder);
+        if (!isfinite(output_rad) || !isfinite(velocity) ||
+            !MotorAxisProfile_TargetWithinBounds(&configuration->application.axis_profile,
+                                                 reference_rad))
+        {
+            MotorFault_Report(m, MOTOR_FAULT_INVALID_PARAMETERS);
+            m->id_target_a = 0.0f;
+            m->iq_target_a = 0.0f;
+            outer->ready = false;
+            return;
+        }
+        float requested_a = stream->kp_a_rad * (reference_rad - output_equivalent_rad) +
+                            stream->kd_a_rad_s * (stream->reference.speed_rad_s - velocity) +
+                            stream->iq_per_nm * stream->feedforward_nm;
+        float low = m->iq_target_a - stream->slew_a_per_tick;
+        float high = m->iq_target_a + stream->slew_a_per_tick;
+        float current_limit_a = configuration->application.current_limit_a;
+        m->id_target_a = 0.0f;
+        m->iq_target_a =
+            fminf(fmaxf(fminf(fmaxf(requested_a, low), high), -current_limit_a), current_limit_a);
+        /* 持续跟踪实际输出，使断流刹停可以接回已配置的速度积分器。 */
+        PiController_TrackOutput(&outer->cascade.speed_controller, m->iq_target_a);
+        m->position_reference_rad = reference_rad;
+        m->speed_ramped_rad_s = stream->reference.speed_rad_s;
+        m->position_velocity_filtered_rad_s = velocity;
+        m->position_trajectory_speed_rad_s = stream->reference.speed_rad_s;
+        m->position_trajectory_acceleration_rad_s2 = 0.0f;
+        m->position_target_reached =
+            stream->settled &&
+            fabsf(reference_rad - output_equivalent_rad) <= 0.0017453293f * fabsf(stream->scale) &&
+            fabsf(velocity) <= 0.01f * fabsf(stream->scale);
+        outer->ready = true;
+        return;
+    }
+#endif
     if (m->control_mode == MOTOR_CONTROL_POSITION)
     {
         bool valid = position_mode_update_control(
@@ -587,7 +634,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
                                      outer->position_otg.target_rad == m->position_target_rad &&
                                      output.target_reached;
 #if BSP_BOARD == BSP_BOARD_AT32F456
-        if (outer->stream.mode == 2U && outer->stream.applied != 0U)
+        if (outer->stream.mode >= PROTOCOL_CYCLIC_ARM_ACTIVE && outer->stream.applied != 0U)
         {
             m->position_target_reached = outer->stream.settled && output.target_reached;
         }

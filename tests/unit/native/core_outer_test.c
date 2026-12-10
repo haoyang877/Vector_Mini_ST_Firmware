@@ -10,6 +10,7 @@
 #include "motor_control.h"
 #include "speed_control.h"
 #include "application_config.h"
+#include "yg_protocol_cyclic.h"
 
 static MotorOuterLoop outer;
 
@@ -791,6 +792,54 @@ static void check_roll_sustained_phase_current(void)
 
 /** @brief 执行单项核心组合合同；失败返回非零，不接触硬件。 */
 #if BSP_BOARD == BSP_BOARD_AT32F456
+static void check_mit_brake_current(void)
+{
+    for (int direction = -1; direction <= 1; direction += 2)
+    {
+        setup(MOTOR_CONTROL_POSITION);
+        s_configuration.application.current_limit_a = 7.0f;
+        s_configuration.application.axis_profile.minimum_position_rad = -2.0f;
+        s_configuration.application.axis_profile.maximum_position_rad = 2.0f;
+        tick();
+        /* 重放 Roll 联动中旧正向电流尚未卸下、参考已反向的采样。 */
+        s_position_rad = direction * 0.630f;
+        s_speed_rad_s = direction * 2.8f;
+        s_motor.iq_target_a = direction * 5.944f;
+        outer.stream = (PositionStream){
+            .mode = PROTOCOL_CYCLIC_ARM_MIT,
+            .applied = 1U,
+            .reference = {direction * -0.063f, direction * -0.030f, 0.0f},
+            .scale = 1.0f,
+            .measured_output_rad = s_position_rad,
+            .kp_a_rad = 40.0f / 0.55132875f,
+            .kd_a_rad_s = 0.8f / 0.55132875f,
+            .iq_per_nm = 1.0f / 0.55132875f,
+            .feedforward_nm = direction * 0.886f,
+            .slew_a_per_tick = 0.003f,
+        };
+        for (unsigned i = 0U; i < 72U; ++i)
+        {
+            const float previous_a = s_motor.iq_target_a;
+            tick();
+            CHECK((previous_a - s_motor.iq_target_a) * direction > 0.0f);
+            CHECK(fabsf(previous_a - s_motor.iq_target_a) <= 0.087501f);
+        }
+        CHECK(s_motor.iq_target_a * direction < 0.0f);
+        for (unsigned i = 0U; i < 160U; ++i)
+        {
+            tick();
+            CHECK(fabsf(s_motor.iq_target_a) <= 7.0f);
+        }
+        CHECK(s_motor.iq_target_a == direction * -7.0f && s_motor.fault_code == MOTOR_FAULT_NONE);
+        /* 追随运动方向增加驱动力矩时继续使用会话斜率。 */
+        outer.stream.reference.position_rad = direction * 1.0f;
+        const float braking_a = s_motor.iq_target_a;
+        tick();
+        CHECK(fabsf(s_motor.iq_target_a - braking_a - direction * 0.003f) < 0.00001f);
+        outer.stream = (PositionStream){0};
+    }
+}
+
 static void check_cyclic_braking(const MotorAxisPreset *preset)
 {
     setup(MOTOR_CONTROL_POSITION);
@@ -877,6 +926,7 @@ int main(int argc, char **argv)
         static const MotorAxisPreset s_pitch = {.joint = MOTOR_JOINT_PITCH};
         static const MotorAxisPreset s_yaw = {.joint = MOTOR_JOINT_YAW};
         static const MotorAxisPreset s_roll = {.joint = MOTOR_JOINT_ROLL};
+        check_mit_brake_current();
         check_cyclic_braking(&s_roll);
         check_cyclic_braking(&s_pitch);
         check_cyclic_braking(&s_yaw);

@@ -33,6 +33,7 @@ static float position_mode_maximum_speed(const MotorConfiguration *configuration
 #define ROLL_PLAN_LEAD_TICKS (3U * POSITION_PLAN_LEAD_TICKS)
 
 #define ROLL_HOLD_CONFIRM_TICKS (CASCADE_POSITION_LOOP_FREQ / 20U) /* 50 ms */
+#define MIT_BRAKE_REVERSAL_S 0.040f
 
 bool MotorOuterLoop_TakePositionPlan(MotorOuterLoop *outer, MotorPositionPlan *work)
 {
@@ -575,9 +576,18 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         float requested_a = stream->kp_a_rad * (reference_rad - output_equivalent_rad) +
                             stream->kd_a_rad_s * (stream->reference.speed_rad_s - velocity) +
                             stream->iq_per_nm * stream->feedforward_nm;
-        float low = m->iq_target_a - stream->slew_a_per_tick;
-        float high = m->iq_target_a + stream->slew_a_per_tick;
         float current_limit_a = configuration->application.current_limit_a;
+        float slew_a = stream->slew_a_per_tick;
+        /* 制动方向的电流变化可以更快，避免旧驱动力矩在换向时继续加速。 */
+        if (fabsf(velocity) > 0.01f * fabsf(stream->scale) &&
+            (requested_a - m->iq_target_a) * velocity < 0.0f)
+        {
+            slew_a =
+                fmaxf(slew_a,
+                      current_limit_a * (2.0f * CASCADE_POSITION_LOOP_TS_S / MIT_BRAKE_REVERSAL_S));
+        }
+        float low = m->iq_target_a - slew_a;
+        float high = m->iq_target_a + slew_a;
         m->id_target_a = 0.0f;
         m->iq_target_a =
             fminf(fmaxf(fminf(fmaxf(requested_a, low), high), -current_limit_a), current_limit_a);

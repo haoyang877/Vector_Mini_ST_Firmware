@@ -31,7 +31,7 @@ static bool active_session_valid(const MotorStateMachine *machine)
            (uint32_t)(BspSystem_TimeMs() - machine->motion_renewed_ms) < PROTOCOL_MOTION_LEASE_MS;
 }
 
-/* 一次会话绑定一次输出零位与电机坐标；正常使能、位置闭环和租约仍归原状态机。 */
+/* ARM 只在接管时执行。一次会话绑定一次输出零位与电机坐标。 */
 static ProtocolCode arm(MotorStateMachine *machine,
                         uint8_t mode,
                         uint32_t session,
@@ -39,10 +39,11 @@ static ProtocolCode arm(MotorStateMachine *machine,
                         const ProtocolMitGains *gains)
 {
     PositionStream *stream = &machine->drive.outer->stream;
+    const bool terminal_integral = gains != NULL && gains->terminal;
     if (stream->mode != 0U)
     {
         if (stream->session != session || stream->mode != mode || stream->disarming ||
-            stream->braking)
+            stream->braking || stream->terminal_integral != terminal_integral)
         {
             return PROTOCOL_RESULT_BUSY;
         }
@@ -95,7 +96,8 @@ static ProtocolCode arm(MotorStateMachine *machine,
                                         machine->drive.motor->position_target_rad,
                                         motor_origin - coordinates.motor_position_rad,
                                         machine->drive.motor->position_velocity_filtered_rad_s,
-                                        coordinates.gear_ratio))
+                                        coordinates.gear_ratio,
+                                        false))
         {
             *detail = PROTOCOL_CYCLIC_DETAIL_WAIT_SETTLED;
             return PROTOCOL_RESULT_BUSY;
@@ -116,6 +118,10 @@ static ProtocolCode arm(MotorStateMachine *machine,
         stream->kp_a_rad = ((float)gains->kp * 1.0e-6f) * stream->iq_per_nm / scale;
         stream->kd_a_rad_s = ((float)gains->kd * 1.0e-6f) * stream->iq_per_nm / scale;
         stream->slew_a_per_tick = (float)gains->current_slew * 2.5e-10f;
+        stream->terminal_integral = terminal_integral;
+        stream->ki_a_rad_s = ((float)gains->terminal_ki * 1.0e-6f) * stream->iq_per_nm / scale;
+        stream->integral_limit_a =
+            ((float)gains->terminal_limit * 1.0e-6f) * fabsf(stream->iq_per_nm);
         stream->captured_iq_ma =
             (int32_t)roundf(machine->drive.motor->iq_target_a * copysignf(1000.0f, scale));
     }
@@ -146,6 +152,10 @@ static ProtocolCode control(void *context,
         }
         else if (stream->mode != PROTOCOL_CYCLIC_ARM_SHADOW && stream->applied != 0U)
         {
+            if (!stream->braking)
+            {
+                stream->terminal_handback = stream->terminal_integral;
+            }
             stream->braking = true;
             stream->disarming = true;
             stream->count = 0U;
@@ -158,7 +168,9 @@ static ProtocolCode control(void *context,
         }
     }
     status->mode = stream->mode;
-    status->flags = (stream->synchronized ? 1U : 0U) | (stream->applied != 0U ? 2U : 0U);
+    status->flags =
+        (stream->synchronized ? 1U : 0U) | (stream->applied != 0U ? 2U : 0U) |
+        (stream->mode != 0U && stream->terminal_integral ? PROTOCOL_CYCLIC_FLAG_MIT_TERMINAL : 0U);
     status->last_sequence =
         stream->applied == 0U
             ? 0U
@@ -189,7 +201,9 @@ static ProtocolCode stream_control_mit(void *context,
 {
     /* 以会话固定增益，避免高速点任意改变闭环增益或电流量程。 */
     if (gains->kp == 0U || gains->kd == 0U || gains->torque_per_amp < 10000U ||
-        gains->current_slew == 0U)
+        gains->current_slew == 0U || gains->terminal_ki > 4000000000U ||
+        gains->terminal_limit > 2147000000U ||
+        ((gains->terminal_ki == 0U) != (gains->terminal_limit == 0U)))
     {
         return PROTOCOL_RESULT_OUT_OF_RANGE;
     }

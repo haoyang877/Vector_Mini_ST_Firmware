@@ -61,7 +61,7 @@ def main() -> None:
     ):
         if f"VECTOR {name} {vectors[name]}" not in result.stdout.splitlines():
             raise RuntimeError(f"驱动服务黄金字节不匹配：{name}")
-    for fixture in ("cyclic_position_v1.json", "cyclic_mit_v1.json"):
+    for fixture in ("cyclic_position_v1.json", "cyclic_mit_v1.json", "cyclic_mit_terminal_v1.json"):
         cyclic = json.loads(
             (ROOT / "tests/fixtures/protocol" / fixture).read_text(encoding="utf-8")
         )

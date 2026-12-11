@@ -292,7 +292,7 @@ yg_protocol_result_t Protocol_QueueMessage(ProtocolEndpoint *endpoint,
 
 static void test_mit_feedback_and_watchdog(void)
 {
-    PositionStream stream = {.mode = PROTOCOL_CYCLIC_ARM_MIT};
+    PositionStream stream = {.mode = PROTOCOL_CYCLIC_ARM_MIT, .terminal_integral = true};
     PositionOtgReference reference = {.speed_rad_s = 2.0f};
     PositionStream_Sync(&stream, 100U, 1000U);
     assert(PositionStream_Push(&stream, reference, 101U, 1000U, 1U, false, -0.5f));
@@ -311,7 +311,8 @@ static void test_mit_feedback_and_watchdog(void)
     assert(fabsf(stream.reference.position_rad - 0.004f) < 1.0e-6f);
     assert(PositionStream_Push(&stream, reference, 117U, 1067U, 17U, false, 0.7f));
     PositionStream_Tick(&stream, 1068U);
-    assert(stream.braking && stream.disarming && stream.applied == 2U && stream.count == 0U);
+    assert(stream.braking && stream.disarming && !stream.terminal_handback &&
+           stream.applied == 2U && stream.count == 0U);
 }
 
 static void test_inconsistent_sync(void)
@@ -363,6 +364,76 @@ static void test_clock_session_isolation(void)
            outer.stream.rejected == 1);
 }
 
+/* 用实际会话回调核对接管所有权、负向坐标换算和重复请求。 */
+static void test_mit_terminal_ownership(void)
+{
+    MotorAxisPreset preset = {.joint = MOTOR_JOINT_ROLL};
+    MotorConfiguration config = {.device = {.node_id = 5}, .preset = &preset};
+    MotorOuterLoop outer = {0};
+    MotorControlState motor = {.control_mode = MOTOR_CONTROL_POSITION,
+                               .position_reference_rad = 2.0f,
+                               .position_target_rad = 2.0f};
+    MotorStateMachine machine = {.state = MOTOR_STATE_RUNNING, .motion_lease_active = true};
+    ProtocolEndpoint endpoint = {0};
+    ProtocolCyclicStatus status = {0};
+    machine.drive.outer = &outer;
+    machine.drive.configuration = &config;
+    machine.drive.motor = &motor;
+    outer.position_otg.finished = true;
+    outer.position_otg.target_rad = 2.0f;
+    s_coordinates = (MotorOutputCoordinates){.output_position_rad = 0.5f,
+                                             .motor_position_rad = 2.0f,
+                                             .gear_ratio = 12.0f,
+                                             .direction = -1};
+    s_ms = 0;
+    AppCyclic_Init(&endpoint, &machine);
+    ProtocolCyclic *service = &endpoint.cyclic;
+    ProtocolMitGains gains = {.kp = 12000000U,
+                              .kd = 1200000U,
+                              .torque_per_amp = 500000U,
+                              .current_slew = 60000000U,
+                              .terminal_ki = 12000000U,
+                              .terminal = true};
+    assert(service->control_mit(&machine, 51, &gains, &status) == PROTOCOL_RESULT_OUT_OF_RANGE);
+    gains.terminal_limit = 1000000U;
+    assert(service->control_mit(&machine, 51, &gains, &status) == PROTOCOL_RESULT_OK);
+    assert(status.flags == PROTOCOL_CYCLIC_FLAG_MIT_TERMINAL && outer.stream.integral_a == 0.0f);
+    assert(fabsf(outer.stream.ki_a_rad_s - 2.0f) < 1.0e-6f &&
+           fabsf(outer.stream.integral_limit_a - 2.0f) < 1.0e-6f);
+    outer.stream.integral_a = 0.1f;
+    assert(service->control_mit(&machine, 51, &gains, &status) == PROTOCOL_RESULT_OK &&
+           outer.stream.integral_a == 0.1f);
+    gains.terminal = false;
+    gains.terminal_ki = 0U;
+    gains.terminal_limit = 0U;
+    assert(service->control_mit(&machine, 51, &gains, &status) == PROTOCOL_RESULT_BUSY);
+    assert(service->control(&machine, PROTOCOL_CYCLIC_DISARM, 51, &status) == PROTOCOL_RESULT_OK &&
+           status.flags == 0U);
+    assert(service->control_mit(&machine, 52, &gains, &status) == PROTOCOL_RESULT_OK &&
+           status.flags == 0U && outer.stream.integral_a == 0.0f);
+    outer.stream.applied = 1U;
+    assert(service->control(&machine, PROTOCOL_CYCLIC_DISARM, 52, &status) ==
+               PROTOCOL_RESULT_ACCEPTED &&
+           !outer.stream.terminal_handback);
+    outer.stream = (PositionStream){
+        .mode = PROTOCOL_CYCLIC_ARM_MIT, .session = 53U, .applied = 1U, .terminal_integral = true};
+    assert(service->control(&machine, PROTOCOL_CYCLIC_DISARM, 52, &status) ==
+               PROTOCOL_RESULT_DENIED &&
+           !outer.stream.terminal_handback);
+    assert(service->control(&machine, PROTOCOL_CYCLIC_DISARM, 53, &status) ==
+               PROTOCOL_RESULT_ACCEPTED &&
+           outer.stream.terminal_handback);
+    outer.stream = (PositionStream){.mode = PROTOCOL_CYCLIC_ARM_MIT,
+                                    .session = 54U,
+                                    .applied = 1U,
+                                    .braking = true,
+                                    .disarming = true,
+                                    .terminal_integral = true};
+    assert(service->control(&machine, PROTOCOL_CYCLIC_DISARM, 54, &status) ==
+               PROTOCOL_RESULT_ACCEPTED &&
+           !outer.stream.terminal_handback);
+}
+
 int main(void)
 {
     test_reference_stream(MOTOR_JOINT_ROLL, 5);
@@ -374,6 +445,7 @@ int main(void)
     test_inconsistent_sync();
     test_mit_feedback_and_watchdog();
     test_clock_session_isolation();
+    test_mit_terminal_ownership();
     puts("PASS cyclic session, shadow, future clock, loss, wrap, interpolation, role and lease");
     return 0;
 }

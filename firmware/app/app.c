@@ -327,7 +327,8 @@ static bool configure_protocol_device_info(AppContext *app)
 #endif
     if (app->endpoint.cyclic.point != NULL)
     {
-        capabilities.features |= PROTOCOL_FEATURE_CYCLIC_POSITION | PROTOCOL_FEATURE_CYCLIC_MIT;
+        capabilities.features |= PROTOCOL_FEATURE_CYCLIC_POSITION | PROTOCOL_FEATURE_CYCLIC_MIT |
+                                 PROTOCOL_FEATURE_CYCLIC_MIT_TERMINAL;
     }
     if (app->endpoint.hardware_check.handle != NULL)
     {

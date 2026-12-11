@@ -39,6 +39,9 @@ typedef struct
     int32_t captured_output_urad;
     uint32_t sync_observed_ms;
     float feedforward_nm, kp_a_rad, kd_a_rad_s, iq_per_nm, slew_a_per_tick, measured_output_rad;
+    bool terminal_integral;                         /**< 由 MIT 接管协商固定，旧式接管为假。 */
+    bool terminal_handback;                         /**< 活动末端积分会话由显式 DISARM 启动交还。 */
+    float ki_a_rad_s, integral_limit_a, integral_a; /**< 电机坐标中的末端积分配置和当前输出。 */
     int32_t captured_iq_ma;
     PositionStreamFeedback feedback[2];
     uint8_t feedback_head, feedback_count;
@@ -49,15 +52,18 @@ typedef struct
  * @param plan 当前实际执行的原规划或本地刹停规划。
  * @param expected_rad 应与已完成规划一致的电机轴终点。
  * @param error_rad 闭环参考与实测电机轴角度之差。
- * @param motor_speed_rad_s 原闭环使用的实测滤波电机轴速度。
+ * @param motor_speed_rad_s 实测电机轴速度，普通交接使用原闭环滤波量。
  * @param ratio 转子每转动多少弧度对应输出轴转动一弧度，取正值。
- * @return 规划结束且输出轴绝对偏差 ≤0.1°、速度绝对值 ≤10 mrad/s 时为真。
+ * @param terminal_handback 由显式 DISARM 启动的末端积分交还，比较未滤波实测速度。
+ * @return 规划结束、终点一致、输出速度绝对值 ≤10 mrad/s 且输出误差在窗口内时为真。
+ *         普通窗口为 0.1°，显式末端积分交还窗口为 1°。
  */
 bool PositionStream_CanTransfer(const PositionOtg *plan,
                                 float expected_rad,
                                 float error_rad,
                                 float motor_speed_rad_s,
-                                float ratio);
+                                float ratio,
+                                bool terminal_handback);
 
 /**
  * @brief 设置或校正时基锚点，异常同步保留原映射。

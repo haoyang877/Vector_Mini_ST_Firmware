@@ -875,6 +875,72 @@ static void check_mit_brake_current(void)
     }
 }
 
+/** @brief 回放两种坐标方向，检查静止积分、最终电流余量和改目标时卸载。 */
+static void check_mit_terminal_current(void)
+{
+    for (int direction = -1; direction <= 1; direction += 2)
+    {
+        setup(MOTOR_CONTROL_POSITION);
+        s_configuration.application.current_limit_a = 1.0f;
+        s_configuration.application.axis_profile.minimum_position_rad = -2.0f;
+        s_configuration.application.axis_profile.maximum_position_rad = 2.0f;
+        tick();
+        s_motor.iq_target_a = 0.0f;
+        outer.stream = (PositionStream){
+            .mode = PROTOCOL_CYCLIC_ARM_MIT,
+            .applied = 1U,
+            .reference = {.position_rad = s_position_rad + direction * 0.01f},
+            .settled = true,
+            .scale = direction,
+            .motor_origin_rad = s_position_rad,
+            .kp_a_rad = 1.0f,
+            .iq_per_nm = direction,
+            .slew_a_per_tick = 0.005f,
+            .terminal_integral = true,
+            .ki_a_rad_s = 100.0f,
+            .integral_limit_a = 0.2f,
+        };
+        tick();
+        CHECK(outer.stream.integral_a == 0.0f); /* 基础 P 项已占满首拍斜率。 */
+        for (unsigned i = 0U; i < 1000U; ++i)
+        {
+            tick();
+        }
+        CHECK(fabsf(outer.stream.integral_a - direction * 0.2f) < 1.0e-6f);
+        outer.stream.feedforward_nm = 2.0f;
+        outer.stream.reference.position_rad = s_position_rad - direction * 0.01f;
+        for (unsigned i = 0U; i < 800U; ++i)
+        {
+            tick();
+        }
+        CHECK(fabsf(outer.stream.integral_a) < 0.001f);
+        CHECK(s_motor.iq_target_a == direction * 1.0f);
+        outer.stream.reference.position_rad = s_position_rad + direction * 0.01f;
+        for (unsigned i = 0U; i < 100U; ++i)
+        {
+            tick();
+        }
+        CHECK(fabsf(outer.stream.integral_a) < 0.001f);
+
+        outer.stream.feedforward_nm = 0.0f;
+        for (unsigned i = 0U; i < 1500U; ++i)
+        {
+            tick();
+        }
+        CHECK(fabsf(outer.stream.integral_a - direction * 0.2f) < 1.0e-6f);
+        outer.stream.settled = false;
+        for (unsigned i = 0U; i <= 240U; ++i)
+        {
+            float prior_a = s_motor.iq_target_a;
+            tick();
+            CHECK(fabsf(s_motor.iq_target_a - prior_a) <= 0.005001f);
+        }
+        CHECK(fabsf(outer.stream.integral_a) < 1.0e-6f);
+        CHECK(s_motor.fault_code == MOTOR_FAULT_NONE);
+        outer.stream = (PositionStream){0};
+    }
+}
+
 static void check_cyclic_braking(const MotorAxisPreset *preset)
 {
     setup(MOTOR_CONTROL_POSITION);
@@ -909,8 +975,9 @@ static void check_cyclic_braking(const MotorAxisPreset *preset)
     s_speed_rad_s = 0.0f;
     tick();
     CHECK(!s_motor.position_target_reached);
-    CHECK(PositionStream_CanTransfer(&outer.position_otg, target, target - s_position_rad, 0, 40));
-    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target + 0.01f, 0, 0, 40));
+    CHECK(PositionStream_CanTransfer(
+        &outer.position_otg, target, target - s_position_rad, 0, 40, false));
+    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target + 0.01f, 0, 0, 40, false));
     /* 以各轴对应电机角的最近 binary32 表示测试边界及相邻一格，两侧同样含边界。 */
     const float ratios[] = {1.0f, 40.0f};
     for (unsigned i = 0; i < 2U; ++i)
@@ -920,14 +987,38 @@ static void check_cyclic_braking(const MotorAxisPreset *preset)
         for (int sign = -1; sign <= 1; sign += 2)
         {
             CHECK(PositionStream_CanTransfer(
-                &outer.position_otg, target, sign * nextafterf(edge, 0.0f), 0, ratio));
-            CHECK(PositionStream_CanTransfer(&outer.position_otg, target, sign * edge, 0, ratio));
+                &outer.position_otg, target, sign * nextafterf(edge, 0.0f), 0, ratio, false));
+            CHECK(PositionStream_CanTransfer(
+                &outer.position_otg, target, sign * edge, 0, ratio, false));
             CHECK(!PositionStream_CanTransfer(
-                &outer.position_otg, target, sign * nextafterf(edge, INFINITY), 0, ratio));
+                &outer.position_otg, target, sign * nextafterf(edge, INFINITY), 0, ratio, false));
+            const float handback_edge = (float)(3.14159265358979323846 / 180.0 * ratio);
+            const float observed_error_rad = sign * 0.003002f * ratio;
+            CHECK(!PositionStream_CanTransfer(
+                &outer.position_otg, target, observed_error_rad, 0, ratio, false));
+            CHECK(PositionStream_CanTransfer(
+                &outer.position_otg, target, observed_error_rad, 0, ratio, true));
+            CHECK(PositionStream_CanTransfer(&outer.position_otg,
+                                             target,
+                                             sign * handback_edge,
+                                             sign * 0.01f * ratio,
+                                             ratio,
+                                             true));
+            CHECK(!PositionStream_CanTransfer(&outer.position_otg,
+                                              target,
+                                              sign * nextafterf(handback_edge, INFINITY),
+                                              0,
+                                              ratio,
+                                              true));
         }
     }
-    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target, 0, -0.401f, 40));
-    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target, NAN, 0, 40));
+    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target, 0, -0.401f, 40, false));
+    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target, 0, -0.401f, 40, true));
+    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target, NAN, 0, 40, true));
+    CHECK(!PositionStream_CanTransfer(&outer.position_otg, target + 0.01f, 0, 0, 40, true));
+    PositionOtg unfinished = outer.position_otg;
+    unfinished.finished = false;
+    CHECK(!PositionStream_CanTransfer(&unfinished, target, 0, 0, 40, true));
     outer.stream = (PositionStream){0};
 }
 #endif
@@ -963,6 +1054,7 @@ int main(int argc, char **argv)
         static const MotorAxisPreset s_roll = {.joint = MOTOR_JOINT_ROLL};
         check_mit_brake_current();
         check_mit_damping_filter();
+        check_mit_terminal_current();
         check_cyclic_braking(&s_roll);
         check_cyclic_braking(&s_pitch);
         check_cyclic_braking(&s_yaw);

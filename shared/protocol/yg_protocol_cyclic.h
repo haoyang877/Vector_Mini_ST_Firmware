@@ -12,6 +12,8 @@
 #define PROTOCOL_CYCLIC_MIT_FEEDBACK 204U
 #define PROTOCOL_FEATURE_CYCLIC_MIT (1UL << 30U)
 #define PROTOCOL_FEATURE_CYCLIC_POSITION (1UL << 29U)
+#define PROTOCOL_FEATURE_CYCLIC_MIT_TERMINAL (1UL << 31U)
+#define PROTOCOL_CYCLIC_FLAG_MIT_TERMINAL (1U << 2U)
 #define PROTOCOL_CYCLIC_DETAIL_WAIT_SETTLED 1U /**< ARM_ACTIVE 的 BUSY：原位置闭环仍在收敛。 */
 
 enum
@@ -47,9 +49,11 @@ typedef struct
 typedef struct
 {
     uint32_t kp, kd, torque_per_amp, current_slew;
+    uint32_t terminal_ki, terminal_limit;
+    bool terminal;
 } ProtocolMitGains;
 
-/** @brief 本次会话统计；flags bit0 有有效时钟映射，bit1 已执行首个参考。 */
+/** @brief 本次会话统计；flags bit0 已同步，bit1 已执行，bit2 驱动负责 MIT 末端积分。 */
 typedef struct
 {
     uint8_t mode, flags;

@@ -701,6 +701,7 @@ static yg_protocol_result_t handle_cyclic_control(ProtocolEndpoint *endpoint,
     const uint8_t *payload = request->payload;
     ProtocolCyclicStatus status = {0};
     ProtocolCode code;
+    const bool terminal = request->payload_length == 32U;
     if (request->source_node != PROTOCOL_MASTER_ID)
     {
         code = PROTOCOL_RESULT_FORBIDDEN;
@@ -710,12 +711,13 @@ static yg_protocol_result_t handle_cyclic_control(ProtocolEndpoint *endpoint,
     {
         code = PROTOCOL_RESULT_UNSUPPORTED;
     }
-    else if (request->payload_length != 8U && request->payload_length != 24U)
+    else if (request->payload_length != 8U && request->payload_length != 24U && !terminal)
     {
         code = PROTOCOL_RESULT_BAD_LENGTH;
     }
     else if (payload[0] > PROTOCOL_CYCLIC_ARM_MIT ||
-             request->payload_length != (payload[0] == PROTOCOL_CYCLIC_ARM_MIT ? 24U : 8U) ||
+             (payload[0] == PROTOCOL_CYCLIC_ARM_MIT ? request->payload_length == 8U
+                                                    : request->payload_length != 8U) ||
              payload[1] != 0U || YgProtocol_ReadU16Le(payload + 2U) != 0U ||
              (payload[0] != PROTOCOL_CYCLIC_STATUS && YgProtocol_ReadU32Le(payload + 4U) == 0U))
     {
@@ -723,13 +725,20 @@ static yg_protocol_result_t handle_cyclic_control(ProtocolEndpoint *endpoint,
     }
     else if (payload[0] == PROTOCOL_CYCLIC_ARM_MIT)
     {
-        ProtocolMitGains gains = {YgProtocol_ReadU32Le(payload + 8U),
-                                  YgProtocol_ReadU32Le(payload + 12U),
-                                  YgProtocol_ReadU32Le(payload + 16U),
-                                  YgProtocol_ReadU32Le(payload + 20U)};
+        ProtocolMitGains gains = {
+            .kp = YgProtocol_ReadU32Le(payload + 8U),
+            .kd = YgProtocol_ReadU32Le(payload + 12U),
+            .torque_per_amp = YgProtocol_ReadU32Le(payload + 16U),
+            .current_slew = YgProtocol_ReadU32Le(payload + 20U),
+            .terminal_ki = terminal ? YgProtocol_ReadU32Le(payload + 24U) : 0U,
+            .terminal_limit = terminal ? YgProtocol_ReadU32Le(payload + 28U) : 0U,
+            .terminal = terminal,
+        };
+        const uint32_t features =
+            PROTOCOL_FEATURE_CYCLIC_MIT | (terminal ? PROTOCOL_FEATURE_CYCLIC_MIT_TERMINAL : 0U);
         code =
             endpoint->cyclic.control_mit != NULL &&
-                    (endpoint->device.capabilities.features & PROTOCOL_FEATURE_CYCLIC_MIT) != 0U
+                    (endpoint->device.capabilities.features & features) == features
                 ? endpoint->cyclic.control_mit(
                       endpoint->cyclic.context, YgProtocol_ReadU32Le(payload + 4U), &gains, &status)
                 : PROTOCOL_RESULT_UNSUPPORTED;

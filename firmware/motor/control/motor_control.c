@@ -35,6 +35,57 @@ static float position_mode_maximum_speed(const MotorConfiguration *configuration
 #define ROLL_HOLD_CONFIRM_TICKS (CASCADE_POSITION_LOOP_FREQ / 20U) /* 50 ms */
 #define MIT_BRAKE_REVERSAL_S 0.040f
 #define MIT_DAMPING_FILTER_HZ 15.0f
+#define MIT_INTEGRAL_RELEASE_S 0.060f
+#define MIT_INTEGRAL_ERROR_CAP_RAD 0.034906585f /* 输出轴 2° */
+
+#if BSP_BOARD == BSP_BOARD_AT32F456
+#if defined(__CC_ARM)
+#pragma push
+#pragma O2
+#pragma Ospace
+#endif
+
+static float mit_terminal_current(PositionStream *stream,
+                                  float base_a,
+                                  float error_rad,
+                                  bool slow,
+                                  float previous_a,
+                                  float slew_a,
+                                  float current_limit_a)
+{
+    const float limit_a =
+        stream->integral_limit_a < current_limit_a ? stream->integral_limit_a : current_limit_a;
+    float integral_a = Math_Constrain(stream->integral_a, -limit_a, limit_a);
+    if (!stream->settled)
+    {
+        /* 改目标时连续卸去旧端点的积分，并保持总电流斜率限制。 */
+        const float max_release_a = limit_a * (CASCADE_POSITION_LOOP_TS_S / MIT_INTEGRAL_RELEASE_S);
+        const float release_a = slew_a < max_release_a ? slew_a : max_release_a;
+        integral_a -= Math_Constrain(integral_a, -release_a, release_a);
+    }
+    else if (slow)
+    {
+        const float error_cap_rad = MIT_INTEGRAL_ERROR_CAP_RAD * fabsf(stream->scale);
+        const float step_a = stream->ki_a_rad_s * CASCADE_POSITION_LOOP_TS_S *
+                             Math_Constrain(error_rad, -error_cap_rad, error_cap_rad);
+        const float direction = step_a >= 0.0f ? 1.0f : -1.0f;
+        const float bound_a =
+            Math_Constrain(previous_a + direction * slew_a, -current_limit_a, current_limit_a);
+        /* 按增加积分的方向取本拍可执行边界；趋向脱离饱和时始终允许积分。 */
+        const float remaining_a = direction * (bound_a - (base_a + integral_a));
+        if (remaining_a > 0.0f)
+        {
+            integral_a += direction * Math_Constrain(direction * step_a, 0.0f, remaining_a);
+            integral_a = Math_Constrain(integral_a, -limit_a, limit_a);
+        }
+    }
+    stream->integral_a = integral_a;
+    return integral_a;
+}
+#if defined(__CC_ARM)
+#pragma pop
+#endif
+#endif
 
 bool MotorOuterLoop_TakePositionPlan(MotorOuterLoop *outer, MotorPositionPlan *work)
 {
@@ -580,9 +631,11 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         float filtered_rad_s = m->position_velocity_filtered_rad_s;
         UTILS_LP_FAST(filtered_rad_s, velocity, filter_ratio / (1.0f + filter_ratio));
         const float stationary_speed_rad_s = 0.01f * fabsf(stream->scale);
-        float requested_a = stream->kp_a_rad * (reference_rad - output_equivalent_rad) +
-                            stream->kd_a_rad_s * (stream->reference.speed_rad_s - filtered_rad_s) +
-                            stream->iq_per_nm * stream->feedforward_nm;
+        const float error_rad = reference_rad - output_equivalent_rad;
+        const float base_a = stream->kp_a_rad * error_rad +
+                             stream->kd_a_rad_s * (stream->reference.speed_rad_s - filtered_rad_s) +
+                             stream->iq_per_nm * stream->feedforward_nm;
+        float requested_a = base_a + (stream->terminal_integral ? stream->integral_a : 0.0f);
         float current_limit_a = configuration->application.current_limit_a;
         float slew_a = stream->slew_a_per_tick;
         /* 制动方向的电流变化可以更快，避免旧驱动力矩在换向时继续加速。 */
@@ -592,6 +645,16 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
             slew_a =
                 fmaxf(slew_a,
                       current_limit_a * (2.0f * CASCADE_POSITION_LOOP_TS_S / MIT_BRAKE_REVERSAL_S));
+        }
+        if (stream->terminal_integral)
+        {
+            requested_a = base_a + mit_terminal_current(stream,
+                                                        base_a,
+                                                        error_rad,
+                                                        fabsf(velocity) <= stationary_speed_rad_s,
+                                                        m->iq_target_a,
+                                                        slew_a,
+                                                        current_limit_a);
         }
         float low = m->iq_target_a - slew_a;
         float high = m->iq_target_a + slew_a;
@@ -605,10 +668,9 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         m->position_velocity_filtered_rad_s = filtered_rad_s;
         m->position_trajectory_speed_rad_s = stream->reference.speed_rad_s;
         m->position_trajectory_acceleration_rad_s2 = 0.0f;
-        m->position_target_reached =
-            stream->settled &&
-            fabsf(reference_rad - output_equivalent_rad) <= 0.0017453293f * fabsf(stream->scale) &&
-            fabsf(velocity) <= stationary_speed_rad_s;
+        m->position_target_reached = stream->settled &&
+                                     fabsf(error_rad) <= 0.0017453293f * fabsf(stream->scale) &&
+                                     fabsf(velocity) <= stationary_speed_rad_s;
         outer->ready = true;
         return;
     }

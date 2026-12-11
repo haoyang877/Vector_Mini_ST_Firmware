@@ -71,6 +71,10 @@ typedef struct
 typedef yg_protocol_frame_view_t yg_protocol_message_t;
 
 /* 固定宽度字节转换无共享状态，允许未对齐地址；容量由编解码调用方验证。 */
+#if defined(__CC_ARM) && defined(FIRMWARE_TARGET_AT32_OFF) && !defined(__BIG_ENDIAN)
+/* ARMCC 的 packed 访问按当前目标对齐选项生成，保持线路小端字节序。 */
+#define YG_PROTOCOL_ARMCC_PACKED_LE 1
+#endif
 
 /**
  * @brief 从小端字节读取无符号 16 位值。
@@ -80,7 +84,11 @@ typedef yg_protocol_frame_view_t yg_protocol_message_t;
  */
 static inline uint16_t YgProtocol_ReadU16Le(const uint8_t *data)
 {
+#if defined(YG_PROTOCOL_ARMCC_PACKED_LE)
+    return *(const __packed uint16_t *)data;
+#else
     return (uint16_t)data[0] | ((uint16_t)data[1] << 8U);
+#endif
 }
 
 /**
@@ -91,8 +99,12 @@ static inline uint16_t YgProtocol_ReadU16Le(const uint8_t *data)
  */
 static inline uint32_t YgProtocol_ReadU32Le(const uint8_t *data)
 {
+#if defined(YG_PROTOCOL_ARMCC_PACKED_LE)
+    return *(const __packed uint32_t *)data;
+#else
     return (uint32_t)data[0] | ((uint32_t)data[1] << 8U) | ((uint32_t)data[2] << 16U) |
            ((uint32_t)data[3] << 24U);
+#endif
 }
 
 /**
@@ -111,26 +123,34 @@ static inline uint64_t YgProtocol_ReadU64Le(const uint8_t *data)
  * @brief 将无符号 16 位值写为小端字节。
  * @param data 非空可写缓冲区，至少 2 字节，允许未对齐地址。
  * @param value 待写入的无符号整数。
- * @note 按地址递增写入，无容量检查、硬件、分配或共享状态，可在 ISR 调用。
+ * @note 写入小端字节序，无容量检查、硬件、分配或共享状态，可在 ISR 调用。
  */
 static inline void YgProtocol_WriteU16Le(uint8_t *data, uint16_t value)
 {
+#if defined(YG_PROTOCOL_ARMCC_PACKED_LE)
+    *(__packed uint16_t *)data = value;
+#else
     data[0] = (uint8_t)(value);
     data[1] = (uint8_t)(value >> 8U);
+#endif
 }
 
 /**
  * @brief 将无符号 32 位值写为小端字节。
  * @param data 非空可写缓冲区，至少 4 字节，允许未对齐地址。
  * @param value 待写入的无符号整数。
- * @note 按地址递增写入，无容量检查、硬件、分配或共享状态，可在 ISR 调用。
+ * @note 写入小端字节序，无容量检查、硬件、分配或共享状态，可在 ISR 调用。
  */
 static inline void YgProtocol_WriteU32Le(uint8_t *data, uint32_t value)
 {
+#if defined(YG_PROTOCOL_ARMCC_PACKED_LE)
+    *(__packed uint32_t *)data = value;
+#else
     data[0] = (uint8_t)(value);
     data[1] = (uint8_t)(value >> 8U);
     data[2] = (uint8_t)(value >> 16U);
     data[3] = (uint8_t)(value >> 24U);
+#endif
 }
 
 /**

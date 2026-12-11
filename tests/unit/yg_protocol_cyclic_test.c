@@ -48,6 +48,15 @@ static ProtocolCode cyclic_mit_control_probe(void *context,
         cyclic_control_probe(context, PROTOCOL_CYCLIC_ARM_ACTIVE, session, status);
     status->mode = PROTOCOL_CYCLIC_ARM_MIT;
     status->captured_iq_ma = -200;
+    if (gains->terminal)
+    {
+        assert(gains->terminal_ki == 12500000U && gains->terminal_limit == 900000U);
+        status->flags |= PROTOCOL_CYCLIC_FLAG_MIT_TERMINAL;
+    }
+    else
+    {
+        assert(gains->terminal_ki == 0U && gains->terminal_limit == 0U);
+    }
     return result;
 }
 
@@ -222,6 +231,26 @@ static void cyclic_position_contract(void)
     assert(decoded.payload_length == 44U && decoded.payload[4] == PROTOCOL_CYCLIC_ARM_MIT &&
            (int32_t)YgProtocol_ReadU32Le(decoded.payload + 40U) == -200);
     cyclic_print_frame("mit_arm_reply", &reply);
+
+    request.payload_length = 32U;
+    ++request.sequence;
+    YgProtocol_WriteU32Le(payload + 24U, 12500000U);
+    YgProtocol_WriteU32Le(payload + 28U, 900000U);
+    const unsigned old_controls = probe.controls;
+    assert(cyclic_receive(request, NULL) == YG_PROTOCOL_OK);
+    assert(queue_pop(&endpoint.tx_queue, &reply));
+    assert(decode_can_frame(&reply, 2U, &decoded) == YG_PROTOCOL_OK);
+    assert(decoded.payload_length == 4U && probe.controls == old_controls &&
+           YgProtocol_ReadU16Le(decoded.payload) == PROTOCOL_RESULT_UNSUPPORTED);
+
+    endpoint.device.capabilities.features |= PROTOCOL_FEATURE_CYCLIC_MIT_TERMINAL;
+    ++request.sequence;
+    assert(cyclic_receive(request, "arm_mit_terminal") == YG_PROTOCOL_OK);
+    assert(queue_pop(&endpoint.tx_queue, &reply));
+    assert(decode_can_frame(&reply, 2U, &decoded) == YG_PROTOCOL_OK);
+    assert(decoded.payload_length == 44U && probe.controls == old_controls + 1U &&
+           decoded.payload[5] == (3U | PROTOCOL_CYCLIC_FLAG_MIT_TERMINAL));
+    cyclic_print_frame("mit_terminal_arm_reply", &reply);
 
     uint8_t feedback[16];
     YgProtocol_WriteU32Le(feedback, CYCLIC_TEST_SESSION);

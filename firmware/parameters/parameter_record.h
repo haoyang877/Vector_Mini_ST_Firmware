@@ -187,6 +187,16 @@ void Param_Upload(InterfaceParam *param, const MotorConfiguration *configuration
 void Param_Download(const void *record, uint32_t size_bytes, MotorConfiguration *configuration);
 
 /**
+ * @brief 在启动后识别 AT32 Roll 的历史默认位置减速度并迁移到活动档。
+ * @param[in] record 已由 Param_Download 校验的基础参数记录。
+ * @param[in,out] configuration 由同一记录装载的活动配置。
+ * @return 活动配置改变时为 true，调用方须推进活动修订号。
+ * @note 不修改原记录或 Flash。用户设置过的其他档位不参与迁移。
+ */
+bool Param_MigrateRollPositionDefault(const InterfaceParam *record,
+                                      MotorConfiguration *configuration);
+
+/**
  * @brief 计算当前schema14记录CRC32，跳过record_crc32槽。
  * @param param 调用方独占的完整当前记录，不能为空。
  * @return 标准反射 CRC32，首块种子为零。

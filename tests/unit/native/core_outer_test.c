@@ -395,6 +395,8 @@ static void check_roll_position_hold(void)
         {.joint = MOTOR_JOINT_UNKNOWN},
         {.joint = MOTOR_JOINT_PITCH},
         {.joint = MOTOR_JOINT_YAW},
+        {.joint = MOTOR_JOINT_WHEEL_LEFT},
+        {.joint = MOTOR_JOINT_WHEEL_RIGHT},
         {.joint = MOTOR_JOINT_ROLL, .damper_torque_nm = 1.5f}};
     enum
     {
@@ -699,8 +701,8 @@ static void check_position_plan_deadline(void)
 
 #if BSP_BOARD == BSP_BOARD_AT32F456
 /**
- * @brief 检查两轴用实际外环执行整形后的速度上限、刹停时序和位置跟踪。
- * @param[in] preset 夹具所用的 Pitch 或 Yaw 轴，须在用例内保持有效。
+ * @brief 检查三轴用实际外环执行整形后的速度上限、刹停时序和位置跟踪。
+ * @param[in] preset 夹具使用的关节轴，须在用例内保持有效。
  * @param[in] expected_delay_ticks 预期的最后一个抽头延时，单位为外环拍。
  */
 static void check_stop_shaping(const MotorAxisPreset *preset, unsigned expected_delay_ticks)
@@ -712,6 +714,13 @@ static void check_stop_shaping(const MotorAxisPreset *preset, unsigned expected_
     s_configuration.application.axis_profile.maximum_position_rad = 1.5f;
     s_configuration.application.axis_profile.maximum_speed_rad_s = 0.6f;
     tick();
+    const bool roll = preset->joint == MOTOR_JOINT_ROLL;
+    PositionOtgReference raw_history[1U + 96U * CASCADE_POSITION_LOOP_FREQ / 1000U];
+    const unsigned history_size = sizeof(raw_history) / sizeof(raw_history[0]);
+    for (unsigned i = 0U; i < history_size; ++i)
+    {
+        raw_history[i] = outer.position_otg.reference;
+    }
     s_motor.position_target_rad = -1.2f;
     bool has_lag = false;
     bool has_cruise = false;
@@ -726,12 +735,35 @@ static void check_stop_shaping(const MotorAxisPreset *preset, unsigned expected_
         }
         s_position_rad = s_motor.position_reference_rad;
         s_speed_rad_s = s_motor.position_trajectory_speed_rad_s;
+        if (roll)
+        {
+            /* 用普通卷积独立验证实际 p/v/a，不从被测延迟线读取。 */
+            const PositionOtgReference now = outer.position_otg.reference;
+            const unsigned index = i % history_size;
+            const PositionOtgReference half =
+                raw_history[(index + history_size - (history_size - 1U) / 2U) % history_size];
+            const PositionOtgReference full = raw_history[(index + 1U) % history_size];
+            raw_history[index] = now;
+            const double position = 0.259513158 * now.position_rad +
+                                    0.499822364 * half.position_rad +
+                                    0.240664478 * full.position_rad;
+            const double speed = 0.259513158 * now.speed_rad_s + 0.499822364 * half.speed_rad_s +
+                                 0.240664478 * full.speed_rad_s;
+            const double acceleration = 0.259513158 * now.acceleration_rad_s2 +
+                                        0.499822364 * half.acceleration_rad_s2 +
+                                        0.240664478 * full.acceleration_rad_s2;
+            CHECK(fabs(s_position_rad - position) < 1e-6);
+            CHECK(fabs(s_speed_rad_s - speed) < 1e-6);
+            CHECK(fabs(s_motor.position_trajectory_acceleration_rad_s2 - acceleration) < 2e-6);
+        }
         CHECK(fabsf(s_speed_rad_s) <= 0.600001f);
         CHECK(s_position_rad >= -1.200001f && s_position_rad <= 0.300001f);
         has_lag |= s_position_rad - outer.position_otg.reference.position_rad > 0.01f;
         has_cruise |= fabsf(s_speed_rad_s + 0.6f) < 0.000001f;
+        const unsigned tail_ticks =
+            roll ? outer.position_shaper.roll.tail_ticks : outer.position_shaper.stop.tail_ticks;
         if (outer.position_otg.finished && outer.position_otg.target_rad == -1.2f &&
-            outer.stop_shaper.tail_ticks != 0U)
+            tail_ticks != 0U)
         {
             delayed_after_raw_finish = true;
             ++held_tail_ticks;
@@ -749,9 +781,39 @@ static void check_stop_shaping(const MotorAxisPreset *preset, unsigned expected_
     CHECK(s_motor.position_trajectory_acceleration_rad_s2 == 0.0f);
     s_motor.control_mode = MOTOR_CONTROL_VQ;
     tick();
-    CHECK(!outer.stop_shaper.armed && outer.stop_shaper.tail_ticks == 0U);
+    if (roll)
+    {
+        CHECK(outer.position_shaper.roll.count == 0U &&
+              outer.position_shaper.roll.tail_ticks == 0U);
+    }
+    else
+    {
+        CHECK(!outer.position_shaper.stop.armed && outer.position_shaper.stop.tail_ticks == 0U);
+    }
 }
 #endif
+
+/** @brief 两个轮轴普通速度环可正负对称执行，且不会推进关节位置规划。 */
+static void check_wheel_speed_mode(void)
+{
+    static const MotorAxisPreset presets[] = {{.joint = MOTOR_JOINT_WHEEL_LEFT},
+                                              {.joint = MOTOR_JOINT_WHEEL_RIGHT}};
+    for (unsigned i = 0U; i < sizeof(presets) / sizeof(presets[0]); ++i)
+    {
+        setup(MOTOR_CONTROL_SPEED);
+        s_configuration.preset = &presets[i];
+        const float direction = i == 0U ? 1.0f : -1.0f;
+        s_motor.speed_target_rad_s = direction * 0.5f;
+        for (unsigned step = 0U; step < SPEED_LOOP_FREQ / 20U; ++step)
+        {
+            tick();
+        }
+        CHECK(MotorOuterLoop_IsReady(&outer) && s_motor.fault_code == MOTOR_FAULT_NONE);
+        CHECK(direction * s_motor.speed_ramped_rad_s > 0.0f);
+        CHECK(direction * s_motor.iq_target_a > 0.0f && fabsf(s_motor.iq_target_a) <= 4.0f);
+        CHECK(!outer.position_otg.initialized && outer.plan.state == PLAN_IDLE);
+    }
+}
 
 static void check_roll_sustained_phase_current(void)
 {
@@ -815,9 +877,12 @@ int main(int argc, char **argv)
         check_roll_position_hold();
         check_position_plan_deadline();
         check_roll_sustained_phase_current();
+        check_wheel_speed_mode();
 #if BSP_BOARD == BSP_BOARD_AT32F456
+        static const MotorAxisPreset s_roll = {.joint = MOTOR_JOINT_ROLL};
         static const MotorAxisPreset s_pitch = {.joint = MOTOR_JOINT_PITCH};
         static const MotorAxisPreset s_yaw = {.joint = MOTOR_JOINT_YAW};
+        check_stop_shaping(&s_roll, 96U * CASCADE_POSITION_LOOP_FREQ / 1000U);
         check_stop_shaping(
             &s_pitch, POSITION_STOP_SHAPER_MAX_DELAY_SAMPLES * POSITION_STOP_SHAPER_SAMPLE_TICKS);
         check_stop_shaping(&s_yaw,

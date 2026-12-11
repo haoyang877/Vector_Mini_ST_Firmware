@@ -110,6 +110,40 @@ int main(void)
         assert(configuration.application.speed_deceleration_rad_s2 == (wheel ? 20.0f : p->control.deceleration_rad_s2));
         assert(configuration.application.position_acceleration_rad_s2 == configuration.application.speed_acceleration_rad_s2);
         assert(configuration.application.position_deceleration_rad_s2 == configuration.application.speed_deceleration_rad_s2);
+        if (wheel)
+        {
+            /* 旧 APP 保存的热模型槽不影响轮轴的标定、角色或 CAN 档。 */
+            InterfaceParam legacy = record;
+            const float old_thermal[7] = {3.0f, 7.0f, 66.0f, 0.8f, 0.7f, 1.0f, 0.5f};
+            memcpy(legacy.reserved, old_thermal, sizeof(old_thermal));
+            legacy.encoder_mechanical_zero_q15 = 724;
+            legacy.record_crc32 = Param_RecordCrc(&legacy);
+            MotorConfiguration restored;
+            Param_Download(&legacy, sizeof(legacy), &restored);
+            assert(!Param_MigrateRollPositionDefault(&legacy, &restored));
+            assert(restored.configuration_confirmed && restored.device.node_id == node);
+            assert(restored.preset->joint == roles[node - 3]);
+            assert(restored.device.can_bitrate_profile == 11U);
+            assert(restored.device.encoder.mechanical_zero_q15 == 724);
+            assert(restored.device.encoder.linearization_lut_q15[71] == -42);
+        }
+        else if (node == 5)
+        {
+            InterfaceParam legacy = record;
+            legacy.position_acceleration_rad_s2 = 3.14159265f;
+            legacy.position_deceleration_rad_s2 = 3.14159265f;
+            legacy.record_crc32 = Param_RecordCrc(&legacy);
+            MotorConfiguration restored;
+            Param_Download(&legacy, sizeof(legacy), &restored);
+            assert(Param_MigrateRollPositionDefault(&legacy, &restored));
+            assert(restored.application.position_deceleration_rad_s2 == 0.262f);
+            assert(legacy.position_deceleration_rad_s2 == 3.14159265f);
+            legacy.position_deceleration_rad_s2 = 1.047f;
+            legacy.record_crc32 = Param_RecordCrc(&legacy);
+            Param_Download(&legacy, sizeof(legacy), &restored);
+            assert(!Param_MigrateRollPositionDefault(&legacy, &restored));
+            assert(restored.application.position_deceleration_rad_s2 == 1.047f);
+        }
         if (node >= 6)
         {
             const float ratio = p->gear_ratio;

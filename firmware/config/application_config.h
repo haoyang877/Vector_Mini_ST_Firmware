@@ -121,6 +121,9 @@
 #define PARAM_APP_DEFAULT_SPEED_LIMIT_RPS  0.50f
 /* S 曲线从零加速度升至有效上限的时间，s。 */
 #define POSITION_OTG_ACCEL_RISE_TIME_S    0.1f
+#define ROLL_POSITION_DEFAULT_DECEL_RAD_S2 0.262f
+#define ROLL_POSITION_OTG_HALF_RAMP_MIN_S 0.20f
+#define ROLL_POSITION_SHAPER_DELAY_MS     48U
 #define PARAM_APP_POSITION_ACCEL_RPS2     0.125f
 #define PARAM_APP_POSITION_DECEL_RPS2     0.5f
 /* 人工整定输入：位置 Kp 为 1/s，Kd 为无量纲，不由电机 R/L 自动求得。 */

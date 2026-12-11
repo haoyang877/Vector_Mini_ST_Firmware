@@ -62,6 +62,23 @@ typedef struct
     uint16_t tail_ticks;     /**< 到位前剩余整形拍数，零表示没有待处理的尾段。 */
     bool armed;              /**< 已获得合法的静止起点。 */
 } PositionStopShaper;
+
+/** @brief Roll 将 48 ms 和 96 ms 抽头直接取自位置外环节拍。 */
+enum
+{
+    ROLL_SHAPER_DELAY_TICKS = ROLL_POSITION_SHAPER_DELAY_MS * CASCADE_POSITION_LOOP_FREQ / 1000U,
+    ROLL_SHAPER_TAIL_TICKS = 2U * ROLL_SHAPER_DELAY_TICKS
+};
+
+/** @brief Roll 外环独占的 4 kHz 原始轨迹，收到复位请求后作废。 */
+typedef struct
+{
+    PositionOtgReference history[ROLL_SHAPER_TAIL_TICKS]; /**< 原始位置、速度和加速度。 */
+    float initial_position_rad;                           /**< 首个静止参考的角度，rad。 */
+    uint16_t index;      /**< 下一条历史的写入下标，环绕于 ROLL_SHAPER_TAIL_TICKS。 */
+    uint16_t count;      /**< 有效历史的条数，零表示还未取得静止起点。 */
+    uint16_t tail_ticks; /**< 到位前剩余的外环拍数。 */
+} RollPositionShaper;
 #endif
 
 /** @brief 调用方独占的外环及前台位置规划状态。 */
@@ -75,7 +92,12 @@ typedef struct
     PositionCascadeState cascade;
     PositionPlanQueue plan;
 #if BSP_BOARD == BSP_BOARD_AT32F456
-    PositionStopShaper stop_shaper; /**< 仅 AT32F456 的 Pitch/Yaw 位置模式使用。 */
+    /** 一个实例对应一个轴。Roll 与 Pitch/Yaw 的历史互斥，复位只需使旧数据失效。 */
+    union
+    {
+        RollPositionShaper roll; /**< Roll 的全节拍历史。 */
+        PositionStopShaper stop; /**< Pitch、Yaw 的毫秒历史。 */
+    } position_shaper;
 #endif
     uint32_t plan_serial;
 } MotorOuterLoop;

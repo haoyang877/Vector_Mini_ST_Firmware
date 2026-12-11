@@ -307,15 +307,21 @@ static bool position_cascade_run(PositionCascadeState *state,
         {
             speed_limit_rad_s = config->speed_limit_rad_s;
         }
-        speed_command_rad_s = position_cascade_clamp(config->reference_speed_rad_s +
-                                                         config->position_kp * position_error_rad -
-                                                         config->position_kd * filtered_speed_rad_s,
-                                                     speed_limit_rad_s);
+        float position_derivative_rad_s = -filtered_speed_rad_s;
+        if (BSP_BOARD == BSP_BOARD_AT32F456 && config->roll_motion_enabled)
+        {
+            /* Roll 巡航时用整形参考速度与反馈之差，到位后仍按测速阻尼。 */
+            position_derivative_rad_s += config->reference_speed_rad_s;
+        }
+        speed_command_rad_s = position_cascade_clamp(
+            config->reference_speed_rad_s + config->position_kp * position_error_rad +
+                config->position_kd * position_derivative_rad_s,
+            speed_limit_rad_s);
         float terminal_weight = 0.0f;
         float acceleration_rad_s2 = config->reference_acceleration_rad_s2;
         const float final_error_rad = config->final_target_rad - measured_position_rad;
         const PositionTerminalState *terminal = &state->terminal;
-        if (config->roll_motion_enabled)
+        if (BSP_BOARD != BSP_BOARD_AT32F456 && config->roll_motion_enabled)
         {
             update_roll_terminal(
                 &state->terminal, config, measured_position_rad, filtered_speed_rad_s);

@@ -693,6 +693,30 @@ void Param_Download(const void *record, uint32_t size_bytes, MotorConfiguration 
     }
 }
 
+/**
+ * @brief 将已识别的 AT32 Roll 历史默认减速档恢复为现用活动减速度。
+ * @param[in] record 本次已成功装载的基础记录。
+ * @param[in,out] configuration 对应活动配置，只改动位置减速度。
+ * @return 应用旧默认迁移时为 true，其他记录保持原值。
+ * @note 在启动装载阶段使用，不写 Flash 或改变记录 CRC。
+ */
+bool Param_MigrateRollPositionDefault(const InterfaceParam *record,
+                                      MotorConfiguration *configuration)
+{
+    const MotorAxisPreset *preset = configuration->preset;
+    const float legacy_ramp_rad_s2 = 3.14159265f;
+    if (BSP_BOARD != BSP_BOARD_AT32F456 ||
+        configuration->configuration_source != MOTOR_CONFIGURATION_STORED || preset == NULL ||
+        preset->joint != MOTOR_JOINT_ROLL ||
+        record->position_acceleration_rad_s2 != legacy_ramp_rad_s2 ||
+        record->position_deceleration_rad_s2 != legacy_ramp_rad_s2)
+    {
+        return false;
+    }
+    configuration->application.position_deceleration_rad_s2 = ROLL_POSITION_DEFAULT_DECEL_RAD_S2;
+    return true;
+}
+
 uint32_t Param_CoordinateCrc(const MotorAxisRecord *record)
 {
     const InterfaceParam *motor = &record->motor;

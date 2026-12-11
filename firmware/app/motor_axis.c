@@ -55,15 +55,16 @@ void MotorAxis_Init(MotorAxis *axis)
     axis->foc.bus_voltage_filtered_v = NAN;
 #endif
     /* 固定启动暂存区与停机保存共用；装载失败沿用默认值。 */
-    bool roll_position_default_migrated = false;
+    bool parameters_migrated = false;
     if (axis->hardware->read_record(&axis->calibration.storage.record,
                                     sizeof(axis->calibration.storage.record)) == BSP_OK)
     {
         Param_Download(&axis->calibration.storage.record.motor,
                        sizeof(axis->calibration.storage.record.motor),
                        &axis->configuration);
-        roll_position_default_migrated = Param_MigrateRollPositionDefault(
-            &axis->calibration.storage.record.motor, &axis->configuration);
+        parameters_migrated = Param_MigrateRollPositionDefault(
+                                  &axis->calibration.storage.record.motor, &axis->configuration) ||
+                              Param_MigrateRightWheelPositionLimit(&axis->configuration);
         axis->parameters.stored_record_crc = axis->calibration.storage.record.motor.record_crc32;
     }
     else
@@ -96,7 +97,7 @@ void MotorAxis_Init(MotorAxis *axis)
         output_record_valid = Param_RestoreOutputEncoder(
             &axis->calibration.storage.record, &axis->output_encoder, &axis->linear_hall);
     }
-    axis->parameters.revision = roll_position_default_migrated ? 2U : 1U;
+    axis->parameters.revision = parameters_migrated ? 2U : 1U;
     axis->parameters.saved_revision =
         output_record_valid &&
                 axis->calibration.storage.record.output.magic == PARAM_OUTPUT_ENCODER_V3

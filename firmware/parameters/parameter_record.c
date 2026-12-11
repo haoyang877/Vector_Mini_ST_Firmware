@@ -717,6 +717,35 @@ bool Param_MigrateRollPositionDefault(const InterfaceParam *record,
     return true;
 }
 
+/**
+ * @brief 在启动时把旧右轮的 2 rad/s 位置包络迁到 20 rad/s。
+ * @param[in,out] configuration 由有效 Flash 记录装载的独占活动配置。
+ * @return 成功重建活动轴记录时为 true，其他情况保持原配置。
+ * @note 只修改活动轴包络及其 CRC；位置目标、Flash 和标定保持原值。
+ */
+bool Param_MigrateRightWheelPositionLimit(MotorConfiguration *configuration)
+{
+    const MotorAxisPreset *preset = configuration->preset;
+    MotorApplicationConfig *application = &configuration->application;
+    MotorAxisProfile *profile = &application->axis_profile;
+    const float wheel_position_limit_rad_s = 20.0f;
+    if (BSP_BOARD != BSP_BOARD_AT32F456 ||
+        configuration->configuration_source != MOTOR_CONFIGURATION_STORED || preset == NULL ||
+        preset->joint != MOTOR_JOINT_WHEEL_RIGHT || !application->axis_profile_valid ||
+        profile->maximum_speed_rad_s != 2.0f ||
+        application->speed_limit_rad_s < wheel_position_limit_rad_s)
+    {
+        return false;
+    }
+    /* 原 2 rad/s 轴包络来自旧右轮配置。只重建活动包络，原记录仍用于复核标定。 */
+    return MotorAxisProfile_CreateJoint(profile,
+                                        profile->identity.numeric.joint_type,
+                                        profile->identity.numeric.config_revision,
+                                        profile->minimum_position_rad,
+                                        profile->maximum_position_rad,
+                                        wheel_position_limit_rad_s);
+}
+
 uint32_t Param_CoordinateCrc(const MotorAxisRecord *record)
 {
     const InterfaceParam *motor = &record->motor;

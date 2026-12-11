@@ -197,6 +197,14 @@ bool Param_MigrateRollPositionDefault(const InterfaceParam *record,
                                       MotorConfiguration *configuration);
 
 /**
+ * @brief 允许通用限速已达 20 rad/s 的旧右轮配置使用与左轮一致的位置速度包络。
+ * @param[in,out] configuration 已验证的活动配置；成功时更新轴包络和其 CRC。
+ * @return 活动轴包络发生迁移时为 true，其他情况保留活动配置。
+ * @note 启动时调用，推进活动修订号；保留位置规划速度、原始参数记录和标定。
+ */
+bool Param_MigrateRightWheelPositionLimit(MotorConfiguration *configuration);
+
+/**
  * @brief 计算当前schema14记录CRC32，跳过record_crc32槽。
  * @param param 调用方独占的完整当前记录，不能为空。
  * @return 标准反射 CRC32，首块种子为零。

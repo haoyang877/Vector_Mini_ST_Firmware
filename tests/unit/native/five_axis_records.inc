@@ -126,6 +126,42 @@ int main(void)
             assert(restored.device.can_bitrate_profile == 11U);
             assert(restored.device.encoder.mechanical_zero_q15 == 724);
             assert(restored.device.encoder.linearization_lut_q15[71] == -42);
+            assert(!Param_MigrateRightWheelPositionLimit(&restored));
+
+            /* 仅右轮旧版 2 rad/s 轴包络需要迁移。活动位置限速由显式参数写入更新。 */
+            legacy.axis_profile.maximum_speed_rad_s = 2.0f;
+            legacy.axis_profile.crc32 =
+                Crc32_Compute(&legacy.axis_profile, offsetof(MotorAxisProfile, crc32), 0U);
+            legacy.position_maximum_speed_rad_s = 2.0f;
+            legacy.speed_limit_rad_s = 19.0f;
+            legacy.record_crc32 = Param_RecordCrc(&legacy);
+            Param_Download(&legacy, sizeof(legacy), &restored);
+            assert(!Param_MigrateRightWheelPositionLimit(&restored));
+
+            legacy.speed_limit_rad_s = 30.0f;
+            legacy.record_crc32 = Param_RecordCrc(&legacy);
+            Param_Download(&legacy, sizeof(legacy), &restored);
+            assert(Param_MigrateRightWheelPositionLimit(&restored) == (node == 4));
+            assert(restored.application.axis_profile.maximum_speed_rad_s ==
+                   (node == 4 ? 20.0f : 2.0f));
+            assert(restored.application.position_maximum_speed_rad_s == 2.0f);
+            assert(restored.application.speed_limit_rad_s == 30.0f);
+            assert(restored.device.encoder.mechanical_zero_q15 == 724);
+            assert(restored.device.encoder.linearization_lut_q15[71] == -42);
+            assert(!Param_MigrateRightWheelPositionLimit(&restored));
+
+            const ParameterWriteRequest position_limit = {
+                .parameter_id = 23U, .value_type = PARAMETER_VALUE_I32, .raw_value = 20000U};
+            assert(ParameterValue_Apply(&restored, &position_limit) ==
+                   (node == 4 ? PARAMETER_OK : PARAMETER_OUT_OF_RANGE));
+            if (node == 4)
+            {
+                Param_Upload(&legacy, &restored);
+                Param_Download(&legacy, sizeof(legacy), &restored);
+                assert(restored.application.axis_profile.maximum_speed_rad_s == 20.0f);
+                assert(restored.application.position_maximum_speed_rad_s == 20.0f);
+                assert(!Param_MigrateRightWheelPositionLimit(&restored));
+            }
         }
         else if (node == 5)
         {

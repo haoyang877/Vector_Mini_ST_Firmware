@@ -89,7 +89,7 @@ allows = ["target_profile", "motor_math", "platform_api", "motor", "parameters",
 
 [architecture.layers.platform_stm32]
 paths = ["firmware/platform/bsp/mcu/stm32g4"]
-allows = ["platform_internal", "target_profile", "platform_api", "motor", "parameters", "platform_stm32", "cubemx", "shared", "platform_config", "app_config"]
+allows = ["platform_internal", "target_profile", "platform_api", "platform_stm32", "cubemx", "shared", "platform_config", "app_config"]
 
 [architecture.layers.platform_at32]
 paths = ["firmware/platform/bsp/mcu/at32f456"]
@@ -116,7 +116,7 @@ allows = ["platform_internal", "platform_api", "platform_at32", "platform_config
 
 [architecture.layers.cubemx]
 paths = ["firmware/platform/bsp/mcu/stm32g4/generated/Core"]
-allows = ["platform_api", "motor", "parameters", "communication", "app", "platform_stm32", "cubemx", "platform_config"]
+allows = ["platform_api", "cubemx"]
 
 [architecture.layers.loader_api]
 paths = ["loader/ports/include"]

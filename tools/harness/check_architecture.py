@@ -14,6 +14,15 @@ from common import ROOT, config
 DEBT = ROOT / "tools/harness/architecture_debt.json"
 INCLUDE = re.compile(r'^\s*#\s*include\s+[<"]([^>"]+)[>"]', re.MULTILINE)
 LOADER_PORTABLE_LAYERS = {"loader_core", "loader_runtime", "loader_product", "loader_api"}
+FIRMWARE_PORTABLE_LAYERS = {
+    "motor_math",
+    "shared",
+    "platform_api",
+    "motor",
+    "parameters",
+    "communication",
+    "app",
+}
 HARDWARE_HEADER = re.compile(r"^(?:stm32|gd32|at32|hc32|core_cm|cmsis|hal_|ll_)", re.I)
 
 
@@ -57,13 +66,20 @@ def scan() -> list[dict]:
             continue
         text = source.read_text(encoding="utf-8-sig", errors="replace")
         for include in INCLUDE.findall(text):
-            if source_layer in LOADER_PORTABLE_LAYERS | {
-                "platform_encoder",
-                "platform_measurement",
-                "telemetry",
-                "platform_pwm",
-                "platform_can",
-            } and HARDWARE_HEADER.match(Path(include).name):
+            candidates = []
+            local = (source.parent / include).resolve()
+            if local.is_file():
+                candidates = [local]
+            elif Path(include).name in headers:
+                candidates = headers[Path(include).name]
+            targets = {(candidate, owner(candidate, roots)) for candidate in candidates}
+            targets = {(candidate, layer) for candidate, layer in targets if layer}
+            resolved_layers = {layer for _, layer in targets}
+            if (
+                source_layer in LOADER_PORTABLE_LAYERS | FIRMWARE_PORTABLE_LAYERS
+                and HARDWARE_HEADER.match(Path(include).name)
+                and not (resolved_layers and resolved_layers <= {"target_profile"})
+            ):
                 source_rel = source.relative_to(ROOT).as_posix()
                 violations.append(
                     {
@@ -74,15 +90,7 @@ def scan() -> list[dict]:
                     }
                 )
                 continue
-            candidates = []
-            local = (source.parent / include).resolve()
-            if local.is_file():
-                candidates = [local]
-            elif Path(include).name in headers:
-                candidates = headers[Path(include).name]
-            targets = {(candidate, owner(candidate, roots)) for candidate in candidates}
-            targets = {(candidate, layer) for candidate, layer in targets if layer}
-            if len({layer for _, layer in targets}) != 1:
+            if len(resolved_layers) != 1:
                 continue
             target, target_layer = sorted(targets, key=lambda pair: str(pair[0]))[0]
             if target_layer in layers[source_layer]["allows"]:

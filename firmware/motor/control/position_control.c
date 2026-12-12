@@ -182,24 +182,54 @@ static void update_damper_feedforward(PositionCascadeState *state,
     }
 }
 
+static bool config_floats_valid(const PositionCascadeConfig *config,
+                                const uint16_t *offsets,
+                                unsigned count,
+                                bool allow_zero)
+{
+    for (unsigned i = 0U; i < count; ++i)
+    {
+        float value;
+        memcpy(&value, (const uint8_t *)config + offsets[i], sizeof(value));
+        if (!isfinite(value) || (allow_zero ? value < 0.0f : value <= 0.0f))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool position_cascade_config_valid(const PositionCascadeConfig *config)
 {
-    return config != NULL && isfinite(config->update_period_s) && config->update_period_s > 0.0f &&
-           config->call_divider > 0U && isfinite(config->target_position) &&
-           isfinite(config->reference_speed_rad_s) && isfinite(config->position_error_window) &&
-           config->position_error_window > 0.0f &&
+    static const uint16_t s_positive_offsets[] = {
+        offsetof(PositionCascadeConfig, update_period_s),
+        offsetof(PositionCascadeConfig, position_error_window),
+        offsetof(PositionCascadeConfig, maximum_speed),
+        offsetof(PositionCascadeConfig, current_limit_a),
+    };
+    static const uint16_t s_nonnegative_offsets[] = {
+        offsetof(PositionCascadeConfig, velocity_filter_hz),
+        offsetof(PositionCascadeConfig, position_kp),
+        offsetof(PositionCascadeConfig, position_kd),
+        offsetof(PositionCascadeConfig, speed_kp),
+        offsetof(PositionCascadeConfig, speed_ki),
+        offsetof(PositionCascadeConfig, damper_current_a),
+    };
+    return config != NULL && config->call_divider > 0U && isfinite(config->target_position) &&
+           isfinite(config->reference_speed_rad_s) && isfinite(config->speed_limit_rad_s) &&
+           config_floats_valid(config,
+                               s_positive_offsets,
+                               sizeof(s_positive_offsets) / sizeof(s_positive_offsets[0]),
+                               false) &&
+           config_floats_valid(config,
+                               s_nonnegative_offsets,
+                               sizeof(s_nonnegative_offsets) / sizeof(s_nonnegative_offsets[0]),
+                               true) &&
            config->position_error_window <= POSITION_CASCADE_POSITION_ERROR_WINDOW_MAX_RAD &&
-           isfinite(config->velocity_filter_hz) && config->velocity_filter_hz >= 0.0f &&
            config->velocity_filter_hz * config->update_period_s <= 0.5f &&
-           isfinite(config->maximum_speed) && config->maximum_speed > 0.0f &&
-           isfinite(config->speed_limit_rad_s) &&
-           config->speed_limit_rad_s >= config->maximum_speed && isfinite(config->position_kp) &&
-           config->position_kp >= 0.0f && config->position_kp <= CASCADE_POSITION_KP_MAX_PER_S &&
-           isfinite(config->position_kd) && config->position_kd >= 0.0f &&
-           config->position_kd <= CASCADE_POSITION_KD_MAX && isfinite(config->speed_kp) &&
-           config->speed_kp >= 0.0f && isfinite(config->speed_ki) && config->speed_ki >= 0.0f &&
-           isfinite(config->current_limit_a) && config->current_limit_a > 0.0f &&
-           isfinite(config->damper_current_a) && config->damper_current_a >= 0.0f &&
+           config->speed_limit_rad_s >= config->maximum_speed &&
+           config->position_kp <= CASCADE_POSITION_KP_MAX_PER_S &&
+           config->position_kd <= CASCADE_POSITION_KD_MAX &&
            isfinite(config->speed_kp * config->current_limit_a) &&
            isfinite(config->speed_ki * config->current_limit_a);
 }

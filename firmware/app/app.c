@@ -65,45 +65,34 @@ static void handle_parameter_request(void *context,
         result = PARAMETER_UNSUPPORTED;
         break;
     }
-    ProtocolStatus status = PROTOCOL_FAILED;
-    uint16_t detail = 7U;
-    switch (result)
+    typedef struct
     {
-    case PARAMETER_OK:
-        status = PROTOCOL_OK;
-        detail = 0U;
-        break;
-    case PARAMETER_UNSUPPORTED:
-        status = PROTOCOL_UNSUPPORTED;
-        detail = 1U;
-        break;
-    case PARAMETER_WRONG_STATE:
-        status = PROTOCOL_DENIED;
-        detail = 5U;
-        break;
-    case PARAMETER_READ_ONLY:
-        status = PROTOCOL_DENIED;
-        detail = 2U;
-        break;
-    case PARAMETER_REVISION_CONFLICT:
-        status = PROTOCOL_DENIED;
-        detail = 6U;
-        break;
-    case PARAMETER_BAD_TYPE:
-    case PARAMETER_INVALID_ARGUMENT:
-        status = PROTOCOL_INVALID_ARGUMENT;
-        detail = 3U;
-        break;
-    case PARAMETER_OUT_OF_RANGE:
-        status = PROTOCOL_OUT_OF_RANGE;
-        detail = 4U;
-        break;
-    default:
-        break;
+        ProtocolStatus status;
+        uint16_t detail;
+    } ParameterReplyMap;
+    static const ParameterReplyMap s_reply_map[] = {
+        [PARAMETER_OK] = {PROTOCOL_OK, 0U},
+        [PARAMETER_UNSUPPORTED] = {PROTOCOL_UNSUPPORTED, 1U},
+        [PARAMETER_WRONG_STATE] = {PROTOCOL_DENIED, 5U},
+        [PARAMETER_READ_ONLY] = {PROTOCOL_DENIED, 2U},
+        [PARAMETER_REVISION_CONFLICT] = {PROTOCOL_DENIED, 6U},
+        [PARAMETER_BAD_TYPE] = {PROTOCOL_INVALID_ARGUMENT, 3U},
+        [PARAMETER_INVALID_ARGUMENT] = {PROTOCOL_INVALID_ARGUMENT, 3U},
+        [PARAMETER_OUT_OF_RANGE] = {PROTOCOL_OUT_OF_RANGE, 4U},
+    };
+    ParameterReplyMap mapped = {PROTOCOL_FAILED, 7U};
+    if ((unsigned)result < sizeof(s_reply_map) / sizeof(s_reply_map[0]) &&
+        s_reply_map[result].status != 0)
+    {
+        mapped = s_reply_map[result];
+    }
+    else if (result == PARAMETER_OK)
+    {
+        mapped = s_reply_map[PARAMETER_OK];
     }
     *reply = (ProtocolParameterReply){
-        .status = status,
-        .detail = detail,
+        .status = mapped.status,
+        .detail = mapped.detail,
         .id = value.parameter_id,
         .value_type = value.value_type,
         .access = value.access,

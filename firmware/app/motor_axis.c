@@ -565,6 +565,35 @@ ParameterStatus MotorAxis_WriteParameter(MotorAxis *axis, const ParameterWriteRe
     return status;
 }
 
+static bool maintenance_storage_available(const MotorAxis *axis)
+{
+    return !axis->state_machine.maintenance_capture &&
+           MotorStateMachine_IsStopped(&axis->state_machine) &&
+           axis->state_machine.calibration_type == MOTOR_CALIBRATION_NONE;
+}
+
+static void pack_axis_record(MotorAxis *axis)
+{
+    Param_Upload(&axis->calibration.storage.record.motor, &axis->configuration);
+#if BSP_ENABLED_LINEAR_HALL
+    if (MotorAxisPreset_HasLinearHall(axis->configuration.preset))
+    {
+        Param_StoreLinearHall(&axis->calibration.storage.record.motor, &axis->linear_hall);
+    }
+#endif
+    Param_StoreOutputEncoder(
+        &axis->calibration.storage.record, &axis->output_encoder, &axis->linear_hall);
+}
+
+static ParameterValue make_readonly_u32(uint8_t id, uint32_t revision, uint32_t raw_value)
+{
+    return (ParameterValue){.parameter_id = id,
+                            .value_type = PARAMETER_VALUE_U32,
+                            .access = PARAMETER_ACCESS_READ,
+                            .revision = revision,
+                            .raw_value = raw_value};
+}
+
 ParameterStatus MotorAxis_SaveParameters(MotorAxis *axis, uint32_t expected_revision)
 {
     if (!ParameterValue_ConfigurationValid(&axis->configuration) ||
@@ -585,15 +614,7 @@ ParameterStatus MotorAxis_SaveParameters(MotorAxis *axis, uint32_t expected_revi
         axis->state_machine.parameters_updating = false;
         return PARAMETER_OK;
     }
-    Param_Upload(&axis->calibration.storage.record.motor, &axis->configuration);
-#if BSP_ENABLED_LINEAR_HALL
-    if (MotorAxisPreset_HasLinearHall(axis->configuration.preset))
-    {
-        Param_StoreLinearHall(&axis->calibration.storage.record.motor, &axis->linear_hall);
-    }
-#endif
-    Param_StoreOutputEncoder(
-        &axis->calibration.storage.record, &axis->output_encoder, &axis->linear_hall);
+    pack_axis_record(axis);
     uint32_t mask = BspSystem_EnterCritical();
     /* Flash事务复核实际关相；STOP/故障抢占过准备阶段时不写。 */
     ParameterStatus result = PARAMETER_WRONG_STATE;
@@ -626,51 +647,32 @@ MotorAxis_ReadParameter(MotorAxis *axis, uint8_t id, bool saved, ParameterValue 
         {
             return PARAMETER_UNSUPPORTED;
         }
-        *value = (ParameterValue){.parameter_id = id,
-                                  .value_type = PARAMETER_VALUE_U32,
-                                  .access = PARAMETER_ACCESS_READ,
-                                  .revision = axis->parameters.revision,
-                                  .raw_value = axis->recovered_plan_count};
+        uint32_t raw = axis->recovered_plan_count;
         if (id != PLAN_RECOVERY_COUNT_ID)
         {
-            memcpy(&value->raw_value,
+            memcpy(&raw,
                    &axis->last_recovered_plan_inputs[id - PLAN_RECOVERY_FIRST_INPUT_ID],
-                   sizeof(value->raw_value));
+                   sizeof(raw));
         }
+        *value = make_readonly_u32(id, axis->parameters.revision, raw);
         return PARAMETER_OK;
     }
     if (!saved && id == 0x70U)
     {
-        if (axis->state_machine.maintenance_capture ||
-            !MotorStateMachine_IsStopped(&axis->state_machine) ||
-            axis->state_machine.calibration_type != MOTOR_CALIBRATION_NONE)
+        if (!maintenance_storage_available(axis))
         {
             return PARAMETER_WRONG_STATE;
         }
-        Param_Upload(&axis->calibration.storage.record.motor, &axis->configuration);
-#if BSP_ENABLED_LINEAR_HALL
-        if (MotorAxisPreset_HasLinearHall(axis->configuration.preset))
-        {
-            Param_StoreLinearHall(&axis->calibration.storage.record.motor, &axis->linear_hall);
-        }
-#endif
-        Param_StoreOutputEncoder(
-            &axis->calibration.storage.record, &axis->output_encoder, &axis->linear_hall);
-        *value =
-            (ParameterValue){.parameter_id = id,
-                             .value_type = PARAMETER_VALUE_U32,
-                             .access = PARAMETER_ACCESS_READ,
-                             .revision = axis->parameters.revision,
-                             .raw_value = Param_CoordinateCrc(&axis->calibration.storage.record)};
+        pack_axis_record(axis);
+        *value = make_readonly_u32(
+            id, axis->parameters.revision, Param_CoordinateCrc(&axis->calibration.storage.record));
         return PARAMETER_OK;
     }
     if (!saved)
     {
         return ParameterValue_Read(&axis->configuration, axis->parameters.revision, id, value);
     }
-    if (axis->state_machine.maintenance_capture ||
-        !MotorStateMachine_IsStopped(&axis->state_machine) ||
-        axis->state_machine.calibration_type != MOTOR_CALIBRATION_NONE)
+    if (!maintenance_storage_available(axis))
     {
         return PARAMETER_WRONG_STATE;
     }
@@ -700,12 +702,9 @@ MotorAxis_ReadParameter(MotorAxis *axis, uint8_t id, bool saved, ParameterValue 
         {
             return PARAMETER_PERSIST_FAILED;
         }
-        *value =
-            (ParameterValue){.parameter_id = id,
-                             .value_type = PARAMETER_VALUE_U32,
-                             .access = PARAMETER_ACCESS_READ,
-                             .revision = axis->parameters.saved_revision,
-                             .raw_value = Param_CoordinateCrc(&axis->calibration.storage.record)};
+        *value = make_readonly_u32(id,
+                                   axis->parameters.saved_revision,
+                                   Param_CoordinateCrc(&axis->calibration.storage.record));
         return PARAMETER_OK;
     }
     return ParameterValue_Read(stored, axis->parameters.saved_revision, id, value);

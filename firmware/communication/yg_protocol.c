@@ -541,24 +541,20 @@ static yg_protocol_result_t handle_command(ProtocolEndpoint *endpoint, ProtocolE
     {
         if (request->source_node != PROTOCOL_MASTER_ID)
         {
-            Protocol_WriteResult(&exchange->reply, PROTOCOL_RESULT_FORBIDDEN, 0U);
-            return YG_PROTOCOL_OK;
+            return reply_code(&exchange->reply, PROTOCOL_RESULT_FORBIDDEN);
         }
         if (request->payload_length != 0U)
         {
-            Protocol_WriteResult(&exchange->reply, PROTOCOL_RESULT_BAD_LENGTH, 0U);
-            return YG_PROTOCOL_OK;
+            return reply_code(&exchange->reply, PROTOCOL_RESULT_BAD_LENGTH);
         }
         MotorOutputFeedback values;
         if (endpoint->motor.read_output == NULL)
         {
-            Protocol_WriteResult(&exchange->reply, PROTOCOL_RESULT_UNSUPPORTED, 0U);
-            return YG_PROTOCOL_OK;
+            return reply_code(&exchange->reply, PROTOCOL_RESULT_UNSUPPORTED);
         }
         if (!endpoint->motor.read_output(endpoint->motor.context, &values))
         {
-            Protocol_WriteResult(&exchange->reply, PROTOCOL_RESULT_BUSY, 0U);
-            return YG_PROTOCOL_OK;
+            return reply_code(&exchange->reply, PROTOCOL_RESULT_BUSY);
         }
         Protocol_WriteResult(&exchange->reply, PROTOCOL_RESULT_OK, 0U);
         uint8_t *data = exchange->reply.data;
@@ -587,13 +583,11 @@ static yg_protocol_result_t handle_command(ProtocolEndpoint *endpoint, ProtocolE
         ProtocolReply reply = {.status = PROTOCOL_UNSUPPORTED};
         if (request->source_node != PROTOCOL_MASTER_ID)
         {
-            Protocol_WriteResult(&exchange->reply, PROTOCOL_RESULT_FORBIDDEN, 0U);
-            return YG_PROTOCOL_OK;
+            return reply_code(&exchange->reply, PROTOCOL_RESULT_FORBIDDEN);
         }
         if (request->payload == NULL || request->payload_length != 4U)
         {
-            Protocol_WriteResult(&exchange->reply, PROTOCOL_RESULT_BAD_LENGTH, 0U);
-            return YG_PROTOCOL_OK;
+            return reply_code(&exchange->reply, PROTOCOL_RESULT_BAD_LENGTH);
         }
         ProtocolCommand command = {.source_node = request->source_node,
                                    .sequence = request->sequence,
@@ -603,8 +597,7 @@ static yg_protocol_result_t handle_command(ProtocolEndpoint *endpoint, ProtocolE
         {
             endpoint->motor.renew(endpoint->motor.context, &command, &reply);
         }
-        Protocol_WriteResult(&exchange->reply, Protocol_StatusToCode(reply.status), reply.detail);
-        return YG_PROTOCOL_OK;
+        return reply_status(&exchange->reply, reply.status, reply.detail);
     }
     case PROTOCOL_START:
         return handle_start_command(endpoint, exchange);
@@ -1465,16 +1458,14 @@ static yg_protocol_result_t handle_parameter_command(ProtocolEndpoint *endpoint,
     ProtocolResponse *reply = &exchange->reply;
     if (request->source_node != PROTOCOL_MASTER_ID)
     {
-        Protocol_WriteResult(reply, PROTOCOL_RESULT_FORBIDDEN, 0U);
-        return YG_PROTOCOL_OK;
+        return reply_code(reply, PROTOCOL_RESULT_FORBIDDEN);
     }
     bool write = request->message_type == PROTOCOL_WRITE_PARAMETER;
     bool read = request->message_type == PROTOCOL_READ_PARAMETER ||
                 request->message_type == PROTOCOL_READ_SAVED_PARAMETER;
     if (request->payload == NULL || request->payload_length != (write ? 12U : 4U))
     {
-        Protocol_WriteResult(reply, PROTOCOL_RESULT_BAD_LENGTH, 0U);
-        return YG_PROTOCOL_OK;
+        return reply_code(reply, PROTOCOL_RESULT_BAD_LENGTH);
     }
     const uint8_t *data = request->payload;
     if ((write && ((data[1] != 1U && data[1] != 2U) || data[2] != 4U || data[3] != 0U)) ||

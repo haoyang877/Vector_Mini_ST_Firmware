@@ -255,24 +255,18 @@ static void read_calibration_job_result(AppProtocol *adapter, ProtocolJobReply *
             }
             else
             {
-                switch (machine->calibration_type)
-                {
-                case MOTOR_CALIBRATION_ENCODER_LINEARIZATION:
-                    reply->detail = 0x1001U;
-                    break;
-                case MOTOR_CALIBRATION_ELECTRICAL_ZERO:
-                    reply->detail = 0x1002U;
-                    break;
-                case MOTOR_CALIBRATION_MECHANICAL_ZERO:
-                    reply->detail = 0x1003U;
-                    break;
-                case MOTOR_CALIBRATION_COMBINED_ELECTRICAL_ZERO:
-                    reply->detail = 0x1004U;
-                    break;
-                default:
-                    reply->detail = 0x1000U;
-                    break;
-                }
+                static const uint16_t s_calibration_details[] = {
+                    [MOTOR_CALIBRATION_ENCODER_LINEARIZATION] = 0x1001U,
+                    [MOTOR_CALIBRATION_ELECTRICAL_ZERO] = 0x1002U,
+                    [MOTOR_CALIBRATION_MECHANICAL_ZERO] = 0x1003U,
+                    [MOTOR_CALIBRATION_COMBINED_ELECTRICAL_ZERO] = 0x1004U,
+                };
+                unsigned type = (unsigned)machine->calibration_type;
+                uint16_t detail =
+                    type < sizeof(s_calibration_details) / sizeof(s_calibration_details[0])
+                        ? s_calibration_details[type]
+                        : 0U;
+                reply->detail = detail != 0U ? detail : 0x1000U;
             }
         }
         break;
@@ -382,21 +376,14 @@ static uint8_t encode_control_mode(MotorControlMode mode)
 
 static uint8_t encode_motor_state(MotorState state)
 {
-    switch (state)
-    {
-    case MOTOR_STATE_SELF_TEST:
-        return 3U;
-    case MOTOR_STATE_IDLE:
-        return 5U;
-    case MOTOR_STATE_RUNNING:
-        return 6U;
-    case MOTOR_STATE_CALIBRATION:
-        return 4U;
-    case MOTOR_STATE_FAULT:
-        return 8U;
-    default:
-        return 8U;
-    }
+    static const uint8_t s_wire_states[] = {
+        [MOTOR_STATE_SELF_TEST] = 3U,
+        [MOTOR_STATE_IDLE] = 5U,
+        [MOTOR_STATE_RUNNING] = 6U,
+        [MOTOR_STATE_CALIBRATION] = 4U,
+        [MOTOR_STATE_FAULT] = 8U,
+    };
+    return (unsigned)state < sizeof(s_wire_states) ? s_wire_states[state] : 8U;
 }
 
 /* 仅前台缩放；保留整数最小值作无效哨兵，半值向远离零方向舍入。 */
@@ -410,6 +397,16 @@ static int32_t encode_feedback_measurement(
     }
     *valid |= bit;
     return rounded.negative ? -(int32_t)rounded.magnitude : (int32_t)rounded.magnitude;
+}
+
+static int32_t encode_i32_milli(float value, uint16_t bit, uint16_t *valid)
+{
+    return encode_feedback_measurement(value, 1000U, INT32_MAX, bit, valid);
+}
+
+static int16_t encode_i16_scaled(float value, uint32_t scale, uint16_t bit, uint16_t *valid)
+{
+    return (int16_t)encode_feedback_measurement(value, scale, INT16_MAX, bit, valid);
 }
 
 static void encode_status_metadata(const MotorStatus *status, ProtocolFeedback *values)
@@ -465,32 +462,18 @@ static bool read_feedback(void *context, ProtocolFeedback *values, bool motor_ax
         speed_reference *= scale;
         speed = isfinite(scale) ? output->speed_rad_s : NAN;
     }
-    values->reference_position_mrad =
-        encode_feedback_measurement(reference, 1000, INT32_MAX, 1U << 0, valid);
-    values->actual_position_mrad =
-        encode_feedback_measurement(position, 1000, INT32_MAX, 1U << 1, valid);
-    values->reference_speed_mrad_s =
-        encode_feedback_measurement(speed_reference, 1000, INT32_MAX, 1U << 2, valid);
-    values->actual_speed_mrad_s =
-        encode_feedback_measurement(speed, 1000, INT32_MAX, 1U << 3, valid);
-    values->bus_voltage_cV =
-        (int16_t)encode_feedback_measurement(status.bus_voltage_v, 100, INT16_MAX, 1U << 4, valid);
-    values->bus_current_mA =
-        (int16_t)encode_feedback_measurement(status.bus_current_a, 1000, INT16_MAX, 1U << 5, valid);
-    values->reference_iq_mA = (int16_t)encode_feedback_measurement(
-        status.iq_reference_a, 1000, INT16_MAX, 1U << 6, valid);
-    values->actual_iq_mA =
-        (int16_t)encode_feedback_measurement(status.iq_a, 1000, INT16_MAX, 1U << 7, valid);
-    values->motor_temperature_centi_c = (int16_t)encode_feedback_measurement(
-        status.motor_temperature_valid ? status.motor_temperature_c : NAN,
-        100,
-        INT16_MAX,
-        1U << 9,
-        valid);
-    values->v_q_mV =
-        (int16_t)encode_feedback_measurement(status.vq_v, 1000, INT16_MAX, 1U << 10, valid);
-    values->v_d_mV =
-        (int16_t)encode_feedback_measurement(status.vd_v, 1000, INT16_MAX, 1U << 11, valid);
+    values->reference_position_mrad = encode_i32_milli(reference, 1U << 0U, valid);
+    values->actual_position_mrad = encode_i32_milli(position, 1U << 1U, valid);
+    values->reference_speed_mrad_s = encode_i32_milli(speed_reference, 1U << 2U, valid);
+    values->actual_speed_mrad_s = encode_i32_milli(speed, 1U << 3U, valid);
+    values->bus_voltage_cV = encode_i16_scaled(status.bus_voltage_v, 100U, 1U << 4U, valid);
+    values->bus_current_mA = encode_i16_scaled(status.bus_current_a, 1000U, 1U << 5U, valid);
+    values->reference_iq_mA = encode_i16_scaled(status.iq_reference_a, 1000U, 1U << 6U, valid);
+    values->actual_iq_mA = encode_i16_scaled(status.iq_a, 1000U, 1U << 7U, valid);
+    values->motor_temperature_centi_c = encode_i16_scaled(
+        status.motor_temperature_valid ? status.motor_temperature_c : NAN, 100U, 1U << 9U, valid);
+    values->v_q_mV = encode_i16_scaled(status.vq_v, 1000U, 1U << 10U, valid);
+    values->v_d_mV = encode_i16_scaled(status.vd_v, 1000U, 1U << 11U, valid);
     return true;
 }
 
@@ -522,19 +505,15 @@ static bool read_output_feedback(void *context, MotorOutputFeedback *feedback)
                                       .gear_ratio_milli = INT32_MIN};
     if ((status.output.flags & 1U) != 0U)
     {
-        feedback->hall_mrad = encode_feedback_measurement(
-            status.output.hall_position_rad, 1000, INT32_MAX, 1U, &valid);
+        feedback->hall_mrad = encode_i32_milli(status.output.hall_position_rad, 1U, &valid);
     }
     if ((status.output.flags & 2U) != 0U)
     {
-        feedback->tracked_mrad = encode_feedback_measurement(
-            status.output.tracked_position_rad, 1000, INT32_MAX, 2U, &valid);
+        feedback->tracked_mrad = encode_i32_milli(status.output.tracked_position_rad, 2U, &valid);
     }
     feedback->flags |= valid;
-    feedback->zero_mrad =
-        encode_feedback_measurement(status.output.zero_rad, 1000, INT32_MAX, 0U, &valid);
-    feedback->gear_ratio_milli =
-        encode_feedback_measurement(status.output.gear_ratio, 1000, INT32_MAX, 0U, &valid);
+    feedback->zero_mrad = encode_i32_milli(status.output.zero_rad, 0U, &valid);
+    feedback->gear_ratio_milli = encode_i32_milli(status.output.gear_ratio, 0U, &valid);
     return true;
 }
 

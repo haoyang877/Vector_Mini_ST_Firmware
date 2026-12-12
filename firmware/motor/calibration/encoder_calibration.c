@@ -38,6 +38,24 @@ static int16_t delta_q15(uint16_t target_q15, uint16_t source_q15)
     return (int16_t)(uint16_t)(target_q15 - source_q15);
 }
 
+static int32_t unwrap_q15(int32_t value_q15, int32_t reference_q15)
+{
+    while (value_q15 - reference_q15 > ENCODER_Q15_HALF_TURN)
+    {
+        value_q15 -= (int32_t)ENCODER_Q15_CPR;
+    }
+    while (value_q15 - reference_q15 < -ENCODER_Q15_HALF_TURN)
+    {
+        value_q15 += (int32_t)ENCODER_Q15_CPR;
+    }
+    return value_q15;
+}
+
+static float ramp_ratio(uint32_t ticks, float duration_s)
+{
+    return Math_Constrain((float)ticks * FOC_TS_S / duration_s, 0.0f, 1.0f);
+}
+
 static uint16_t apply_lut(const int16_t *candidate, uint16_t directed_q15)
 {
     uint16_t bin = directed_q15 >> 6;
@@ -85,14 +103,7 @@ static void sample_lut(EncoderCalibrationWorkspace *workspace,
     if (workspace->bins.samples[bin] != 0U)
     {
         int32_t average_q15 = workspace->error_sum[bin] / (int32_t)workspace->bins.samples[bin];
-        while (correction_q15 - average_q15 > ENCODER_Q15_HALF_TURN)
-        {
-            correction_q15 -= (int32_t)ENCODER_Q15_CPR;
-        }
-        while (correction_q15 - average_q15 < -ENCODER_Q15_HALF_TURN)
-        {
-            correction_q15 += (int32_t)ENCODER_Q15_CPR;
-        }
+        correction_q15 = unwrap_q15(correction_q15, average_q15);
     }
     if (workspace->bins.samples[bin] < UINT16_MAX)
     {
@@ -122,14 +133,7 @@ static EncoderCalibrationBuildResult build_bins(EncoderCalibrationWorkspace *wor
             int32_t correction_q15 = (int16_t)(workspace->error_sum[build->bin] / (int32_t)samples);
             if (build->bin > 0U)
             {
-                while (correction_q15 - build->previous_q15 > ENCODER_Q15_HALF_TURN)
-                {
-                    correction_q15 -= (int32_t)ENCODER_Q15_CPR;
-                }
-                while (correction_q15 - build->previous_q15 < -ENCODER_Q15_HALF_TURN)
-                {
-                    correction_q15 += (int32_t)ENCODER_Q15_CPR;
-                }
+                correction_q15 = unwrap_q15(correction_q15, build->previous_q15);
             }
             workspace->error_sum[build->bin] = correction_q15;
             build->previous_q15 = correction_q15;
@@ -456,8 +460,7 @@ static MotorTaskResult step_stop(EncoderCalibrationSession *session,
     if (session->lut.phase == CS_OBS_STOP_DECEL)
     {
         float stop_rad_s = get_stop_speed(drive->configuration);
-        float ratio = Math_Constrain(
-            (float)stop->ticks * FOC_TS_S / SENSORLESS_ENCODER_CALIB_STOP_DECEL_TIME_S, 0.0f, 1.0f);
+        float ratio = ramp_ratio(stop->ticks, SENSORLESS_ENCODER_CALIB_STOP_DECEL_TIME_S);
         drive->startup->speed_pi_output_max = 0.0f;
         motor->speed_target_rad_s = stop->speed_rad_s + (stop_rad_s - stop->speed_rad_s) * ratio;
         motor->speed_ramped_rad_s = motor->speed_target_rad_s;
@@ -485,10 +488,7 @@ static MotorTaskResult step_stop(EncoderCalibrationSession *session,
     }
     else
     {
-        float ratio = Math_Constrain((float)(++stop->ticks) * FOC_TS_S /
-                                         SENSORLESS_ENCODER_CALIB_STOP_CURRENT_RAMP_TIME_S,
-                                     0.0f,
-                                     1.0f);
+        float ratio = ramp_ratio(++stop->ticks, SENSORLESS_ENCODER_CALIB_STOP_CURRENT_RAMP_TIME_S);
         motor->id_target_a = 0.0f;
         motor->iq_target_a = stop->current_a * (1.0f - ratio);
         Foc_RunCurrent(drive->configuration,
@@ -544,11 +544,8 @@ MotorTaskResult EncoderCalibration_StepElecZero(EncoderCalibrationSession *sessi
         Foc_ResetCurrent(foc);
     }
 
-    motor->id_target_a =
-        align_current_a * Math_Constrain(((float)session->zero.ticks + 1.0f) * FOC_TS_S /
-                                             ENCODER_ELEC_ZERO_CURRENT_RAMP_TIME_S,
-                                         0.0f,
-                                         1.0f);
+    motor->id_target_a = align_current_a * ramp_ratio(session->zero.ticks + 1U,
+                                                      ENCODER_ELEC_ZERO_CURRENT_RAMP_TIME_S);
     motor->iq_target_a = 0.0f;
     Foc_RunCurrent(config, foc, motor, 0.0f, 0.0f);
 

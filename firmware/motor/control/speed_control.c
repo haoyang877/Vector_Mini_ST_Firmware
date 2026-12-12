@@ -41,18 +41,12 @@ void SpeedControl_UpdateRamp(const MotorConfiguration *configuration,
     }
 }
 
-/**
- * @brief  速度模式控制更新：斜坡推进速度参考并生成速度环输出。
- * @param configuration 活动配置只读视图；本次调用期间须保持稳定。
- * @param  motor_state 电机控制状态指针，读写 speed_ramped_rad_s、id_target_a 与 iq_target_a。
- * @param  controller 速度 PI 控制器指针。
- * @param  mechanical_velocity_rad_s 机械角速度反馈，单位 rad/s。
- * @note 供顺序标定任务使用；保持原斜坡与归一化 PI，不启用惯量前馈。
- */
-void SpeedControl_Update(const MotorConfiguration *configuration,
-                         MotorControlState *motor_state,
-                         PiController *controller,
-                         float mechanical_velocity_rad_s)
+/* 动态限流只收窄归一化 PI 的上下限，输出始终按配置电流换算为 A。 */
+static inline void update_ramped_speed_pi(const MotorConfiguration *configuration,
+                                          MotorControlState *motor_state,
+                                          PiController *controller,
+                                          float mechanical_velocity_rad_s,
+                                          float normalized_limit)
 {
     SpeedControl_UpdateRamp(configuration, motor_state);
 
@@ -60,12 +54,20 @@ void SpeedControl_Update(const MotorConfiguration *configuration,
                            configuration->application.speed_kp,
                            configuration->application.speed_ki,
                            SPEED_LOOP_TS_S,
-                           -1.0f,
-                           1.0f);
+                           -normalized_limit,
+                           normalized_limit);
     motor_state->id_target_a = 0.0f;
     motor_state->iq_target_a =
         PiController_Run(controller, motor_state->speed_ramped_rad_s, mechanical_velocity_rad_s) *
         configuration->application.current_limit_a;
+}
+
+void SpeedControl_Update(const MotorConfiguration *configuration,
+                         MotorControlState *motor_state,
+                         PiController *controller,
+                         float mechanical_velocity_rad_s)
+{
+    update_ramped_speed_pi(configuration, motor_state, controller, mechanical_velocity_rad_s, 1.0f);
 }
 
 bool SpeedControl_UpdateOuter(const MotorConfiguration *configuration,
@@ -95,26 +97,11 @@ bool SpeedControl_UpdateOuter(const MotorConfiguration *configuration,
     if (!config->enabled)
     {
         SpeedFeedforward_Reset(state);
-        if (current_limit_a == configured_limit_a)
-        {
-            SpeedControl_Update(configuration, motor_state, controller, mechanical_velocity_rad_s);
-        }
-        else
-        {
-            float ratio = current_limit_a / configured_limit_a;
-            SpeedControl_UpdateRamp(configuration, motor_state);
-            PiController_Configure(controller,
-                                   configuration->application.speed_kp,
-                                   configuration->application.speed_ki,
-                                   SPEED_LOOP_TS_S,
-                                   -ratio,
-                                   ratio);
-            motor_state->id_target_a = 0.0f;
-            motor_state->iq_target_a = PiController_Run(controller,
-                                                        motor_state->speed_ramped_rad_s,
-                                                        mechanical_velocity_rad_s) *
-                                       configured_limit_a;
-        }
+        update_ramped_speed_pi(configuration,
+                               motor_state,
+                               controller,
+                               mechanical_velocity_rad_s,
+                               current_limit_a / configured_limit_a);
         return isfinite(motor_state->iq_target_a);
     }
 

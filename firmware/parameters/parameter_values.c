@@ -60,40 +60,58 @@ static const ScalarField s_fields[] = {
     WRITE_FIELD(0x6CU, application.speed_feedforward.current_limit_a, 1000U),
 };
 
+static bool check_float_offsets(const MotorConfiguration *configuration,
+                                const uint16_t *offsets,
+                                unsigned count,
+                                bool allow_zero)
+{
+    for (unsigned i = 0U; i < count; ++i)
+    {
+        float value;
+        memcpy(&value, (const uint8_t *)configuration + offsets[i], sizeof(value));
+        if (!isfinite(value) || (allow_zero ? value < 0.0f : value <= 0.0f))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool ParameterValue_ConfigurationValid(const MotorConfiguration *configuration)
 {
+    static const uint16_t s_positive_offsets[] = {
+        offsetof(MotorConfiguration, model.motor_phase_resistance_ohm),
+        offsetof(MotorConfiguration, model.motor_d_inductance_h),
+        offsetof(MotorConfiguration, model.motor_q_inductance_h),
+        offsetof(MotorConfiguration, model.motor_flux_wb),
+        offsetof(MotorConfiguration, application.current_limit_a),
+        offsetof(MotorConfiguration, model.calibration_current_a),
+        offsetof(MotorConfiguration, application.speed_limit_rad_s),
+        offsetof(MotorConfiguration, application.speed_acceleration_rad_s2),
+        offsetof(MotorConfiguration, application.speed_deceleration_rad_s2),
+    };
+    static const uint16_t s_nonnegative_offsets[] = {
+        offsetof(MotorConfiguration, model.id_kp),
+        offsetof(MotorConfiguration, model.id_ki),
+        offsetof(MotorConfiguration, model.iq_kp),
+        offsetof(MotorConfiguration, model.iq_ki),
+        offsetof(MotorConfiguration, application.speed_kp),
+        offsetof(MotorConfiguration, application.speed_ki),
+    };
     return configuration != NULL && configuration->application.axis_profile_valid &&
            SpeedFeedforward_IsValid(&configuration->application.speed_feedforward) &&
            configuration->model.motor_pole_pairs > 0 &&
-           isfinite(configuration->model.motor_phase_resistance_ohm) &&
-           configuration->model.motor_phase_resistance_ohm > 0.0f &&
-           isfinite(configuration->model.motor_d_inductance_h) &&
-           configuration->model.motor_d_inductance_h > 0.0f &&
-           isfinite(configuration->model.motor_q_inductance_h) &&
-           configuration->model.motor_q_inductance_h > 0.0f &&
-           isfinite(configuration->model.motor_flux_wb) &&
-           configuration->model.motor_flux_wb > 0.0f &&
-           isfinite(configuration->application.current_limit_a) &&
-           configuration->application.current_limit_a > 0.0f &&
            configuration->application.current_limit_a <=
                CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A &&
-           isfinite(configuration->model.calibration_current_a) &&
-           configuration->model.calibration_current_a > 0.0f &&
            configuration->model.calibration_current_a <= CURRENT_SENSE_PROFILE_CALIB_LIMIT_MAX_A &&
-           isfinite(configuration->application.speed_limit_rad_s) &&
-           configuration->application.speed_limit_rad_s > 0.0f &&
-           isfinite(configuration->model.id_kp) && configuration->model.id_kp >= 0.0f &&
-           isfinite(configuration->model.id_ki) && configuration->model.id_ki >= 0.0f &&
-           isfinite(configuration->model.iq_kp) && configuration->model.iq_kp >= 0.0f &&
-           isfinite(configuration->model.iq_ki) && configuration->model.iq_ki >= 0.0f &&
-           isfinite(configuration->application.speed_acceleration_rad_s2) &&
-           configuration->application.speed_acceleration_rad_s2 > 0.0f &&
-           isfinite(configuration->application.speed_deceleration_rad_s2) &&
-           configuration->application.speed_deceleration_rad_s2 > 0.0f &&
-           isfinite(configuration->application.speed_kp) &&
-           configuration->application.speed_kp >= 0.0f &&
-           isfinite(configuration->application.speed_ki) &&
-           configuration->application.speed_ki >= 0.0f;
+           check_float_offsets(configuration,
+                               s_positive_offsets,
+                               sizeof(s_positive_offsets) / sizeof(s_positive_offsets[0]),
+                               false) &&
+           check_float_offsets(configuration,
+                               s_nonnegative_offsets,
+                               sizeof(s_nonnegative_offsets) / sizeof(s_nonnegative_offsets[0]),
+                               true);
 }
 
 /* 返回的描述符属于只读常量表，不含可变控制对象地址。 */
@@ -308,6 +326,41 @@ bool ParameterValue_MatchesRequest(const MotorConfiguration *configuration,
     return decode_scalar(configuration, field, request->raw_value, &decoded) && current == decoded;
 }
 
+static bool is_read_only_parameter_id(uint8_t id)
+{
+    static const uint8_t s_read_only_ids[] = {
+        0U, 3U, 4U, 5U, 10U, 0x40U, 0x41U, 0x42U, 0x43U, 0x4BU, 0x4CU, 0x4EU, 0x4FU, 0x50U, 0x51U};
+    return memchr(s_read_only_ids, id, sizeof(s_read_only_ids)) != NULL;
+}
+
+static bool find_bounded_gain_max(uint8_t id, float *maximum)
+{
+    typedef struct
+    {
+        uint8_t id;
+        float max_value;
+    } GainLimit;
+    static const GainLimit s_gain_limits[] = {
+        {11U, PARAMETER_PI_KP_MAX},
+        {12U, PARAMETER_CURRENT_KI_MAX},
+        {13U, PARAMETER_PI_KP_MAX},
+        {14U, PARAMETER_CURRENT_KI_MAX},
+        {16U, PARAMETER_PI_KP_MAX},
+        {17U, PARAMETER_SPEED_KI_MAX},
+        {21U, CASCADE_POSITION_KP_MAX_PER_S},
+        {22U, CASCADE_POSITION_KD_MAX},
+    };
+    for (unsigned i = 0U; i < sizeof(s_gain_limits) / sizeof(s_gain_limits[0]); ++i)
+    {
+        if (s_gain_limits[i].id == id)
+        {
+            *maximum = s_gain_limits[i].max_value;
+            return true;
+        }
+    }
+    return false;
+}
+
 ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
                                      const ParameterWriteRequest *request)
 {
@@ -315,7 +368,8 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
     {
         return PARAMETER_INVALID_ARGUMENT;
     }
-    if (BSP_BOARD == BSP_BOARD_AT32F456 && request->parameter_id == CAN_BITRATE_PARAMETER_ID)
+    uint8_t id = request->parameter_id;
+    if (BSP_BOARD == BSP_BOARD_AT32F456 && id == CAN_BITRATE_PARAMETER_ID)
     {
         if (request->value_type != PARAMETER_VALUE_U32)
         {
@@ -329,59 +383,35 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
         configuration->device.can_bitrate_profile = profile;
         return PARAMETER_OK;
     }
-    if (request->parameter_id == 0x4DU)
+    if (id == 0x4DU || id == 0x68U)
     {
         if (request->value_type != PARAMETER_VALUE_U32)
         {
             return PARAMETER_BAD_TYPE;
         }
-        if (request->raw_value > 1U ||
-            (request->raw_value == 1U && !ParameterValue_ConfigurationValid(configuration)))
+        bool enable = request->raw_value == 1U;
+        bool valid = id == 0x4DU
+                         ? (!enable || ParameterValue_ConfigurationValid(configuration))
+                         : SpeedFeedforward_IsValid(&configuration->application.speed_feedforward);
+        if (request->raw_value > 1U || !valid)
         {
             return PARAMETER_OUT_OF_RANGE;
         }
-        configuration->configuration_confirmed = request->raw_value == 1U;
-        configuration->configuration_source = MOTOR_CONFIGURATION_ACTIVE;
+        if (id == 0x4DU)
+        {
+            configuration->configuration_confirmed = enable;
+            configuration->configuration_source = MOTOR_CONFIGURATION_ACTIVE;
+        }
+        else
+        {
+            configuration->application.speed_feedforward.enabled = enable;
+        }
         return PARAMETER_OK;
     }
-    if (request->parameter_id == 0x68U)
-    {
-        if (request->value_type != PARAMETER_VALUE_U32)
-        {
-            return PARAMETER_BAD_TYPE;
-        }
-        if (request->raw_value > 1U ||
-            !SpeedFeedforward_IsValid(&configuration->application.speed_feedforward))
-        {
-            return PARAMETER_OUT_OF_RANGE;
-        }
-        configuration->application.speed_feedforward.enabled = request->raw_value == 1U;
-        return PARAMETER_OK;
-    }
-    const ScalarField *field = find_field(request->parameter_id);
+    const ScalarField *field = find_field(id);
     if (field == NULL)
     {
-        switch (request->parameter_id)
-        {
-        case 0U:
-        case 3U:
-        case 4U:
-        case 5U:
-        case 10U:
-        case 0x40U:
-        case 0x41U:
-        case 0x42U:
-        case 0x43U:
-        case 0x4BU:
-        case 0x4CU:
-        case 0x4EU:
-        case 0x4FU:
-        case 0x50U:
-        case 0x51U:
-            return PARAMETER_READ_ONLY;
-        default:
-            return PARAMETER_UNSUPPORTED;
-        }
+        return is_read_only_parameter_id(id) ? PARAMETER_READ_ONLY : PARAMETER_UNSUPPORTED;
     }
     if ((field->access & PARAMETER_ACCESS_WRITE_IDLE) == 0U)
     {
@@ -396,7 +426,7 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
     {
         return PARAMETER_OUT_OF_RANGE;
     }
-    if (request->parameter_id >= 0x69U && request->parameter_id <= 0x6CU)
+    if (id >= 0x69U && id <= 0x6CU)
     {
         SpeedFeedforwardConfig candidate = configuration->application.speed_feedforward;
         size_t offset = field->offset - offsetof(MotorConfiguration, application.speed_feedforward);
@@ -408,37 +438,24 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
         configuration->application.speed_feedforward = candidate;
         return PARAMETER_OK;
     }
-    switch (request->parameter_id)
+    float max_gain;
+    if (find_bounded_gain_max(id, &max_gain))
     {
-    case 11U:
-    case 12U:
-    case 13U:
-    case 14U:
-    case 16U:
-    case 17U:
-    {
-        float maximum = PARAMETER_PI_KP_MAX;
-        if (request->parameter_id == 12U || request->parameter_id == 14U)
-        {
-            maximum = PARAMETER_CURRENT_KI_MAX;
-        }
-        else if (request->parameter_id == 17U)
-        {
-            maximum = PARAMETER_SPEED_KI_MAX;
-        }
-        if (si_value < 0.0f || si_value > maximum)
+        if (si_value < 0.0f || si_value > max_gain)
         {
             return PARAMETER_OUT_OF_RANGE;
         }
         memcpy((uint8_t *)configuration + field->offset, &si_value, sizeof(si_value));
-        break;
+        return PARAMETER_OK;
     }
+    switch (id)
+    {
     case 19U:
     case 20U:
     case 24U:
     case 25U:
         memcpy((uint8_t *)configuration + field->offset, &si_value, sizeof(si_value));
-        break;
+        return PARAMETER_OK;
     case 1U:
         if (si_value <= 0.0f || si_value > speed_ceiling(configuration))
         {
@@ -447,7 +464,7 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
         configuration->application.speed_limit_rad_s = si_value;
         configuration->application.position_maximum_speed_rad_s =
             fminf(configuration->application.position_maximum_speed_rad_s, si_value);
-        break;
+        return PARAMETER_OK;
     case 2U:
     {
         float limit = CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A;
@@ -465,22 +482,8 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
             return PARAMETER_OUT_OF_RANGE;
         }
         configuration->application.current_limit_a = si_value;
-        break;
+        return PARAMETER_OK;
     }
-    case 21U:
-        if (si_value < 0.0f || si_value > CASCADE_POSITION_KP_MAX_PER_S)
-        {
-            return PARAMETER_OUT_OF_RANGE;
-        }
-        configuration->application.cascade_position_kp = si_value;
-        break;
-    case 22U:
-        if (si_value < 0.0f || si_value > CASCADE_POSITION_KD_MAX)
-        {
-            return PARAMETER_OUT_OF_RANGE;
-        }
-        configuration->application.cascade_position_kd = si_value;
-        break;
     case 23U:
         if (si_value <= 0.0f || si_value > configuration->application.speed_limit_rad_s ||
             si_value > speed_ceiling(configuration) ||
@@ -492,9 +495,8 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
             return PARAMETER_OUT_OF_RANGE;
         }
         configuration->application.position_maximum_speed_rad_s = si_value;
-        break;
+        return PARAMETER_OK;
     default:
         return PARAMETER_READ_ONLY;
     }
-    return PARAMETER_OK;
 }

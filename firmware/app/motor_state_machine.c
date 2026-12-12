@@ -467,19 +467,69 @@ static bool dq_magnitude_within_limit(float d, float q, float limit)
     return isfinite(limit) && limit > 0.0f && d * d + q * q <= limit * limit;
 }
 
+enum
+{
+    TARGET_FIELD_POS = 1U << 0U,
+    TARGET_FIELD_SPEED = 1U << 1U,
+    TARGET_FIELD_ID = 1U << 2U,
+    TARGET_FIELD_IQ = 1U << 3U,
+    TARGET_FIELD_VD = 1U << 4U,
+    TARGET_FIELD_VQ = 1U << 5U,
+    TARGET_FIELD_FREQ = 1U << 6U,
+};
+
+static uint8_t target_nonzero_mask(const MotorTarget *target)
+{
+    uint8_t mask = 0U;
+    if (target->position_rad != 0.0f)
+    {
+        mask |= TARGET_FIELD_POS;
+    }
+    if (target->speed_rad_s != 0.0f)
+    {
+        mask |= TARGET_FIELD_SPEED;
+    }
+    if (target->id_a != 0.0f)
+    {
+        mask |= TARGET_FIELD_ID;
+    }
+    if (target->iq_a != 0.0f)
+    {
+        mask |= TARGET_FIELD_IQ;
+    }
+    if (target->vd_v != 0.0f)
+    {
+        mask |= TARGET_FIELD_VD;
+    }
+    if (target->vq_v != 0.0f)
+    {
+        mask |= TARGET_FIELD_VQ;
+    }
+    if (target->frequency_hz != 0.0f)
+    {
+        mask |= TARGET_FIELD_FREQ;
+    }
+    return mask;
+}
+
+static bool open_loop_frequency_allowed(const MotorConfiguration *configuration, float frequency_hz)
+{
+    return fabsf(frequency_hz) <=
+           MotorConfiguration_OpenLoopLimitHz(configuration, MOTOR_OPEN_LOOP_MAX_ELECTRICAL_HZ);
+}
+
 static MotorControlResult validate_and_set_mode_target(MotorStateMachine *machine,
                                                        const MotorTarget *target)
 {
     const MotorStateMachineBindings *drive = &machine->drive;
     const MotorConfiguration *configuration = drive->configuration;
     MotorControlState *motor = drive->motor;
+    uint8_t nonzero = target_nonzero_mask(target);
 
     switch ((MotorControlMode)target->mode)
     {
     case MOTOR_CONTROL_CURRENT:
-    {
-        if (target->position_rad != 0.0f || target->speed_rad_s != 0.0f || target->vd_v != 0.0f ||
-            target->vq_v != 0.0f || target->frequency_hz != 0.0f || target->id_a != 0.0f)
+        if ((nonzero & ~TARGET_FIELD_IQ) != 0U)
         {
             return MOTOR_CONTROL_INVALID;
         }
@@ -490,12 +540,11 @@ static MotorControlResult validate_and_set_mode_target(MotorStateMachine *machin
         }
         motor->id_target_a = target->id_a;
         motor->iq_target_a = target->iq_a;
-        break;
-    }
+        return MOTOR_CONTROL_ACCEPTED;
+
     case MOTOR_CONTROL_SPEED:
     {
-        if (target->position_rad != 0.0f || target->id_a != 0.0f || target->iq_a != 0.0f ||
-            target->vd_v != 0.0f || target->vq_v != 0.0f || target->frequency_hz != 0.0f)
+        if ((nonzero & ~TARGET_FIELD_SPEED) != 0U)
         {
             return MOTOR_CONTROL_INVALID;
         }
@@ -507,9 +556,9 @@ static MotorControlResult validate_and_set_mode_target(MotorStateMachine *machin
         motor->speed_target_rad_s = target->speed_rad_s;
         return MOTOR_CONTROL_ACCEPTED;
     }
+
     case MOTOR_CONTROL_POSITION:
-        if (target->speed_rad_s != 0.0f || target->id_a != 0.0f || target->iq_a != 0.0f ||
-            target->vd_v != 0.0f || target->vq_v != 0.0f || target->frequency_hz != 0.0f)
+        if ((nonzero & ~TARGET_FIELD_POS) != 0U)
         {
             return MOTOR_CONTROL_INVALID;
         }
@@ -526,9 +575,9 @@ static MotorControlResult validate_and_set_mode_target(MotorStateMachine *machin
         }
         motor->position_target_rad = target->position_rad;
         return MOTOR_CONTROL_ACCEPTED;
+
     case MOTOR_CONTROL_VQ:
-        if (target->position_rad != 0.0f || target->speed_rad_s != 0.0f || target->id_a != 0.0f ||
-            target->iq_a != 0.0f || target->vd_v != 0.0f || target->frequency_hz != 0.0f)
+        if ((nonzero & ~TARGET_FIELD_VQ) != 0U)
         {
             return MOTOR_CONTROL_INVALID;
         }
@@ -539,16 +588,14 @@ static MotorControlResult validate_and_set_mode_target(MotorStateMachine *machin
         }
         motor->vd_target_v = target->vd_v;
         motor->vq_target_v = target->vq_v;
-        break;
+        return MOTOR_CONTROL_ACCEPTED;
+
     case MOTOR_CONTROL_OPEN_VOLTAGE:
-        if (target->position_rad != 0.0f || target->speed_rad_s != 0.0f || target->id_a != 0.0f ||
-            target->iq_a != 0.0f)
+        if ((nonzero & ~(TARGET_FIELD_VD | TARGET_FIELD_VQ | TARGET_FIELD_FREQ)) != 0U)
         {
             return MOTOR_CONTROL_INVALID;
         }
-        if (!(fabsf(target->frequency_hz) <=
-              MotorConfiguration_OpenLoopLimitHz(configuration,
-                                                 MOTOR_OPEN_LOOP_MAX_ELECTRICAL_HZ)) ||
+        if (!open_loop_frequency_allowed(configuration, target->frequency_hz) ||
             !dq_magnitude_within_limit(
                 target->vd_v, target->vq_v, Foc_MaxVoltage(drive->foc->bus_voltage_filtered_v)))
         {
@@ -557,17 +604,14 @@ static MotorControlResult validate_and_set_mode_target(MotorStateMachine *machin
         motor->vd_target_v = target->vd_v;
         motor->vq_target_v = target->vq_v;
         motor->open_loop_frequency_hz = target->frequency_hz;
-        break;
+        return MOTOR_CONTROL_ACCEPTED;
+
     case MOTOR_CONTROL_OPEN_CURRENT:
-    {
-        if (target->position_rad != 0.0f || target->speed_rad_s != 0.0f || target->vd_v != 0.0f ||
-            target->vq_v != 0.0f)
+        if ((nonzero & ~(TARGET_FIELD_ID | TARGET_FIELD_IQ | TARGET_FIELD_FREQ)) != 0U)
         {
             return MOTOR_CONTROL_INVALID;
         }
-        if (!(fabsf(target->frequency_hz) <=
-              MotorConfiguration_OpenLoopLimitHz(configuration,
-                                                 MOTOR_OPEN_LOOP_MAX_ELECTRICAL_HZ)) ||
+        if (!open_loop_frequency_allowed(configuration, target->frequency_hz) ||
             !dq_magnitude_within_limit(
                 target->id_a, target->iq_a, configuration->application.current_limit_a))
         {
@@ -576,13 +620,11 @@ static MotorControlResult validate_and_set_mode_target(MotorStateMachine *machin
         motor->id_target_a = target->id_a;
         motor->iq_target_a = target->iq_a;
         motor->open_loop_frequency_hz = target->frequency_hz;
-        break;
-    }
+        return MOTOR_CONTROL_ACCEPTED;
+
     default:
         return MOTOR_CONTROL_INVALID;
     }
-
-    return MOTOR_CONTROL_ACCEPTED;
 }
 
 MotorControlResult MotorStateMachine_SetTarget(MotorStateMachine *machine,

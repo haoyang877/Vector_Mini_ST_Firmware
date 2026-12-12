@@ -96,7 +96,11 @@ class At32TargetTests(unittest.TestCase):
                         sorted(
                             (path, shared_options(path, options))
                             for path, options in actual[group]
-                            if path != Path("firmware/app/composition/app_rtt.c")
+                            if path
+                            not in {
+                                Path("firmware/app/composition/app_rtt.c"),
+                                Path("firmware/app/app_hardware_check.c"),
+                            }
                         ),
                         sorted(
                             (path, shared_options(path, options))
@@ -201,6 +205,7 @@ class At32TargetTests(unittest.TestCase):
                     not in {
                         "firmware/app/bus_current_feedback.c",
                         "firmware/app/composition/app_rtt.c",  # 板级选择的调试通道。
+                        "firmware/app/app_hardware_check.c",  # AT32 板级硬件自检特性。
                     }
                     and not path.as_posix().startswith("firmware/app/targets/")
                     and any(

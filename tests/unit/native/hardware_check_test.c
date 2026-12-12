@@ -1,4 +1,4 @@
-#include "hardware_check.h"
+#include "app_hardware_check.h"
 #include "board_config.h"
 #include "bsp_adc.h"
 #include "bsp_encoder.h"
@@ -8,6 +8,7 @@
 #include <string.h>
 
 static MotorAxis s_axis;
+static AppHardwareCheck s_hardware_check;
 static MotorAxisPreset s_preset = {.has_linear_hall = true, .gear_ratio = 40.0f};
 static ProtocolHardwareCheck s_check;
 static uint32_t s_ticks, s_cycles, s_frame, s_run, s_stops;
@@ -88,7 +89,7 @@ static uint32_t frame(int32_t angle, unsigned status)
 static ProtocolHardwareReport report(void)
 {
     ProtocolHardwareReport r;
-    assert(s_check.handle(&s_axis, 0U, 0U, 0U, &r) == PROTOCOL_RESULT_OK);
+    assert(s_check.handle(s_check.context, 0U, 0U, 0U, &r) == PROTOCOL_RESULT_OK);
     return r;
 }
 
@@ -126,13 +127,14 @@ static void begin(unsigned mode, int installation)
     ProtocolHardwareReport r;
     ++s_seq;
     uint32_t previous = report().run_id;
-    assert(s_check.handle(&s_axis, mode, s_seq, previous, &r) == PROTOCOL_RESULT_ACCEPTED);
+    assert(s_check.handle(s_check.context, mode, s_seq, previous, &r) == PROTOCOL_RESULT_ACCEPTED);
     assert(s_axis.state_machine.maintenance_capture);
     s_run = r.run_id;
     assert(s_run == previous + 1U && r.stage == 1U);
-    assert(s_check.handle(&s_axis, mode, s_seq, previous, &r) == PROTOCOL_RESULT_ACCEPTED);
-    assert(s_check.handle(&s_axis, mode, s_seq + 1U, previous, &r) == PROTOCOL_RESULT_DENIED);
-    assert(s_check.handle(&s_axis, mode, s_seq + 1U, s_run, &r) == PROTOCOL_RESULT_BUSY);
+    assert(s_check.handle(s_check.context, mode, s_seq, previous, &r) == PROTOCOL_RESULT_ACCEPTED);
+    assert(s_check.handle(s_check.context, mode, s_seq + 1U, previous, &r) ==
+           PROTOCOL_RESULT_DENIED);
+    assert(s_check.handle(s_check.context, mode, s_seq + 1U, s_run, &r) == PROTOCOL_RESULT_BUSY);
 }
 
 static void tick(bool fresh)
@@ -143,10 +145,10 @@ static void tick(bool fresh)
     {
         s_axis.motor_temperature.sample_ms = BspSystem_TimeMs();
     }
-    if (g_hardware_check_capture)
+    if (AppHardwareCheck_IsCapturing(&s_hardware_check))
     {
-        HardwareCheck_CaptureFast(&s_axis);
-        HardwareCheck_Process(&s_axis);
+        AppHardwareCheck_CaptureFast(&s_hardware_check);
+        AppHardwareCheck_Process(&s_hardware_check);
     }
 }
 
@@ -178,7 +180,7 @@ static void static_cases(void)
             tick(true);
         }
         ProtocolHardwareReport r = report();
-        assert(r.stage == 4 && !g_hardware_check_capture);
+        assert(r.stage == 4 && !AppHardwareCheck_IsCapturing(&s_hardware_check));
         assert(r.items[0] == (k & 1U ? 2 : 1) && r.items[1] == (k & 2U ? 2 : 1));
         assert(r.items[2] == (k & 2U ? 2 : 1) && r.items[3] == (k & 4U ? 2 : 1));
         assert(r.items[4] == 1 && r.items[5] == 1 && r.items[6] == (k & 1U ? 2 : 1));
@@ -257,7 +259,7 @@ static void start_motion(int16_t seq_delta)
     ++s_axis.state_machine.epoch;
     s_axis.state_machine.motion_lease_active = true;
     s_axis.motor.control_mode = MOTOR_CONTROL_OPEN_CURRENT;
-    s_check.started(&s_axis, 10U, (uint16_t)(s_seq + seq_delta));
+    s_check.started(s_check.context, 10U, (uint16_t)(s_seq + seq_delta));
     s_off = false;
 }
 
@@ -310,10 +312,10 @@ static void motion_cases(void)
             }
             continue;
         }
-        for (unsigned leg = 0; leg < 2 && g_hardware_check_capture; ++leg)
+        for (unsigned leg = 0; leg < 2 && AppHardwareCheck_IsCapturing(&s_hardware_check); ++leg)
         {
             s_axis.motor.open_loop_frequency_hz = leg ? -3 : 3;
-            for (unsigned j = 0; j < 18000 && g_hardware_check_capture; ++j)
+            for (unsigned j = 0; j < 18000 && AppHardwareCheck_IsCapturing(&s_hardware_check); ++j)
             {
                 if (k != 12 || j < 12000U || j > 17550U)
                 {
@@ -349,7 +351,7 @@ static void motion_cases(void)
                 }
             }
             s_axis.motor.open_loop_frequency_hz = 0;
-            for (unsigned j = 0; j < 6000 && g_hardware_check_capture; ++j)
+            for (unsigned j = 0; j < 6000 && AppHardwareCheck_IsCapturing(&s_hardware_check); ++j)
             {
                 if (k == 13 && j == 15)
                 {
@@ -432,13 +434,13 @@ static void configured_cases(void)
     ProtocolHardwareReport reply;
     uint32_t previous = s_run;
     uint16_t sequence = ++s_seq;
-    assert(s_check.start_configured(&s_axis, 1U, sequence, previous, 42U, limits, &reply) ==
+    assert(s_check.start_configured(s_check.context, 1U, sequence, previous, 42U, limits, &reply) ==
            PROTOCOL_RESULT_ACCEPTED);
     s_run = reply.run_id;
-    assert(s_check.start_configured(&s_axis, 1U, sequence, previous, 42U, limits, &reply) ==
+    assert(s_check.start_configured(s_check.context, 1U, sequence, previous, 42U, limits, &reply) ==
            PROTOCOL_RESULT_ACCEPTED);
     ++limits[0];
-    assert(s_check.start_configured(&s_axis, 1U, sequence, previous, 42U, limits, &reply) ==
+    assert(s_check.start_configured(s_check.context, 1U, sequence, previous, 42U, limits, &reply) ==
            PROTOCOL_RESULT_DENIED);
     --limits[0];
     for (unsigned i = 0U; i < 16000U; ++i)
@@ -449,11 +451,11 @@ static void configured_cases(void)
     }
     assert(report().items[0] == 1U && report().items[4] == 1U);
     limits[CHECK_BUS_MIN_MV] = 31000U;
-    assert(s_check.start_configured(&s_axis, 1U, ++s_seq, s_run, 43U, limits, &reply) ==
+    assert(s_check.start_configured(s_check.context, 1U, ++s_seq, s_run, 43U, limits, &reply) ==
            PROTOCOL_RESULT_BAD_FIELD);
     limits[CHECK_BUS_MIN_MV] = 26000U;
     limits[CHECK_RESISTANCE_MAX_PERMILLE] = 2000U;
-    assert(s_check.start_configured(&s_axis, 3U, ++s_seq, s_run, 44U, limits, &reply) ==
+    assert(s_check.start_configured(s_check.context, 3U, ++s_seq, s_run, 44U, limits, &reply) ==
            PROTOCOL_RESULT_ACCEPTED);
     s_run = reply.run_id;
     window();
@@ -601,7 +603,7 @@ static void measurement_cases(void)
 {
     ProtocolHardwareMeasurement m;
     begin(1U, 1);
-    assert(s_check.measure(&s_axis, 0, s_run, &m) == PROTOCOL_RESULT_BUSY);
+    assert(s_check.measure(s_check.context, 0, s_run, &m) == PROTOCOL_RESULT_BUSY);
     for (unsigned i = 0; i < 16000U; ++i)
     {
         s_adc[BSP_ADC_PHASE_CURRENT_A] = 2050.0f + (i % 2 ? 4.0f : -4.0f);
@@ -610,25 +612,25 @@ static void measurement_cases(void)
         s_axis.foc.bus_voltage_filtered_v = i % 2 ? 27.5f : 28.5f;
         tick(true);
     }
-    assert(s_check.measure(&s_axis, 0, s_run, &m) == PROTOCOL_RESULT_OK);
+    assert(s_check.measure(s_check.context, 0, s_run, &m) == PROTOCOL_RESULT_OK);
     assert(m.run_id == s_run && m.samples == 2000 && m.valid == 3);
     assert(m.values[0] == 2050 && m.values[1] == 4);
-    assert(s_check.measure(&s_axis, 4, s_run, &m) == PROTOCOL_RESULT_OK);
+    assert(s_check.measure(s_check.context, 4, s_run, &m) == PROTOCOL_RESULT_OK);
     assert(report().items[4] == 1U && m.samples == 2000U);
     assert(m.valid == 15 && m.values[0] == 27.5f && m.values[1] == 28.5f && m.values[2] == 0 &&
            m.values[3] == 0);
-    assert(s_check.measure(&s_axis, 5, s_run, &m) == PROTOCOL_RESULT_OK);
+    assert(s_check.measure(s_check.context, 5, s_run, &m) == PROTOCOL_RESULT_OK);
     assert(m.valid == 7 && m.values[0] == 25 && m.values[1] == 25 && m.values[2] == 25);
-    assert(s_check.measure(&s_axis, 7, s_run, &m) == PROTOCOL_RESULT_OK);
+    assert(s_check.measure(s_check.context, 7, s_run, &m) == PROTOCOL_RESULT_OK);
     assert(m.valid == 15 && m.values[0] == 2048 && m.values[1] == 2);
-    assert(s_check.measure(&s_axis, 8, s_run, &m) == PROTOCOL_RESULT_OK && m.valid == 0);
-    assert(s_check.measure(&s_axis, 4, s_run - 1U, &m) == PROTOCOL_RESULT_DENIED);
-    assert(s_check.measure(&s_axis, 11, s_run, &m) == PROTOCOL_RESULT_BAD_FIELD);
+    assert(s_check.measure(s_check.context, 8, s_run, &m) == PROTOCOL_RESULT_OK && m.valid == 0);
+    assert(s_check.measure(s_check.context, 4, s_run - 1U, &m) == PROTOCOL_RESULT_DENIED);
+    assert(s_check.measure(s_check.context, 11, s_run, &m) == PROTOCOL_RESULT_BAD_FIELD);
     /* 后续标定/参数可以覆盖共享维护区，但旧数值必须保持同轮一致。 */
     memset(&s_axis.calibration.storage, 0xA5, sizeof(s_axis.calibration.storage));
-    assert(s_check.measure(&s_axis, 0, s_run, &m) == PROTOCOL_RESULT_OK);
+    assert(s_check.measure(s_check.context, 0, s_run, &m) == PROTOCOL_RESULT_OK);
     assert(m.samples == 2000 && m.values[0] == 2050 && m.values[1] == 4);
-    assert(s_check.measure(&s_axis, 4, s_run, &m) == PROTOCOL_RESULT_OK);
+    assert(s_check.measure(s_check.context, 4, s_run, &m) == PROTOCOL_RESULT_OK);
     assert(m.values[0] == 27.5f && m.values[1] == 28.5f);
     begin(1U, 1);
     for (unsigned i = 0; i < 100U; ++i)
@@ -639,7 +641,7 @@ static void measurement_cases(void)
     ++s_axis.parameters.revision;
     tick(true);
     assert(report().stage == 5);
-    assert(s_check.measure(&s_axis, 0, s_run, &m) == PROTOCOL_RESULT_OK);
+    assert(s_check.measure(s_check.context, 0, s_run, &m) == PROTOCOL_RESULT_OK);
     assert(m.samples == 100 && m.values[0] == 2050 && m.values[1] == 4);
     begin(1U, 0);
     for (unsigned i = 0U; i < 8000U; ++i)
@@ -654,10 +656,10 @@ static void measurement_cases(void)
         tick(true);
     }
     assert(report().items[4] == 2U);
-    assert(s_check.measure(&s_axis, 4, s_run, &m) == PROTOCOL_RESULT_OK);
+    assert(s_check.measure(s_check.context, 4, s_run, &m) == PROTOCOL_RESULT_OK);
     assert(m.samples == 2000U && m.values[2] == 1.0f && m.values[3] == 1.0f);
-    assert(s_check.measure(&s_axis, 7, s_run, &m) == PROTOCOL_RESULT_OK && m.valid == 0);
-    assert(s_check.measure(&s_axis, 10, s_run, &m) == PROTOCOL_RESULT_OK && m.valid == 0);
+    assert(s_check.measure(s_check.context, 7, s_run, &m) == PROTOCOL_RESULT_OK && m.valid == 0);
+    assert(s_check.measure(s_check.context, 10, s_run, &m) == PROTOCOL_RESULT_OK && m.valid == 0);
 }
 
 /* 新流程必须在测量正常后才允许动态；失败快照只在本轮终态可读。 */
@@ -669,7 +671,7 @@ static void resistance_cases(void)
         window();
         assert(report().stage == 6U && !s_off);
         ProtocolHardwareResistance values;
-        assert(s_check.resistance(&s_axis, s_run, &values) == PROTOCOL_RESULT_DENIED);
+        assert(s_check.resistance(s_check.context, s_run, &values) == PROTOCOL_RESULT_DENIED);
         s_axis.calibration.resistance_epoch = s_axis.state_machine.epoch;
         s_axis.calibration.workspace.resistance.report =
             (PhaseResistanceReport){.result = (uint8_t)result,
@@ -690,9 +692,9 @@ static void resistance_cases(void)
             s_axis.foc.bus_voltage_filtered_v = 30.0f;
             tick(true);
         }
-        assert(s_check.resistance(&s_axis, s_run, &values) == PROTOCOL_RESULT_OK);
+        assert(s_check.resistance(s_check.context, s_run, &values) == PROTOCOL_RESULT_OK);
         assert(values.result == result && values.values[1] == 1.905f);
-        assert(s_check.resistance(&s_axis, s_run - 1U, &values) == PROTOCOL_RESULT_DENIED);
+        assert(s_check.resistance(s_check.context, s_run - 1U, &values) == PROTOCOL_RESULT_DENIED);
     }
     begin(3U, 1);
     window();
@@ -718,7 +720,7 @@ static void resistance_cases(void)
         tick(true);
         ProtocolHardwareResistance values;
         assert(report().stage == 5U && s_stops == 0U);
-        assert(s_check.resistance(&s_axis, s_run, &values) == PROTOCOL_RESULT_OK);
+        assert(s_check.resistance(s_check.context, s_run, &values) == PROTOCOL_RESULT_OK);
         assert(values.failure == (current_run != 0U ? 4U : 7U));
     }
 
@@ -727,11 +729,11 @@ static void resistance_cases(void)
     assert(report().stage == 6U);
     s_ticks += 25U * FOC_FREQ;
     s_axis.motor_temperature.sample_ms = BspSystem_TimeMs();
-    HardwareCheck_Process(&s_axis);
+    AppHardwareCheck_Process(&s_hardware_check);
     assert(report().stage == 6U && s_stops == 0U);
     s_ticks += FOC_FREQ / 1000U;
     s_axis.motor_temperature.sample_ms = BspSystem_TimeMs();
-    HardwareCheck_Process(&s_axis);
+    AppHardwareCheck_Process(&s_hardware_check);
     assert(report().stage == 5U && s_stops == 1U);
 }
 
@@ -745,28 +747,31 @@ static void sequential_static_cases(void)
     ProtocolHardwareMeasurement value;
     for (unsigned item = 0U; item < 8U; ++item)
     {
-        assert(s_check.measure(&s_axis, (uint8_t)item, s_run, &value) == PROTOCOL_RESULT_BUSY);
+        assert(s_check.measure(s_check.context, (uint8_t)item, s_run, &value) ==
+               PROTOCOL_RESULT_BUSY);
         for (unsigned sample = 0U; sample < 2000U; ++sample)
         {
             tick(true);
         }
         ProtocolHardwareReport current = report();
         assert(current.items[item] == (item == 0U || item == 5U || item == 6U ? 2U : 1U));
-        assert(s_check.measure(&s_axis, (uint8_t)item, s_run, &value) == PROTOCOL_RESULT_OK);
+        assert(s_check.measure(s_check.context, (uint8_t)item, s_run, &value) ==
+               PROTOCOL_RESULT_OK);
         assert(value.samples > 0U && s_off);
         if (item < 7U)
         {
             assert(current.stage == 1U && current.items[item + 1U] == 0U);
         }
-        assert(s_check.measure(&s_axis, 0U, s_run, &value) == PROTOCOL_RESULT_OK);
+        assert(s_check.measure(s_check.context, 0U, s_run, &value) == PROTOCOL_RESULT_OK);
         assert(value.samples == 2000U && value.values[0] == 2400.0f);
     }
-    assert(report().stage == 5U && !g_hardware_check_capture && s_stops == 0U);
+    assert(report().stage == 5U && !AppHardwareCheck_IsCapturing(&s_hardware_check) &&
+           s_stops == 0U);
 }
 
 int main(void)
 {
-    s_check = HardwareCheck_Bind(&s_axis);
+    s_check = AppHardwareCheck_Bind(&s_hardware_check, &s_axis);
     assert(report().stage == 0 && report().run_id == 0);
     s_cycles = UINT32_MAX - 45000;
     can_loopback();
@@ -810,28 +815,32 @@ int main(void)
     begin(1U, 1);
     for (unsigned i = 0; i < 150; ++i)
     {
-        HardwareCheck_CaptureFast(&s_axis);
+        AppHardwareCheck_CaptureFast(&s_hardware_check);
     }
-    HardwareCheck_Process(&s_axis);
+    AppHardwareCheck_Process(&s_hardware_check);
     assert(report().stage == 1 && report().items[0] == 2);
     window();
     assert(report().stage == 4 && report().items[1] == 1);
     begin(1U, 1);
     s_ticks += 12000;
-    HardwareCheck_Process(&s_axis);
+    AppHardwareCheck_Process(&s_hardware_check);
     assert(report().stage == 1 && report().items[0] == 2);
     window();
     assert(report().stage == 4);
-    assert(!s_axis.state_machine.maintenance_capture && !g_hardware_check_capture);
+    assert(!s_axis.state_machine.maintenance_capture &&
+           !AppHardwareCheck_IsCapturing(&s_hardware_check));
     ProtocolHardwareReport saved = report();
     ProtocolHardwareReport rejected;
     s_axis.state_machine.calibration_type = MOTOR_CALIBRATION_ENCODER_LINEARIZATION;
-    assert(s_check.handle(&s_axis, 1U, ++s_seq, saved.run_id, &rejected) == PROTOCOL_RESULT_BUSY);
-    assert(!g_hardware_check_capture);
+    assert(s_check.handle(s_check.context, 1U, ++s_seq, saved.run_id, &rejected) ==
+           PROTOCOL_RESULT_BUSY);
+    assert(!AppHardwareCheck_IsCapturing(&s_hardware_check));
     s_axis.state_machine.calibration_type = MOTOR_CALIBRATION_NONE;
     s_axis.state_machine.epoch_exhausted = true;
-    assert(s_check.handle(&s_axis, 1U, ++s_seq, saved.run_id, &rejected) == PROTOCOL_RESULT_BUSY);
-    assert(!s_axis.state_machine.maintenance_capture && !g_hardware_check_capture);
+    assert(s_check.handle(s_check.context, 1U, ++s_seq, saved.run_id, &rejected) ==
+           PROTOCOL_RESULT_BUSY);
+    assert(!s_axis.state_machine.maintenance_capture &&
+           !AppHardwareCheck_IsCapturing(&s_hardware_check));
     s_axis.state_machine.epoch_exhausted = false;
     memset(&s_axis.calibration.storage, 0x5a, sizeof(s_axis.calibration.storage));
     ProtocolHardwareReport retained = report();
@@ -839,7 +848,8 @@ int main(void)
     assert(!memcmp(retained.items, saved.items, sizeof(saved.items)));
     begin(1U, 1);
     window();
-    assert(!s_axis.state_machine.maintenance_capture && !g_hardware_check_capture);
+    assert(!s_axis.state_machine.maintenance_capture &&
+           !AppHardwareCheck_IsCapturing(&s_hardware_check));
     puts("PASS AT32 hardware check: static edges, full DMA frames, two driven legs, ownership, "
          "loss and STOP");
     return 0;

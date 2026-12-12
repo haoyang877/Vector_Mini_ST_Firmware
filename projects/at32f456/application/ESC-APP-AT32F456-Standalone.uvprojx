@@ -393,6 +393,11 @@
               <FilePath>..\..\..\firmware\app\composition\app_rtt.c</FilePath>
             </File>
             <File>
+              <FileName>app_hardware_check.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\firmware\app\app_hardware_check.c</FilePath>
+            </File>
+            <File>
               <FileName>motor_axis.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\firmware\app\motor_axis.c</FilePath>
@@ -1637,11 +1642,6 @@
               <FileName>main.c</FileName>
               <FileType>1</FileType>
               <FilePath>main.c</FilePath>
-            </File>
-            <File>
-              <FileName>hardware_check.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>hardware_check.c</FilePath>
             </File>
             <File>
               <FileName>status_lights.c</FileName>

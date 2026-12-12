@@ -135,8 +135,9 @@ def application_entry_fixture(platform: str) -> str:
         rtt = r"""
 void RTT_Init(void) { assert(count==2U); }
 void BspSystem_StartCycleCounter(void) { assert(count==2U); }
-static unsigned HardwareCheck_Bind(const unsigned *axis) { assert(axis==&g_app.axis && count==1U); return 1U; }
-static void HardwareCheck_Process(const unsigned *axis) { assert(axis==&g_app.axis && g_app.endpoint.hardware_check==1U && iterations==1U); }
+static unsigned s_hardware_check;
+static unsigned AppHardwareCheck_Bind(unsigned *check, const unsigned *axis) { assert(check==&s_hardware_check && axis==&g_app.axis && count==1U); return 1U; }
+static void AppHardwareCheck_Process(const unsigned *check) { assert(check==&s_hardware_check && g_app.endpoint.hardware_check==1U && iterations==1U); }
 """
     return (
         r"""

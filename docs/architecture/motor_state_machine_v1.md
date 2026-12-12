@@ -63,7 +63,7 @@ java -jar path/to/plantuml.jar -charset UTF-8 -tsvg -o ../../../outputs/state-ma
 AT32F456 APP 的硬件检测由独立任务维护 `s_report.stage`，通过 Type127 显式启动和查询。
 它与每轴 `MotorStateMachine.state` 同时存在；电机 `SELF_TEST` 枚举仍为占位，
 不能据此判断硬件检测是否实现。当前 STM32G4 入口未注册该检测任务。
-[板端检测实现](../../projects/at32f456/application/hardware_check.c) ·
+[板端检测实现](../../firmware/app/app_hardware_check.c) ·
 [详细关联图](diagrams/hardware_check_state_machine.puml)
 
 ```mermaid

@@ -107,7 +107,7 @@ allows = ["platform_interrupt_map", "platform_api", "app", "cubemx", "platform_c
 
 [architecture.layers.at32_application]
 paths = ["projects/at32f456/application"]
-allows = ["at32_application", "platform_interrupt_map", "platform_api", "platform_at32", "platform_config", "app", "motor", "parameters", "target_profile", "communication", "app_config"]
+allows = ["at32_application", "platform_interrupt_map", "platform_api", "app", "app_config", "communication"]
 
 [architecture.layers.at32_foundation]
 paths = ["tests/bench/at32f456"]

@@ -1,6 +1,6 @@
 #include "app.h"
 #include "status_lights.h"
-#include "hardware_check.h"
+#include "app_hardware_check.h"
 #include "application_config.h"
 #include "motor_axis.h"
 #include "bsp.h"
@@ -12,6 +12,7 @@
 /* 该板中断向量只服务本机应用。 */
 AppContext g_app;
 static StatusLights s_lights;
+static AppHardwareCheck s_hardware_check;
 
 #if defined(AT32_KEIL_CALIBRATION) && AT32_KEIL_CALIBRATION
 /* Watch 单次写入：1 请求 LUT 标定，2 请求停机。前台消费后清零。 */
@@ -54,7 +55,7 @@ void BspApp_OnControlTick(void)
     if (StatusLights_Step(&s_lights,
                           g_app.axis.state_machine.state,
                           g_app.axis.motor.fault_code != MOTOR_FAULT_NONE,
-                          g_hardware_check_capture))
+                          AppHardwareCheck_IsCapturing(&s_hardware_check)))
     {
         BspSystem_WriteStatusLights(s_lights.red, s_lights.blue);
     }
@@ -68,9 +69,9 @@ void MCU_ADC_IRQ_HANDLER(void)
         MotorAxis_SampleFast(&g_app.axis);
         MotorAxis_ControlFast(&g_app.axis);
         RTT_Sampling(g_app.axis.state_machine.fast_sample_ticks);
-        if (g_hardware_check_capture)
+        if (AppHardwareCheck_IsCapturing(&s_hardware_check))
         {
-            HardwareCheck_CaptureFast(&g_app.axis);
+            AppHardwareCheck_CaptureFast(&s_hardware_check);
         }
 
 #if OUTER_LOOP_DIVIDER != SUPERVISOR_DIVIDER
@@ -117,7 +118,7 @@ int main(void)
     {
         startup_failed();
     }
-    g_app.endpoint.hardware_check = HardwareCheck_Bind(&g_app.axis);
+    g_app.endpoint.hardware_check = AppHardwareCheck_Bind(&s_hardware_check, &g_app.axis);
     App_Init(&g_app);
     RTT_Init();
     BspSystem_StartCycleCounter();
@@ -150,6 +151,6 @@ int main(void)
         }
 #endif
         App_Process(&g_app);
-        HardwareCheck_Process(&g_app.axis);
+        AppHardwareCheck_Process(&s_hardware_check);
     }
 }

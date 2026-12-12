@@ -28,10 +28,14 @@ bool StatusLights_Step(StatusLights *lights, MotorState state, bool fault, bool 
  ++light_calls; return true;
 }
 void BspSystem_WriteStatusLights(bool red, bool blue) { assert(light_calls==1U && !red && !blue); }
-static volatile bool g_hardware_check_capture;
+typedef struct { MotorAxis *axis; volatile bool capturing; } AppHardwareCheck;
+static AppHardwareCheck s_hardware_check;
 static unsigned captures;
-static void HardwareCheck_CaptureFast(const MotorAxis *axis) {
- assert(axis == &g_app.axis && axis->state_machine.fast_sample_ticks > 0U); ++captures;
+static bool AppHardwareCheck_IsCapturing(const AppHardwareCheck *check) {
+ return check == &s_hardware_check && check->capturing;
+}
+static void AppHardwareCheck_CaptureFast(const AppHardwareCheck *check) {
+ assert(check == &s_hardware_check && g_app.axis.state_machine.fast_sample_ticks > 0U); ++captures;
 }
 #endif
 #if OUTER_LOOP_DIVIDER != SUPERVISOR_DIVIDER
@@ -238,7 +242,7 @@ int main(void) {
  s_milliseconds = UINT32_MAX; BspSystem_HandleTickInterrupt();
  assert(s_milliseconds == 0U && count == 2U);
  for(unsigned valid_samples=2;valid_samples<=15;valid_samples++) {
-   g_hardware_check_capture = valid_samples >= 8;
+   s_hardware_check.capturing = valid_samples >= 8;
    count=0; fast_adc.flags=aux_adc.flags=ADC_PCCE_FLAG;
    MCU_ADC_IRQ_HANDLER();
    assert(requests == (valid_samples<5 ? 0U : valid_samples<10 ? 1U : 2U));

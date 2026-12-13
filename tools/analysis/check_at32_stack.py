@@ -32,9 +32,10 @@ def check(callgraph: Path, memory_map: Path) -> dict:
         match = re.search(rf"#define MCU_{name}_IRQ_PRIORITY (\d+)U", source)
         if match is None or int(match[1]) != priority:
             raise ValueError("IRQ优先级变化，需要重新审计嵌套预算")
-    # 协议分发到一个业务回调，业务中的BSP函数指针额外预留64B。
-    protocol = sum(
-        functions[name][0] for name in ("main", "App_Process", "Protocol_Process", "handle_command")
+    # 协议分发到一个业务回调，涵盖拆分子单元的直接调用栈深；业务中的BSP函数指针额外预留64B。
+    protocol = (
+        sum(functions[name][0] for name in ("main", "App_Process", "Protocol_Process"))
+        + functions["handle_command"][1]
     )
     foreground = max(functions["main"][1], protocol + max(callbacks) + 64)
     interrupts = [

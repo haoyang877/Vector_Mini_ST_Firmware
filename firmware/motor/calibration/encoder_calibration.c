@@ -193,9 +193,10 @@ static void reset_drive(EncoderCalibrationSession *session, const EncoderCalibra
     drive->motor->iq_target_a = 0.0f;
 }
 
-static MotorTaskResult fail_lut(EncoderCalibrationSession *session,
-                                const EncoderCalibrationControl *drive,
-                                MotorFaultCode error)
+/* 失败冷路径留在 Flash，与 AT32 分散加载布局匹配，不占用快环 SRAM。 */
+static __attribute__((noinline)) MotorTaskResult fail_lut(EncoderCalibrationSession *session,
+                                                          const EncoderCalibrationControl *drive,
+                                                          MotorFaultCode error)
 {
     MotorFault_Report(drive->motor, error);
     reset_drive(session, drive);

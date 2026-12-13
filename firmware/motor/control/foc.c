@@ -196,6 +196,7 @@ static inline float prepare_foc_references(const MotorConfiguration *configurati
                                            float *q_reference)
 {
     float limit_a = configuration->application.current_limit_a;
+    bool current_loop = law == FOC_CONTROL_CURRENT;
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
     if ((unsigned)law > FOC_CONTROL_VOLTAGE || !isfinite(*d_reference) || !isfinite(*q_reference) ||
         !isfinite(phase) || !isfinite(phase_vel) ||
@@ -209,7 +210,6 @@ static inline float prepare_foc_references(const MotorConfiguration *configurati
     {
         goto invalid;
     }
-    bool current_loop = law == FOC_CONTROL_CURRENT;
     /* 标定保持 NONE 控制模式，启动、交接和制动均执行同一矢量预算。 */
     if (configuration->preset != NULL && motor->control_mode == MOTOR_CONTROL_NONE)
     {

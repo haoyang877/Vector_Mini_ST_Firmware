@@ -331,60 +331,63 @@ void Protocol_RecordCommand(ProtocolEndpoint *endpoint,
     }
 }
 
-typedef yg_protocol_result_t (*CommandRouteHandler)(ProtocolEndpoint *endpoint,
-                                                    ProtocolExchange *exchange);
-
-typedef struct
+/* 保持独立栈帧并通过直接 switch 分发，使 ARMCC 静态调用图完整可见且省去路由表常量。 */
+static __attribute__((noinline)) yg_protocol_result_t handle_command(ProtocolEndpoint *endpoint,
+                                                                     ProtocolExchange *exchange)
 {
-    uint8_t message_type;
-    CommandRouteHandler handler;
-} CommandRoute;
-
-static yg_protocol_result_t handle_command(ProtocolEndpoint *endpoint, ProtocolExchange *exchange)
-{
-    static const CommandRoute s_routes[] = {
-        {PROTOCOL_GET_INFO, handle_info_query},
-        {PROTOCOL_GET_CAPS, handle_caps_query},
-        {PROTOCOL_GET_DEVICE_STATUS, handle_device_status_query},
-        {PROTOCOL_HARDWARE_CHECK, ProtocolService_HandleHardwareCheck},
-        {PROTOCOL_BOOT_ENTER, ProtocolBoot_HandleCommand},
-        {PROTOCOL_BOOT_CONFIRM, ProtocolBoot_HandleCommand},
-        {PROTOCOL_OUTPUT_FEEDBACK, ProtocolMotor_HandleOutputFeedback},
-        {PROTOCOL_GET_MOTOR_STATE, ProtocolMotor_HandleStatusQuery},
-        {PROTOCOL_ENABLE, ProtocolMotor_HandleState},
-        {PROTOCOL_CLEAR_FAULT, ProtocolMotor_HandleState},
-        {PROTOCOL_STOP, ProtocolMotor_HandleState},
-        {PROTOCOL_CONTROL, ProtocolMotor_HandleTarget},
-        {PROTOCOL_RENEW_MOTION, ProtocolMotor_HandleRenewMotion},
-        {PROTOCOL_START, ProtocolMotor_HandleStart},
-        {PROTOCOL_READ_SAVED_PARAMETER, ProtocolService_HandleParameter},
-        {PROTOCOL_RESTORE_CONTROL_DEFAULTS, ProtocolService_HandleParameter},
-        {PROTOCOL_READ_PARAMETER, ProtocolService_HandleParameter},
-        {PROTOCOL_WRITE_PARAMETER, ProtocolService_HandleParameter},
-        {PROTOCOL_SAVE_PARAMETER, ProtocolService_HandleParameter},
-        {PROTOCOL_READ_SAVED_CALIBRATION, ProtocolService_HandleCalibrationReadback},
-        {PROTOCOL_READ_HALL_RAW, ProtocolService_HandleCalibrationReadback},
-        {PROTOCOL_READ_MOTOR_CONFIGURATION, ProtocolService_HandleConfiguration},
-        {PROTOCOL_PREPARE_MOTOR_CONFIGURATION, ProtocolService_HandleConfiguration},
-        {PROTOCOL_COMMIT_MOTOR_CONFIGURATION, ProtocolService_HandleConfiguration},
-        {PROTOCOL_ACTIVATE_MOTOR_CONFIGURATION, ProtocolService_HandleConfiguration},
-        {PROTOCOL_START_JOB, ProtocolMotor_HandleJob},
-        {PROTOCOL_GET_JOB_STATUS, ProtocolMotor_HandleJob},
-        {PROTOCOL_CANCEL_JOB, ProtocolMotor_HandleJob},
-    };
     const yg_protocol_message_t *request = &exchange->request;
     if (!YgProtocol_IsAckUnicastRequest(request))
     {
         return YG_PROTOCOL_INVALID_FIELD;
     }
-    for (size_t i = 0U; i < sizeof(s_routes) / sizeof(s_routes[0]); ++i)
+    switch (request->message_type)
     {
-        if (s_routes[i].message_type == request->message_type)
-        {
-            return s_routes[i].handler(endpoint, exchange);
-        }
+    case PROTOCOL_GET_INFO:
+        return handle_info_query(endpoint, exchange);
+    case PROTOCOL_GET_CAPS:
+        return handle_caps_query(endpoint, exchange);
+    case PROTOCOL_GET_DEVICE_STATUS:
+        return handle_device_status_query(endpoint, exchange);
+    case PROTOCOL_HARDWARE_CHECK:
+        return ProtocolService_HandleHardwareCheck(endpoint, exchange);
+    case PROTOCOL_BOOT_ENTER:
+    case PROTOCOL_BOOT_CONFIRM:
+        return ProtocolBoot_HandleCommand(endpoint, exchange);
+    case PROTOCOL_OUTPUT_FEEDBACK:
+        return ProtocolMotor_HandleOutputFeedback(endpoint, exchange);
+    case PROTOCOL_GET_MOTOR_STATE:
+        return ProtocolMotor_HandleStatusQuery(endpoint, exchange);
+    case PROTOCOL_ENABLE:
+    case PROTOCOL_CLEAR_FAULT:
+    case PROTOCOL_STOP:
+        return ProtocolMotor_HandleState(endpoint, exchange);
+    case PROTOCOL_CONTROL:
+        return ProtocolMotor_HandleTarget(endpoint, exchange);
+    case PROTOCOL_RENEW_MOTION:
+        return ProtocolMotor_HandleRenewMotion(endpoint, exchange);
+    case PROTOCOL_START:
+        return ProtocolMotor_HandleStart(endpoint, exchange);
+    case PROTOCOL_READ_SAVED_PARAMETER:
+    case PROTOCOL_RESTORE_CONTROL_DEFAULTS:
+    case PROTOCOL_READ_PARAMETER:
+    case PROTOCOL_WRITE_PARAMETER:
+    case PROTOCOL_SAVE_PARAMETER:
+        return ProtocolService_HandleParameter(endpoint, exchange);
+    case PROTOCOL_READ_SAVED_CALIBRATION:
+    case PROTOCOL_READ_HALL_RAW:
+        return ProtocolService_HandleCalibrationReadback(endpoint, exchange);
+    case PROTOCOL_READ_MOTOR_CONFIGURATION:
+    case PROTOCOL_PREPARE_MOTOR_CONFIGURATION:
+    case PROTOCOL_COMMIT_MOTOR_CONFIGURATION:
+    case PROTOCOL_ACTIVATE_MOTOR_CONFIGURATION:
+        return ProtocolService_HandleConfiguration(endpoint, exchange);
+    case PROTOCOL_START_JOB:
+    case PROTOCOL_GET_JOB_STATUS:
+    case PROTOCOL_CANCEL_JOB:
+        return ProtocolMotor_HandleJob(endpoint, exchange);
+    default:
+        return YG_PROTOCOL_ROUTE_NOT_FOUND;
     }
-    return YG_PROTOCOL_ROUTE_NOT_FOUND;
 }
 
 /* 设备信息、能力与状态查询 */

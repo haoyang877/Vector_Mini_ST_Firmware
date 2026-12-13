@@ -10,108 +10,149 @@
 #include "board_config.h"
 #include "application_config.h"
 
-/* 只登记有真实字段和已冻结缩放的项；单位缩放不等于允许的产品范围。 */
-typedef struct
+/* 单一标量元数据表：合并缩放、权限、配置合法性校验标志与固定增益上界索引。 */
+enum
 {
-    uint8_t id, access;
-    uint16_t offset;
-    uint32_t scale;
-} ScalarField;
-
-#define READ_FIELD(id, field, scale)                                                               \
-    {id, PARAMETER_ACCESS_READ, offsetof(MotorConfiguration, field), scale}
-#define WRITE_FIELD(id, field, scale)                                                              \
-    {id,                                                                                           \
-     PARAMETER_ACCESS_READ | PARAMETER_ACCESS_WRITE_IDLE,                                          \
-     offsetof(MotorConfiguration, field),                                                          \
-     scale}
-#define CAL_FIELD(id, field, scale)                                                                \
-    {id,                                                                                           \
-     PARAMETER_ACCESS_READ | PARAMETER_ACCESS_CALIBRATION,                                         \
-     offsetof(MotorConfiguration, field),                                                          \
-     scale}
-static const ScalarField s_fields[] = {
-    WRITE_FIELD(1U, application.speed_limit_rad_s, 1000U),
-    WRITE_FIELD(2U, application.current_limit_a, 1000U),
-    READ_FIELD(6U, model.motor_flux_wb, 1000000000U),
-    READ_FIELD(7U, model.motor_phase_resistance_ohm, 1000000U),
-    READ_FIELD(8U, model.motor_d_inductance_h, 1000000000U),
-    READ_FIELD(9U, model.motor_q_inductance_h, 1000000000U),
-    WRITE_FIELD(11U, model.id_kp, 1000U),
-    WRITE_FIELD(12U, model.id_ki, 1000U),
-    WRITE_FIELD(13U, model.iq_kp, 1000U),
-    WRITE_FIELD(14U, model.iq_ki, 1000U),
-    WRITE_FIELD(16U, application.speed_kp, 1000000U),
-    WRITE_FIELD(17U, application.speed_ki, 1000000U),
-    WRITE_FIELD(19U, application.speed_acceleration_rad_s2, 1000U),
-    WRITE_FIELD(20U, application.speed_deceleration_rad_s2, 1000U),
-    WRITE_FIELD(21U, application.cascade_position_kp, 1000000U),
-    WRITE_FIELD(22U, application.cascade_position_kd, 1000000U),
-    WRITE_FIELD(23U, application.position_maximum_speed_rad_s, 1000U),
-    WRITE_FIELD(24U, application.position_acceleration_rad_s2, 1000U),
-    WRITE_FIELD(25U, application.position_deceleration_rad_s2, 1000U),
-    READ_FIELD(26U, application.position_error_window_rad, 1000U),
-    CAL_FIELD(0x44U, device.phase_a_offset_counts, 1000U),
-    CAL_FIELD(0x45U, device.phase_b_offset_counts, 1000U),
-    CAL_FIELD(0x46U, device.phase_c_offset_counts, 1000U),
-    WRITE_FIELD(0x69U, application.speed_feedforward.gain_a_per_rad_s2, 1000000U),
-    WRITE_FIELD(0x6AU, application.speed_feedforward.acceleration_limit_rad_s2, 1000U),
-    WRITE_FIELD(0x6BU, application.speed_feedforward.jerk_limit_rad_s3, 1000U),
-    WRITE_FIELD(0x6CU, application.speed_feedforward.current_limit_a, 1000U),
+    FIELD_CHECK_NONE = 0U,
+    FIELD_CHECK_POSITIVE = 1U,
+    FIELD_CHECK_NONNEGATIVE = 2U,
+    FIELD_BOUND_NONE = 0U,
+    FIELD_BOUND_PI_KP = 1U,
+    FIELD_BOUND_CURRENT_KI = 2U,
+    FIELD_BOUND_SPEED_KI = 3U,
+    FIELD_BOUND_POS_KP = 4U,
+    FIELD_BOUND_POS_KD = 5U
 };
 
-static bool check_float_offsets(const MotorConfiguration *configuration,
-                                const uint16_t *offsets,
-                                unsigned count,
-                                bool allow_zero)
+static const uint32_t s_scales[] = {1000U, 1000000U, 1000000000U};
+static const float s_gain_max[] = {0.0f,
+                                   PARAMETER_PI_KP_MAX,
+                                   PARAMETER_CURRENT_KI_MAX,
+                                   PARAMETER_SPEED_KI_MAX,
+                                   CASCADE_POSITION_KP_MAX_PER_S,
+                                   CASCADE_POSITION_KD_MAX};
+
+typedef struct
 {
-    for (unsigned i = 0U; i < count; ++i)
+    uint8_t id;
+    uint8_t access;
+    uint8_t scale_index;
+    uint8_t rule; /* 低 2 位为配置校验标志，高 4 位为固定增益上界索引。 */
+    uint16_t offset;
+} ScalarField;
+
+#define SCALE_INDEX(scale) ((scale) == 1000U ? 0U : (scale) == 1000000U ? 1U : 2U)
+#define FIELD_RULE(check, bound) ((uint8_t)(((bound) << 4U) | (check)))
+#define READ_FIELD(id, field, scale)                                                               \
+    (id), PARAMETER_ACCESS_READ, SCALE_INDEX(scale), offsetof(MotorConfiguration, field)
+#define WRITE_FIELD(id, field, scale)                                                              \
+    (id), PARAMETER_ACCESS_READ | PARAMETER_ACCESS_WRITE_IDLE, SCALE_INDEX(scale),                 \
+        offsetof(MotorConfiguration, field)
+#define CAL_FIELD(id, field, scale)                                                                \
+    (id), PARAMETER_ACCESS_READ | PARAMETER_ACCESS_CALIBRATION, SCALE_INDEX(scale),                \
+        offsetof(MotorConfiguration, field)
+
+/* 保持三参数宏形式与共享参数目录契约一致，附加单事实源校验/上界元数据。 */
+#define SCALAR_ENTRY(id_val, access_val, scale_idx, offset_val, check, bound)                      \
+    {(id_val), (access_val), (scale_idx), FIELD_RULE((check), (bound)), (uint16_t)(offset_val)}
+#define SPEC(macro_call, check, bound) SCALAR_ENTRY(macro_call, check, bound)
+
+static const ScalarField s_fields[] = {
+    SPEC(WRITE_FIELD(1U, application.speed_limit_rad_s, 1000U),
+         FIELD_CHECK_POSITIVE,
+         FIELD_BOUND_NONE),
+    SPEC(WRITE_FIELD(2U, application.current_limit_a, 1000U),
+         FIELD_CHECK_POSITIVE,
+         FIELD_BOUND_NONE),
+    SPEC(READ_FIELD(6U, model.motor_flux_wb, 1000000000U), FIELD_CHECK_POSITIVE, FIELD_BOUND_NONE),
+    SPEC(READ_FIELD(7U, model.motor_phase_resistance_ohm, 1000000U),
+         FIELD_CHECK_POSITIVE,
+         FIELD_BOUND_NONE),
+    SPEC(READ_FIELD(8U, model.motor_d_inductance_h, 1000000000U),
+         FIELD_CHECK_POSITIVE,
+         FIELD_BOUND_NONE),
+    SPEC(READ_FIELD(9U, model.motor_q_inductance_h, 1000000000U),
+         FIELD_CHECK_POSITIVE,
+         FIELD_BOUND_NONE),
+    SPEC(WRITE_FIELD(11U, model.id_kp, 1000U), FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_PI_KP),
+    SPEC(WRITE_FIELD(12U, model.id_ki, 1000U), FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_CURRENT_KI),
+    SPEC(WRITE_FIELD(13U, model.iq_kp, 1000U), FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_PI_KP),
+    SPEC(WRITE_FIELD(14U, model.iq_ki, 1000U), FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_CURRENT_KI),
+    SPEC(WRITE_FIELD(16U, application.speed_kp, 1000000U),
+         FIELD_CHECK_NONNEGATIVE,
+         FIELD_BOUND_PI_KP),
+    SPEC(WRITE_FIELD(17U, application.speed_ki, 1000000U),
+         FIELD_CHECK_NONNEGATIVE,
+         FIELD_BOUND_SPEED_KI),
+    SPEC(WRITE_FIELD(19U, application.speed_acceleration_rad_s2, 1000U),
+         FIELD_CHECK_POSITIVE,
+         FIELD_BOUND_NONE),
+    SPEC(WRITE_FIELD(20U, application.speed_deceleration_rad_s2, 1000U),
+         FIELD_CHECK_POSITIVE,
+         FIELD_BOUND_NONE),
+    SPEC(WRITE_FIELD(21U, application.cascade_position_kp, 1000000U),
+         FIELD_CHECK_NONE,
+         FIELD_BOUND_POS_KP),
+    SPEC(WRITE_FIELD(22U, application.cascade_position_kd, 1000000U),
+         FIELD_CHECK_NONE,
+         FIELD_BOUND_POS_KD),
+    SPEC(WRITE_FIELD(23U, application.position_maximum_speed_rad_s, 1000U),
+         FIELD_CHECK_NONE,
+         FIELD_BOUND_NONE),
+    SPEC(WRITE_FIELD(24U, application.position_acceleration_rad_s2, 1000U),
+         FIELD_CHECK_NONE,
+         FIELD_BOUND_NONE),
+    SPEC(WRITE_FIELD(25U, application.position_deceleration_rad_s2, 1000U),
+         FIELD_CHECK_NONE,
+         FIELD_BOUND_NONE),
+    SPEC(READ_FIELD(26U, application.position_error_window_rad, 1000U),
+         FIELD_CHECK_NONE,
+         FIELD_BOUND_NONE),
+    SPEC(CAL_FIELD(0x44U, device.phase_a_offset_counts, 1000U), FIELD_CHECK_NONE, FIELD_BOUND_NONE),
+    SPEC(CAL_FIELD(0x45U, device.phase_b_offset_counts, 1000U), FIELD_CHECK_NONE, FIELD_BOUND_NONE),
+    SPEC(CAL_FIELD(0x46U, device.phase_c_offset_counts, 1000U), FIELD_CHECK_NONE, FIELD_BOUND_NONE),
+    SPEC(WRITE_FIELD(0x69U, application.speed_feedforward.gain_a_per_rad_s2, 1000000U),
+         FIELD_CHECK_NONE,
+         FIELD_BOUND_NONE),
+    SPEC(WRITE_FIELD(0x6AU, application.speed_feedforward.acceleration_limit_rad_s2, 1000U),
+         FIELD_CHECK_NONE,
+         FIELD_BOUND_NONE),
+    SPEC(WRITE_FIELD(0x6BU, application.speed_feedforward.jerk_limit_rad_s3, 1000U),
+         FIELD_CHECK_NONE,
+         FIELD_BOUND_NONE),
+    SPEC(WRITE_FIELD(0x6CU, application.speed_feedforward.current_limit_a, 1000U),
+         FIELD_CHECK_NONE,
+         FIELD_BOUND_NONE),
+};
+
+bool ParameterValue_ConfigurationValid(const MotorConfiguration *configuration)
+{
+    if (configuration == NULL || !configuration->application.axis_profile_valid ||
+        !SpeedFeedforward_IsValid(&configuration->application.speed_feedforward) ||
+        configuration->model.motor_pole_pairs <= 0 ||
+        !(configuration->application.current_limit_a <=
+          CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A) ||
+        !isfinite(configuration->model.calibration_current_a) ||
+        !(configuration->model.calibration_current_a > 0.0f &&
+          configuration->model.calibration_current_a <= CURRENT_SENSE_PROFILE_CALIB_LIMIT_MAX_A))
     {
+        return false;
+    }
+    for (unsigned i = 0U; i < sizeof(s_fields) / sizeof(s_fields[0]); ++i)
+    {
+        uint8_t check = s_fields[i].rule & 0x03U;
+        if (check == FIELD_CHECK_NONE)
+        {
+            continue;
+        }
         float value;
-        memcpy(&value, (const uint8_t *)configuration + offsets[i], sizeof(value));
-        if (!isfinite(value) || (allow_zero ? value < 0.0f : value <= 0.0f))
+        memcpy(&value, (const uint8_t *)configuration + s_fields[i].offset, sizeof(value));
+        if (!isfinite(value) || (check == FIELD_CHECK_NONNEGATIVE ? value < 0.0f : value <= 0.0f))
         {
             return false;
         }
     }
     return true;
-}
-
-bool ParameterValue_ConfigurationValid(const MotorConfiguration *configuration)
-{
-    static const uint16_t s_positive_offsets[] = {
-        offsetof(MotorConfiguration, model.motor_phase_resistance_ohm),
-        offsetof(MotorConfiguration, model.motor_d_inductance_h),
-        offsetof(MotorConfiguration, model.motor_q_inductance_h),
-        offsetof(MotorConfiguration, model.motor_flux_wb),
-        offsetof(MotorConfiguration, application.current_limit_a),
-        offsetof(MotorConfiguration, model.calibration_current_a),
-        offsetof(MotorConfiguration, application.speed_limit_rad_s),
-        offsetof(MotorConfiguration, application.speed_acceleration_rad_s2),
-        offsetof(MotorConfiguration, application.speed_deceleration_rad_s2),
-    };
-    static const uint16_t s_nonnegative_offsets[] = {
-        offsetof(MotorConfiguration, model.id_kp),
-        offsetof(MotorConfiguration, model.id_ki),
-        offsetof(MotorConfiguration, model.iq_kp),
-        offsetof(MotorConfiguration, model.iq_ki),
-        offsetof(MotorConfiguration, application.speed_kp),
-        offsetof(MotorConfiguration, application.speed_ki),
-    };
-    return configuration != NULL && configuration->application.axis_profile_valid &&
-           SpeedFeedforward_IsValid(&configuration->application.speed_feedforward) &&
-           configuration->model.motor_pole_pairs > 0 &&
-           configuration->application.current_limit_a <=
-               CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A &&
-           configuration->model.calibration_current_a <= CURRENT_SENSE_PROFILE_CALIB_LIMIT_MAX_A &&
-           check_float_offsets(configuration,
-                               s_positive_offsets,
-                               sizeof(s_positive_offsets) / sizeof(s_positive_offsets[0]),
-                               false) &&
-           check_float_offsets(configuration,
-                               s_nonnegative_offsets,
-                               sizeof(s_nonnegative_offsets) / sizeof(s_nonnegative_offsets[0]),
-                               true);
 }
 
 /* 返回的描述符属于只读常量表，不含可变控制对象地址。 */
@@ -243,7 +284,8 @@ ParameterStatus ParameterValue_Read(const MotorConfiguration *configuration,
     {
         float si_value;
         memcpy(&si_value, (const uint8_t *)configuration + field->offset, sizeof(si_value));
-        ParameterStatus status = encode_float(si_value, field->scale, &candidate.raw_value);
+        ParameterStatus status =
+            encode_float(si_value, s_scales[field->scale_index], &candidate.raw_value);
         if (status != PARAMETER_OK)
         {
             return status;
@@ -283,9 +325,10 @@ static bool decode_scalar(const MotorConfiguration *configuration,
                           uint32_t raw,
                           float *value)
 {
+    uint32_t scale = s_scales[field->scale_index];
     int32_t signed_raw;
     memcpy(&signed_raw, &raw, sizeof(signed_raw));
-    *value = (float)signed_raw / field->scale;
+    *value = (float)signed_raw / (float)scale;
     if (field->id != 19U && field->id != 20U && field->id != 24U && field->id != 25U)
     {
         return true;
@@ -300,8 +343,7 @@ static bool decode_scalar(const MotorConfiguration *configuration,
     }
     uint32_t encoded_maximum;
     if (signed_raw <= 0 || maximum <= 0.0f ||
-        encode_float(maximum, field->scale, &encoded_maximum) != PARAMETER_OK ||
-        raw > encoded_maximum)
+        encode_float(maximum, scale, &encoded_maximum) != PARAMETER_OK || raw > encoded_maximum)
     {
         return false;
     }
@@ -344,34 +386,6 @@ static bool is_read_only_parameter_id(uint8_t id)
     static const uint8_t s_read_only_ids[] = {
         0U, 3U, 4U, 5U, 10U, 0x40U, 0x41U, 0x42U, 0x43U, 0x4BU, 0x4CU, 0x4EU, 0x4FU, 0x50U, 0x51U};
     return memchr(s_read_only_ids, id, sizeof(s_read_only_ids)) != NULL;
-}
-
-static bool find_bounded_gain_max(uint8_t id, float *maximum)
-{
-    typedef struct
-    {
-        uint8_t id;
-        float max_value;
-    } GainLimit;
-    static const GainLimit s_gain_limits[] = {
-        {11U, PARAMETER_PI_KP_MAX},
-        {12U, PARAMETER_CURRENT_KI_MAX},
-        {13U, PARAMETER_PI_KP_MAX},
-        {14U, PARAMETER_CURRENT_KI_MAX},
-        {16U, PARAMETER_PI_KP_MAX},
-        {17U, PARAMETER_SPEED_KI_MAX},
-        {21U, CASCADE_POSITION_KP_MAX_PER_S},
-        {22U, CASCADE_POSITION_KD_MAX},
-    };
-    for (unsigned i = 0U; i < sizeof(s_gain_limits) / sizeof(s_gain_limits[0]); ++i)
-    {
-        if (s_gain_limits[i].id == id)
-        {
-            *maximum = s_gain_limits[i].max_value;
-            return true;
-        }
-    }
-    return false;
 }
 
 static ParameterStatus apply_discrete_parameter(MotorConfiguration *configuration,
@@ -428,10 +442,10 @@ apply_scalar_parameter(MotorConfiguration *configuration, const ScalarField *fie
         configuration->application.speed_feedforward = candidate;
         return PARAMETER_OK;
     }
-    float max_gain;
-    if (find_bounded_gain_max(id, &max_gain))
+    uint8_t bound = field->rule >> 4U;
+    if (bound != FIELD_BOUND_NONE)
     {
-        if (si_value < 0.0f || si_value > max_gain)
+        if (si_value < 0.0f || si_value > s_gain_max[bound])
         {
             return PARAMETER_OUT_OF_RANGE;
         }

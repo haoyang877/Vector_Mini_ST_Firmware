@@ -93,35 +93,25 @@ static const SensorlessStartupConfig s_yq_start =
      .has_linear_hall = true,                                                                      \
      .calibration_mechanical_turns = SENSORLESS_ENCODER_CALIB_MECH_TURNS}
 
+#define WHEEL_AXIS(node, role)                                                                     \
+    {(node),                                                                                       \
+     (role),                                                                                       \
+     HT8115_MODEL_NAME,                                                                            \
+     &s_ht,                                                                                        \
+     &s_wheel_start,                                                                               \
+     HT8115_CALIB_SPEED_RAD_S,                                                                     \
+     3.0f,                                                                                         \
+     HT_SPEED_CEILING_RAD_S,                                                                       \
+     {2.0f, 0.0f, 0.05f, 0.5f, 20.0f, 20.0f, PRODUCT_RUN_CURRENT_LIMIT_A},                         \
+     0.0f,                                                                                         \
+     0.0f,                                                                                         \
+     .gear_ratio = 1.0f,                                                                           \
+     .has_linear_hall = false,                                                                     \
+     .calibration_mechanical_turns = HT8115_CALIB_MECHANICAL_TURNS}
+
 static const MotorAxisPreset s_presets[] = {
-    {0x03,
-     MOTOR_JOINT_WHEEL_LEFT,
-     HT8115_MODEL_NAME,
-     &s_ht,
-     &s_wheel_start,
-     HT8115_CALIB_SPEED_RAD_S,
-     3.0f,
-     HT_SPEED_CEILING_RAD_S,
-     {2.0f, 0.0f, 0.05f, 0.5f, 20.0f, 20.0f, PRODUCT_RUN_CURRENT_LIMIT_A},
-     0.0f,
-     0.0f,
-     .gear_ratio = 1.0f,
-     .has_linear_hall = false,
-     .calibration_mechanical_turns = HT8115_CALIB_MECHANICAL_TURNS},
-    {0x04,
-     MOTOR_JOINT_WHEEL_RIGHT,
-     HT8115_MODEL_NAME,
-     &s_ht,
-     &s_wheel_start,
-     HT8115_CALIB_SPEED_RAD_S,
-     3.0f,
-     HT_SPEED_CEILING_RAD_S,
-     {2.0f, 0.0f, 0.05f, 0.5f, 20.0f, 20.0f, PRODUCT_RUN_CURRENT_LIMIT_A},
-     0.0f,
-     0.0f,
-     .gear_ratio = 1.0f,
-     .has_linear_hall = false,
-     .calibration_mechanical_turns = HT8115_CALIB_MECHANICAL_TURNS},
+    WHEEL_AXIS(0x03, MOTOR_JOINT_WHEEL_LEFT),
+    WHEEL_AXIS(0x04, MOTOR_JOINT_WHEEL_RIGHT),
     {0x05,
      MOTOR_JOINT_ROLL,
      HT8115_MODEL_NAME,
@@ -339,6 +329,21 @@ bool MotorAxisProfile_Restore(const MotorAxisProfile *stored, MotorAxisProfile *
     return load_profile(stored, output, true);
 }
 
+static void init_candidate(MotorAxisProfile *candidate,
+                           uint32_t magic,
+                           uint32_t version,
+                           float minimum_position_rad,
+                           float maximum_position_rad,
+                           float maximum_speed_rad_s)
+{
+    memset(candidate, 0, sizeof(*candidate));
+    candidate->magic = magic;
+    candidate->version = version;
+    candidate->minimum_position_rad = minimum_position_rad;
+    candidate->maximum_position_rad = maximum_position_rad;
+    candidate->maximum_speed_rad_s = maximum_speed_rad_s;
+}
+
 bool MotorAxisProfile_Create(MotorAxisProfile *output,
                              const char *name,
                              float minimum_position_rad,
@@ -350,13 +355,13 @@ bool MotorAxisProfile_Create(MotorAxisProfile *output,
     {
         return false;
     }
-    memset(&candidate, 0, sizeof(candidate));
-    candidate.magic = MOTOR_AXIS_PROFILE_MAGIC;
-    candidate.version = MOTOR_AXIS_PROFILE_VERSION;
+    init_candidate(&candidate,
+                   MOTOR_AXIS_PROFILE_MAGIC,
+                   MOTOR_AXIS_PROFILE_VERSION,
+                   minimum_position_rad,
+                   maximum_position_rad,
+                   maximum_speed_rad_s);
     memcpy(candidate.identity.legacy_name, name, strlen(name));
-    candidate.minimum_position_rad = minimum_position_rad;
-    candidate.maximum_position_rad = maximum_position_rad;
-    candidate.maximum_speed_rad_s = maximum_speed_rad_s;
     candidate.crc32 = record_crc(&candidate);
     return MotorAxisProfile_Load(&candidate, output);
 }
@@ -374,20 +379,17 @@ bool MotorAxisProfile_CreateJoint(MotorAxisProfile *output,
     {
         return false;
     }
-    memset(&candidate, 0, sizeof(candidate));
-    candidate.magic = MOTOR_AXIS_PROFILE_NUMERIC_MAGIC;
-    candidate.version = MOTOR_AXIS_PROFILE_NUMERIC_VERSION;
+    init_candidate(&candidate,
+                   MOTOR_AXIS_PROFILE_NUMERIC_MAGIC,
+                   MOTOR_AXIS_PROFILE_NUMERIC_VERSION,
+                   minimum_position_rad,
+                   maximum_position_rad,
+                   maximum_speed_rad_s);
     candidate.identity.numeric.joint_type = joint_type;
     candidate.identity.numeric.config_revision = config_revision;
-    candidate.minimum_position_rad = minimum_position_rad;
-    candidate.maximum_position_rad = maximum_position_rad;
-    candidate.maximum_speed_rad_s = maximum_speed_rad_s;
     candidate.crc32 = record_crc(&candidate);
-    if (!MotorAxisProfile_Load(&candidate, &candidate))
-    {
-        return false;
-    }
-    if (config_revision != 0U && !MotorAxisProfile_Resolve(&candidate, &config))
+    if (!MotorAxisProfile_Load(&candidate, &candidate) ||
+        (config_revision != 0U && !MotorAxisProfile_Resolve(&candidate, &config)))
     {
         return false;
     }

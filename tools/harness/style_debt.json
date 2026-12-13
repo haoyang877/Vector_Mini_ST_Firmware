@@ -1,47 +1,4 @@
 {
   "schema_version": 1,
-  "files": {
-    "tests/unit/test_canfd_diagnostics.py": {
-      "sha256": "62677e2863b43391f14e878265c48a8bffaeb26efc15ecc1aad8e19dfd1b4f5e",
-      "checks": [
-        "python-format",
-        "python-lint"
-      ]
-    },
-    "tests/unit/test_dual_axis_can_test.py": {
-      "sha256": "218818617a0bbf7b726834aaf6243ecad5ca9399ce38fb87ccfd00bdc693caff",
-      "checks": [
-        "python-format",
-        "python-lint"
-      ]
-    },
-    "tests/unit/test_dual_axis_status_analysis.py": {
-      "sha256": "1a44420bdbd13789c7da1cd2489afe93abb89cacbfe18eb69202ee9b1d338ecc",
-      "checks": [
-        "python-format",
-        "python-lint"
-      ]
-    },
-    "tests/unit/test_friction_identification.py": {
-      "sha256": "e93cd830704692a11ab6cd5241b2864bc06697e1cb6a36536b78b178ea26b5be",
-      "checks": [
-        "python-format",
-        "python-lint"
-      ]
-    },
-    "tests/unit/test_hold_noise_analysis.py": {
-      "sha256": "51384db6a2645bcbd313c00fb4e6d4303691de6a219ca662cc10b32e2f21a2eb",
-      "checks": [
-        "python-format",
-        "python-lint"
-      ]
-    },
-    "tests/unit/test_rtt_control_frame.py": {
-      "sha256": "563284f8c9ca2bf42cceff44196486b93940c40da811ad4f3a8ae1bd0a5e73d1",
-      "checks": [
-        "python-format",
-        "python-lint"
-      ]
-    }
-  }
+  "files": {}
 }

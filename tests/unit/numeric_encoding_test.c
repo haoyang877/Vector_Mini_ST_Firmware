@@ -62,7 +62,8 @@ static void check_catalog(void)
             memcpy((uint8_t *)&motor + s_fields[i].offset, &samples[j], sizeof(float));
             ParameterValue value;
             uint32_t expected = 0U;
-            bool valid = ref_parameter(samples[j], (float)s_fields[i].scale, &expected) != 0;
+            bool valid =
+                ref_parameter(samples[j], (float)s_scales[s_fields[i].scale_index], &expected) != 0;
             ParameterStatus result = ParameterValue_Read(&motor, 42U, s_fields[i].id, &value);
             if ((result == PARAMETER_OK) != valid ||
                 (valid &&

@@ -12,12 +12,17 @@
 
 /* 参数读写与默认值：限值取自平台感测契约，数值换算不访问硬件。 */
 
-uint32_t ParameterRecord_RecordCrc(const InterfaceParam *param)
+static uint32_t record_crc(const void *record, uint32_t bytes)
 {
     uint32_t offset = (uint32_t)offsetof(InterfaceParam, record_crc32);
-    uint32_t crc = Crc32_Compute(param, offset, 0U);
+    uint32_t crc = Crc32_Compute(record, offset, 0U);
     uint32_t tail = offset + sizeof(uint32_t);
-    return Crc32_Compute((const uint8_t *)param + tail, sizeof(*param) - tail, crc);
+    return Crc32_Compute((const uint8_t *)record + tail, bytes - tail, crc);
+}
+
+uint32_t ParameterRecord_RecordCrc(const InterfaceParam *param)
+{
+    return record_crc(param, sizeof(*param));
 }
 
 typedef char

@@ -50,10 +50,6 @@ typedef struct
     MotorCalibration calibration;
     MotorTemperatureTelemetry motor_temperature;
     MotorOutputTelemetry output_feedback;
-    MotorPositionPlan position_work;
-    /* 前台独占本次上电的已发布恢复事件。输入顺序见 Type120 参数 0x73–0x79。 */
-    uint32_t recovered_plan_count;
-    float last_recovered_plan_inputs[7];
 } MotorAxis;
 
 /**
@@ -143,12 +139,5 @@ void MotorAxis_OuterTick(MotorAxis *axis);
  * @param axis 调用方持有的实例状态。
  */
 void MotorAxis_OuterOverrun(MotorAxis *axis);
-
-/**
- * @brief 前台承接位置轨迹建表，仅短暂屏蔽外环交接副本。
- * @note 仅主循环调用，建表期间 ADC 与外环可以抢占。
- * @param axis 调用方持有的实例状态。
- */
-void MotorAxis_ProcessPositionPlan(MotorAxis *axis);
 
 #endif

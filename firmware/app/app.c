@@ -242,7 +242,6 @@ void App_Start(AppContext *app)
  */
 void App_Process(AppContext *app)
 {
-    MotorAxis_ProcessPositionPlan(&app->axis);
     MotorCalibration_ProcessPublication(&app->axis.calibration);
     Protocol_Process(&app->endpoint, BspSystem_TimeMs());
     if (app->motor_configuration.restart_requested)

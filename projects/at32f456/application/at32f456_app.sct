@@ -63,10 +63,8 @@ LR_IROM1 0x08000000 0x0001C000 {
     at32f45x_tmr.o (.text.tmr_flag_get)
     at32f45x_tmr.o (.text.tmr_flag_clear)
     at32f45x_tmr.o (.text.tmr_output_enable)
-    rt_memcpy_v6.o (+RO)
-    rt_memcpy_w.o (+RO)
-    rt_memclr.o (+RO)
-    rt_memclr_w.o (+RO)
+    memcpya.o (+RO)
+    memseta.o (+RO)
   }
   RW_IRAM1 AlignExpr(ImageLimit(ER_FAST), 8) 0x0000F000 {
     .ANY (+RW +ZI)

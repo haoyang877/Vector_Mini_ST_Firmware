@@ -5,32 +5,32 @@
 #include <stdint.h>
 #include "pi_controller.h"
 
-/* 基础串级配置：位置 rad、速度 rad/s、时间 s、电流 A；旧速度增益仍乘电流上限。 */
+/**
+ * @brief 位置串级配置与统一前馈补偿参数。
+ * @note 控制链路：位置误差 P + 速度参考前馈 -> 速度 PI -> + 惯量前馈 + 摩擦/阻尼补偿 -> 统一限流。
+ */
 typedef struct
 {
     float update_period_s;
     uint16_t call_divider;
-    uint16_t hold_confirm_ticks; /* 终点保持的确认间隔数，0 表示普通跟踪。 */
-    float target_position;       /* 本拍位置参考，rad。 */
-    float reference_speed_rad_s; /* 本拍规划速度，rad/s。 */
-    float position_error_window;
-    float velocity_filter_hz;
-    float maximum_speed;
-    float speed_limit_rad_s;
-    float position_kp;
-    float position_kd;
-    float speed_kp;
-    float speed_ki;
-    float current_limit_a;
-    float damper_current_a; /* 标称阻尼补偿电流，0 关闭。 */
-    float final_target_rad;
-    float reference_acceleration_rad_s2;
-    uint16_t measured_position_q15;
-    bool roll_motion_enabled;
-    bool trajectory_matches_target;
+    uint16_t hold_confirm_ticks;         /**< 终点保持确认拍数，0 关闭保持态。 */
+    float target_position;               /**< 本拍位置参考，rad。 */
+    float reference_speed_rad_s;         /**< 本拍规划速度参考，rad/s。 */
+    float reference_acceleration_rad_s2; /**< 本拍规划加速度参考，rad/s²。 */
+    float position_error_window;         /**< 到位判定位置误差窗，rad。 */
+    float velocity_filter_hz;            /**< 速度反馈一阶低通截止频率，Hz（0 关闭）。 */
+    float maximum_speed;                 /**< 轨迹速度上限，rad/s。 */
+    float speed_limit_rad_s;             /**< 速度环指令硬上限，rad/s。 */
+    float position_kp;                   /**< 位置环比例增益，1/s。 */
+    float position_kd;                   /**< 位置环速度阻尼系数。 */
+    float speed_kp;                      /**< 速度环比例增益（归一化，乘 current_limit_a）。 */
+    float speed_ki;                      /**< 速度环积分增益（归一化，乘 current_limit_a）。 */
+    float current_limit_a;               /**< 标称电流上限，A。 */
+    float friction_current_a;            /**< 静摩擦/阻尼前馈补偿幅值，A（0 关闭）。 */
+    float inertia_gain_a_per_rad_s2;     /**< 惯量加速度前馈增益，A/(rad/s²)（0 关闭）。 */
 } PositionCascadeConfig;
 
-/* 零初始化从普通跟踪开始。 */
+/** @brief 终点保持状态：普通跟踪 / 到位确认 / 静止保持（冻结积分与摩擦前馈）。 */
 typedef enum
 {
     POSITION_CASCADE_MOVE = 0,
@@ -38,31 +38,7 @@ typedef enum
     POSITION_CASCADE_HOLD
 } PositionCascadeHoldPhase;
 
-enum
-{
-    POSITION_ROLL_SPEED_WINDOW_MS = 40
-};
-
-typedef struct
-{
-    float target_rad;
-    float direction;
-    float entry_speed_rad_s;
-    float distance_gain_per_s;
-    float transition;
-    bool parked;
-} PositionTerminalState;
-
-typedef struct
-{
-    uint16_t positions_q15[POSITION_ROLL_SPEED_WINDOW_MS + 1];
-    uint8_t index;
-    uint8_t ready_samples;
-    uint8_t interval_ticks;
-    float speed_rad_s;
-} PositionSpeedWindow;
-
-/** @brief 一根轴独占的位置控制器；零初始化后串行推进。 */
+/** @brief 单轴独占的位置串级控制器状态；零初始化后串行推进。 */
 typedef struct
 {
     PositionCascadeConfig config;
@@ -70,19 +46,15 @@ typedef struct
     float filtered_speed_rad_s;
     float velocity_filter_alpha;
     float current_budget_a;
-    float damper_feedforward_a;
-    float damper_assist_direction;
-    float damper_assist_speed_rad_s;
+    float friction_feedforward_a;
     float inertia_feedforward_a;
-    PositionTerminalState terminal;
-    PositionSpeedWindow speed_window;
     PositionCascadeHoldPhase hold_phase;
     uint16_t hold_settle_ticks;
     uint16_t loop_count;
     bool configured;
 } PositionCascadeState;
 
-/* 串级输出；position_reference 为本拍所跟踪的位置。 */
+/** @brief 位置串级单拍输出。 */
 typedef struct
 {
     float position_reference;
@@ -93,14 +65,13 @@ typedef struct
 } PositionCascadeControlOutput;
 
 /**
- * @brief 验证基础配置并执行一次直接位置串级调用，保留分频。
- * @param config 非空只读配置；位置 rad、速度 rad/s、时间 s、电流 A。
- * @param measured_position 有限机械位置，单位 rad。
- * @param measured_speed 有限机械速度，单位 rad/s。
- * @param output 非空结果空间；仅在成功时填充。
- * @return 输入及计算有效返回 true，否则返回 false，不发布新结果。
- * @note 单实例串行调用，无硬件访问；下调限流立即生效，配置更新不清支撑积分。
+ * @brief 校验配置并以标称电流上限执行位置串级与统一前馈补偿。
  * @param state 调用方持有的实例状态。
+ * @param config 非空只读配置。
+ * @param measured_position 有限机械位置，rad。
+ * @param measured_speed 有限机械速度，rad/s。
+ * @param output 非空输出。
+ * @return 输入与计算有效返回 true。
  */
 bool PositionCascade_UpdateControl(PositionCascadeState *state,
                                    const PositionCascadeConfig *config,
@@ -109,15 +80,14 @@ bool PositionCascade_UpdateControl(PositionCascadeState *state,
                                    PositionCascadeControlOutput *output);
 
 /**
- * @brief 以独立动态电流额度执行串级控制，保留原归一化增益的物理口径。
- * @param config 有效基础配置，current_limit_a仍为原配置标称值。
+ * @brief 以独立动态电流额度执行位置串级与统一前馈补偿，保持速度 PI 物理增益口径不变。
+ * @param state 调用方持有的实例状态。
+ * @param config 非空只读配置。
  * @param measured_position 机械位置，rad。
  * @param measured_speed 机械速度，rad/s。
- * @param available_current_a 动态电流额度，A，非负且不会扩大标称值。
- * @param output 非空结果；失败时不发布新结果。
- * @return 输入和计算有效返回true。
- * @note 仅串行外环调用；额度立即约束PI饱和及积分跟踪，不改变速度增益。
- * @param state 调用方持有的实例状态。
+ * @param available_current_a 动态可用电流额度，A。
+ * @param output 非空输出。
+ * @return 输入与计算有效返回 true。
  */
 bool PositionCascade_UpdateControlLimited(PositionCascadeState *state,
                                           const PositionCascadeConfig *config,
@@ -127,15 +97,13 @@ bool PositionCascade_UpdateControlLimited(PositionCascadeState *state,
                                           PositionCascadeControlOutput *output);
 
 /**
- * @brief 复用有效基础配置，仅更新目标并执行直接位置串级调用。
- * @param target_position 有限目标位置，单位 rad。
- * @param measured_position 有限机械位置，单位 rad。
- * @param measured_speed 有限机械速度，单位 rad/s。
- * @param output 非空结果空间；仅在成功时填充。
- * @return 已配置且输入/计算有效返回 true，否则返回 false。
- * @note 单实例串行调用；调参须先通过 UpdateControl。目标改变撤销终点保持资格，
- *       保留 PI 积分和速度滤波。
- * @param state 调用方持有的实例状态。
+ * @brief 复用已生效配置更新目标位置并执行一拍。
+ * @param state 已配置的实例状态。
+ * @param target_position 新目标位置，rad。
+ * @param measured_position 实测机械位置，rad。
+ * @param measured_speed 实测机械速度，rad/s。
+ * @param output 非空输出。
+ * @return 成功返回 true。
  */
 bool PositionCascade_UpdateTargetControl(PositionCascadeState *state,
                                          float target_position,
@@ -144,17 +112,15 @@ bool PositionCascade_UpdateTargetControl(PositionCascadeState *state,
                                          PositionCascadeControlOutput *output);
 
 /**
- * @brief 清零 PI、滤波、分频和保持状态，撤销配置有效性。
- * @note 单实例串行调用；用于启动/模式重置，不执行硬件操作。
+ * @brief 复位位置串级控制器状态与全部前馈记忆。
  * @param state 调用方持有的实例状态。
  */
 void PositionCascade_Reset(PositionCascadeState *state);
 
 /**
- * @brief 借用最近有效的基础配置。
- * @return 已配置时返回只读借用地址，否则返回 NULL。
- * @note 地址内容仅在下一更新或 Reset 前有效，不可修改；单实例串行调用。
- * @param state 当前实例的级联状态。
+ * @brief 查询当前已生效配置；未配置时返回 NULL。
+ * @param state 调用方持有的实例状态。
+ * @return 只读配置指针或 NULL。
  */
 const PositionCascadeConfig *PositionCascade_GetConfiguration(const PositionCascadeState *state);
 

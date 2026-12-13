@@ -177,12 +177,6 @@ static void tick_without_foreground(void)
 static void tick(void)
 {
     tick_without_foreground();
-    MotorPositionPlan plan;
-    if (MotorOuterLoop_TakePositionPlan(&outer, &plan))
-    {
-        bool ok = MotorOuterLoop_BuildPositionPlan(&plan);
-        MotorOuterLoop_PublishPositionPlan(&outer, &plan, ok);
-    }
 }
 
 static void check_configuration(void)
@@ -360,22 +354,11 @@ static void check_runtime(void)
     }
     CHECK(s_motor.position_target_reached && s_motor.position_reference_rad == -0.2f &&
           s_motor.position_trajectory_speed_rad_s == 0.0f);
-    /* 上一运行的结果不得覆盖复位后的新请求；计划延期时仍保留现有控制输出。 */
+    /* O(1) 外环实时规划不依赖前台建表队列；复位后可立即按新目标重新起步。 */
     setup(MOTOR_CONTROL_POSITION);
-    tick_without_foreground();
-    MotorPositionPlan stale;
-    CHECK(MotorOuterLoop_TakePositionPlan(&outer, &stale));
+    tick();
     MotorOuterLoop_RequestReset(&outer);
-    tick_without_foreground();
-    MotorPositionPlan fresh;
-    CHECK(MotorOuterLoop_TakePositionPlan(&outer, &fresh) && fresh.serial != stale.serial);
-    CHECK(!MotorOuterLoop_PublishPositionPlan(
-        &outer, &stale, MotorOuterLoop_BuildPositionPlan(&stale)));
-    for (unsigned i = 0; i < CASCADE_POSITION_LOOP_FREQ / 250U; ++i)
-    {
-        tick_without_foreground();
-    }
-    CHECK(outer.plan.missed_deadline);
+    tick();
     CHECK(s_motor.fault_code == MOTOR_FAULT_NONE && MotorOuterLoop_IsReady(&outer));
     setup(MOTOR_CONTROL_CURRENT);
     FocState foc = {0};
@@ -413,18 +396,8 @@ static void check_roll_position_hold(void)
             s_encoder.speed_pll_hz > 0.0f ? 0.0f : POSITION_SERVO_VELOCITY_FILTER_HZ;
         CHECK(outer.cascade.config.velocity_filter_hz ==
               (roll ? ROLL_POSITION_VELOCITY_FILTER_HZ : regular_filter_hz));
-        CHECK(fabsf(outer.cascade.config.damper_current_a - (roll ? 2.7207f : 0.0f)) < 1e-4f);
-        CHECK(outer.cascade.hold_phase == POSITION_CASCADE_MOVE &&
-              !s_motor.position_target_reached);
-        CHECK(outer.cascade.config.roll_motion_enabled == roll);
-        CHECK(outer.plan.apply_tick == (roll ? 3U * (CASCADE_POSITION_LOOP_FREQ / 250U)
-                                             : CASCADE_POSITION_LOOP_FREQ / 250U));
-        for (unsigned step = 0U;
-             step < CASCADE_POSITION_LOOP_FREQ / 50U && !s_motor.position_target_reached;
-             ++step)
-        {
-            tick();
-        }
+        CHECK(fabsf(outer.cascade.config.friction_current_a - (roll ? 2.7207f : 0.0f)) < 1e-4f);
+        CHECK((outer.cascade.config.inertia_gain_a_per_rad_s2 > 0.0f) == roll);
         CHECK(MotorOuterLoop_IsReady(&outer) && s_motor.position_target_reached);
         /* 同一到位样本之后两种板型均须完成 50 ms，位置到位状态仍即时发布。 */
         for (unsigned step = 1U; step < CASCADE_POSITION_LOOP_FREQ / 20U; ++step)
@@ -459,7 +432,8 @@ static void check_roll_position_hold(void)
             s_motor.position_target_rad = 0.4f;
             tick();
             CHECK(outer.cascade.hold_phase == POSITION_CASCADE_MOVE &&
-                  !s_motor.position_target_reached && s_motor.position_reference_rad == 0.3f);
+                  !s_motor.position_target_reached &&
+                  fabsf(s_motor.position_reference_rad - 0.3f) < 1e-4f);
             CHECK(outer.cascade.speed_controller.integral_output > 0.0f);
         }
     }
@@ -636,65 +610,13 @@ static void check_position_plan_deadline(void)
 {
     setup(MOTOR_CONTROL_POSITION);
     tick();
-    for (unsigned i = 0; i <= outer.plan.work.lead_ticks; ++i)
-    {
-        tick();
-    }
-    CHECK(outer.plan.state == PLAN_IDLE && MotorOuterLoop_IsReady(&outer));
+    CHECK(MotorOuterLoop_IsReady(&outer) && s_motor.fault_code == MOTOR_FAULT_NONE);
     s_motor.position_target_rad = 0.4f;
-    tick_without_foreground();
-    MotorPositionPlan plan;
-    CHECK(MotorOuterLoop_TakePositionPlan(&outer, &plan));
-    for (unsigned i = 0U; outer.plan.tick != outer.plan.apply_tick && i < plan.lead_ticks; ++i)
-    {
-        tick_without_foreground();
-    }
-    CHECK(outer.plan.tick == outer.plan.apply_tick);
-    PositionCascadeState cascade = outer.cascade;
-    PositionOtgReference reference = outer.position_otg.reference;
-    float iq_target_a = s_motor.iq_target_a;
-    uint32_t frozen_tick = outer.plan.tick;
-    tick_without_foreground();
-    CHECK(outer.plan.missed_deadline);
-    for (unsigned i = 0; i < 3; ++i)
-    {
-        tick_without_foreground();
-    }
-    CHECK(s_motor.fault_code == MOTOR_FAULT_NONE && MotorOuterLoop_IsReady(&outer));
-    CHECK(outer.plan.tick == frozen_tick && s_motor.iq_target_a == iq_target_a);
-    CHECK(memcmp(&cascade, &outer.cascade, sizeof(cascade)) == 0);
-    CHECK(memcmp(&reference, &outer.position_otg.reference, sizeof(reference)) == 0);
-    CHECK(MotorOuterLoop_BuildPositionPlan(&plan));
-    CHECK(MotorOuterLoop_PublishPositionPlan(&outer, &plan, true));
-    tick_without_foreground();
-    CHECK(!outer.plan.missed_deadline && s_motor.fault_code == MOTOR_FAULT_NONE);
-    CHECK(outer.plan.tick == frozen_tick + 1U && outer.position_otg.target_rad == 0.4f);
-
-    s_motor.position_target_rad = 0.5f;
-    tick_without_foreground();
-    CHECK(MotorOuterLoop_TakePositionPlan(&outer, &plan));
-    for (unsigned i = 0U; outer.plan.tick != outer.plan.apply_tick && i < plan.lead_ticks; ++i)
-    {
-        tick_without_foreground();
-    }
-    CHECK(outer.plan.tick == outer.plan.apply_tick);
-    tick_without_foreground();
-    CHECK(outer.plan.missed_deadline);
-    CHECK(!MotorOuterLoop_PublishPositionPlan(&outer, &plan, false));
-    tick_without_foreground();
-    CHECK(!outer.plan.missed_deadline && s_motor.fault_code == MOTOR_FAULT_INVALID_PARAMETERS);
-
-    setup(MOTOR_CONTROL_POSITION);
-    tick_without_foreground();
-    for (unsigned i = 0U; i < outer.plan.work.lead_ticks; ++i)
-    {
-        tick_without_foreground();
-    }
-    tick_without_foreground();
-    CHECK(outer.plan.missed_deadline && s_motor.fault_code == MOTOR_FAULT_NONE);
+    tick();
+    CHECK(outer.position_otg.target_rad == 0.4f && s_motor.fault_code == MOTOR_FAULT_NONE);
     s_configuration.application.position_acceleration_rad_s2 = NAN;
-    tick_without_foreground();
-    CHECK(!outer.plan.missed_deadline && s_motor.fault_code == MOTOR_FAULT_INVALID_PARAMETERS);
+    tick();
+    CHECK(s_motor.fault_code == MOTOR_FAULT_INVALID_PARAMETERS);
 }
 
 #if BSP_BOARD == BSP_BOARD_AT32F456

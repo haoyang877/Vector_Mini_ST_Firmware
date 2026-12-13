@@ -61,7 +61,9 @@ def check(callgraph: Path, memory_map: Path, board: str = "at32") -> dict:
     # 另留256B覆盖汇编运行库及终止故障入口，不能将链接器Unknown项解释为零。
     required = foreground + sum(interrupts) + 3 * (64 + 112) + 256
     text = memory_map.read_text(errors="replace")
-    allocated = re.search(r"Stack_Mem\s+0x[0-9a-f]+\s+Data\s+(\d+)", text)
+    allocated = re.search(
+        r"(?:Stack_Mem\s+0x[0-9a-f]+\s+Data|STACK\s+0x[0-9a-f]+\s+Section)\s+(\d+)", text
+    )
     if allocated is None:
         raise ValueError("MAP缺少APP栈边界")
     capacity = int(allocated[1])

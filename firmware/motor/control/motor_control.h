@@ -11,33 +11,6 @@
 #include "flux_observer.h"
 #include "pi_controller.h"
 
-/* 前台独占的计算副本。序号在停机、复位和模式切换后用于拒绝过期结果。 */
-typedef struct
-{
-    PositionOtg trajectory;
-    PositionOtgLimits limits;
-    float target_rad;
-    uint32_t serial, lead_ticks;
-} MotorPositionPlan;
-
-typedef enum
-{
-    PLAN_IDLE,
-    PLAN_QUEUED,
-    PLAN_BUILDING,
-    PLAN_READY,
-    PLAN_INVALID
-} PositionPlanState;
-
-typedef struct
-{
-    MotorPositionPlan work;
-    PositionPlanState state;
-    uint32_t tick, apply_tick;
-    float initial_position_rad;
-    bool missed_deadline;
-} PositionPlanQueue;
-
 #if MOTOR_POSITION_STOP_SHAPER_ENABLED
 /** @brief 延迟线按 1 kHz 保留参考；外环按原节拍读取插值后的抽头。 */
 enum
@@ -75,11 +48,9 @@ typedef struct
     PositionCascadeState cascade;
     /* 外环单线程独占的级联参数组装槽，避免在 PendSV 栈帧分配大配置结构体。 */
     PositionCascadeConfig cascade_config;
-    PositionPlanQueue plan;
 #if MOTOR_POSITION_STOP_SHAPER_ENABLED
     PositionStopShaper stop_shaper; /**< 仅 AT32F456 的 Pitch/Yaw 位置模式使用。 */
 #endif
-    uint32_t plan_serial;
 } MotorOuterLoop;
 
 /* 控制功能与外环入口；显式借用所属对象，不依赖服务命令或APP生命周期。 */
@@ -99,35 +70,6 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
                              MotorControlState *motor,
                              PiController *pi,
                              EncoderState *encoder);
-
-/**
- * @brief 从外环取走一份待计算的位置计划。
- * @param work 前台私有的写入空间。
- * @return 有新计划时返回 true。
- * @note 前台调用者须屏蔽外环直到复制完成。
- * @param outer 调用方持有的实例状态。
- */
-bool MotorOuterLoop_TakePositionPlan(MotorOuterLoop *outer, MotorPositionPlan *work);
-
-/**
- * @brief 在前台求交接时刻的状态及其到新终点的段表。
- * @param work 由 Take 获得的独占副本。
- * @return 预测与建表成功时返回 true。
- * @note 计算期间允许外环与电流环抢占。
- */
-bool MotorOuterLoop_BuildPositionPlan(MotorPositionPlan *work);
-
-/**
- * @brief 发布已计算的段表；外环仅在约定的采样边界切换。
- * @param work 前台计算副本。
- * @param valid 建表是否成功。
- * @return 本次有效段表已发布时为 true，过期、撤销或建表失败返回 false。
- * @note 前台调用者须屏蔽外环直到复制完成；撤销或过期结果直接丢弃。
- * @param outer 调用方持有的实例状态。
- */
-bool MotorOuterLoop_PublishPositionPlan(MotorOuterLoop *outer,
-                                        const MotorPositionPlan *work,
-                                        bool valid);
 
 /**
  * @brief  查询外环是否就绪：供快速环启动确认使用。

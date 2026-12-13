@@ -188,14 +188,7 @@ MotorAxis_ReadParameter(MotorAxis *axis, uint8_t id, bool saved, ParameterValue 
         {
             return PARAMETER_UNSUPPORTED;
         }
-        uint32_t raw = axis->recovered_plan_count;
-        if (id != PLAN_RECOVERY_COUNT_ID)
-        {
-            memcpy(&raw,
-                   &axis->last_recovered_plan_inputs[id - PLAN_RECOVERY_FIRST_INPUT_ID],
-                   sizeof(raw));
-        }
-        *value = make_readonly_u32(id, axis->parameters.revision, raw);
+        *value = make_readonly_u32(id, axis->parameters.revision, 0U);
         return PARAMETER_OK;
     }
     if (!saved && id == 0x70U)

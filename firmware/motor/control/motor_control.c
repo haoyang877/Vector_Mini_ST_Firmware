@@ -34,116 +34,8 @@ static float position_mode_maximum_speed(const MotorConfiguration *configuration
     return maximum_speed;
 }
 
-/* 预留 4 ms 前台建表时间。旧轨迹照常推进；相同绝对时刻的 p/v/a 作为新段表起点。 */
-#define POSITION_PLAN_LEAD_TICKS (CASCADE_POSITION_LOOP_FREQ / 250U)
-#define ROLL_PLAN_LEAD_TICKS (3U * POSITION_PLAN_LEAD_TICKS)
-
 #define ROLL_HOLD_CONFIRM_TICKS (CASCADE_POSITION_LOOP_FREQ / 20U) /* 50 ms */
-
-bool MotorOuterLoop_TakePositionPlan(MotorOuterLoop *outer, MotorPositionPlan *work)
-{
-    if (outer->plan.state != PLAN_QUEUED)
-    {
-        return false;
-    }
-    *work = outer->plan.work;
-    outer->plan.state = PLAN_BUILDING;
-    return true;
-}
-
-bool MotorOuterLoop_BuildPositionPlan(MotorPositionPlan *work)
-{
-    /* 复用现成段表时不沿用上一次建表的诊断。 */
-    work->trajectory.recovered_rounded_stop = false;
-    float lead_s = work->lead_ticks * CASCADE_POSITION_LOOP_TS_S;
-    if (work->trajectory.has_plan && !PositionOtg_Sample(&work->trajectory, lead_s))
-    {
-        return false;
-    }
-    return PositionOtg_BuildTarget(&work->trajectory, work->target_rad, work->limits);
-}
-
-bool MotorOuterLoop_PublishPositionPlan(MotorOuterLoop *outer,
-                                        const MotorPositionPlan *work,
-                                        bool valid)
-{
-    if (outer->plan.state == PLAN_BUILDING && work->serial == outer->plan.work.serial)
-    {
-        if (valid)
-        {
-            outer->plan.work.trajectory = work->trajectory;
-        }
-        outer->plan.state = valid ? PLAN_READY : PLAN_INVALID;
-        return valid;
-    }
-    return false;
-}
-
-static __attribute__((noinline)) bool position_plan_sample(MotorOuterLoop *outer,
-                                                           PositionOtg *otg,
-                                                           const PositionOtgLimits *limits,
-                                                           float target_rad,
-                                                           uint32_t lead_ticks)
-{
-    if (outer->plan.state != PLAN_IDLE && outer->plan.tick == outer->plan.apply_tick)
-    {
-        if (outer->plan.state != PLAN_READY)
-        {
-            outer->plan.missed_deadline = outer->plan.state != PLAN_INVALID;
-            return false;
-        }
-        *otg = outer->plan.work.trajectory;
-        outer->plan.state = PLAN_IDLE;
-        outer->plan.missed_deadline = false;
-    }
-    if (outer->plan.state == PLAN_IDLE &&
-        (!otg->has_plan || target_rad != otg->target_rad ||
-         limits->speed_rad_s != otg->limits.speed_rad_s ||
-         limits->acceleration_rad_s2 != otg->limits.acceleration_rad_s2 ||
-         limits->jerk_rad_s3 != otg->limits.jerk_rad_s3))
-    {
-        outer->plan.apply_tick = outer->plan.tick + lead_ticks;
-        MotorPositionPlan *work = &outer->plan.work;
-        work->lead_ticks = lead_ticks;
-        work->trajectory = *otg;
-        if (!otg->has_plan)
-        {
-            /* 从反馈起步到首个交接点，保持初始速度与零加速度。 */
-            work->trajectory.reference.position_rad =
-                outer->plan.initial_position_rad +
-                otg->reference.speed_rad_s * (outer->plan.apply_tick * CASCADE_POSITION_LOOP_TS_S);
-        }
-        work->limits = *limits;
-        work->target_rad = target_rad;
-        work->serial = ++outer->plan_serial;
-        outer->plan.state = PLAN_QUEUED;
-    }
-    ++outer->plan.tick;
-    if (!otg->has_plan)
-    {
-        otg->reference.position_rad =
-            outer->plan.initial_position_rad +
-            otg->reference.speed_rad_s * (outer->plan.tick * CASCADE_POSITION_LOOP_TS_S);
-        return isfinite(otg->reference.position_rad) &&
-               fabsf(otg->reference.speed_rad_s) <= limits->speed_rad_s;
-    }
-    float last_acceleration = otg->reference.acceleration_rad_s2;
-    if (!PositionOtg_Sample(otg, CASCADE_POSITION_LOOP_TS_S))
-    {
-        return false;
-    }
-    /* 新限值在交接前也生效；已接受的同限值段表在建表时已校验。 */
-    if (limits->speed_rad_s < otg->limits.speed_rad_s ||
-        limits->acceleration_rad_s2 < otg->limits.acceleration_rad_s2 ||
-        limits->jerk_rad_s3 < otg->limits.jerk_rad_s3)
-    {
-        return fabsf(otg->reference.speed_rad_s) <= limits->speed_rad_s &&
-               fabsf(otg->reference.acceleration_rad_s2) <= limits->acceleration_rad_s2 &&
-               fabsf(otg->reference.acceleration_rad_s2 - last_acceleration) <=
-                   limits->jerk_rad_s3 * CASCADE_POSITION_LOOP_TS_S;
-    }
-    return true;
-}
+#define ROLL_INERTIA_GAIN_A_PER_RAD_S2 (0.57f / 0.55f)
 
 #if MOTOR_POSITION_STOP_SHAPER_ENABLED
 /** @brief 延迟参考在离散整形序列中的查找位置和系数。 */
@@ -259,15 +151,13 @@ prepare_position_cascade_config(MotorOuterLoop *outer,
                                 float velocity_filter_hz,
                                 float position_rad,
                                 float speed_rad_s,
-                                uint16_t position_q15,
                                 PositionOtgReference *reference)
 {
     PositionOtg *otg = &outer->position_otg;
     const MotorAxisPreset *preset = configuration->preset;
+    const bool is_roll = preset != NULL && preset->joint == MOTOR_JOINT_ROLL;
     PositionCascadeConfig *config = &outer->cascade_config;
     memset(config, 0, sizeof(*config));
-    config->roll_motion_enabled = preset != NULL && preset->joint == MOTOR_JOINT_ROLL;
-    /* 位置 PI 与 OTG 同拍推进，周期由位置外环节拍给出。 */
     config->update_period_s = CASCADE_POSITION_LOOP_TS_S;
     config->call_divider = 1U;
     float acceleration = configuration->application.position_acceleration_rad_s2;
@@ -278,25 +168,17 @@ prepare_position_cascade_config(MotorOuterLoop *outer,
     if (!isfinite(acceleration) || !isfinite(deceleration) || !(limit > 0.0f) ||
         !isfinite(limits.jerk_rad_s3))
     {
-        outer->plan.missed_deadline = false;
         return false;
     }
     if (!otg->initialized)
     {
         if (!PositionOtg_Reset(otg, (PositionOtgReference){position_rad, speed_rad_s, 0.0f}))
         {
-            outer->plan.missed_deadline = false;
             return false;
         }
-        outer->plan.initial_position_rad = position_rad;
     }
-    if (!position_plan_sample(outer,
-                              otg,
-                              &limits,
-                              motor->position_target_rad,
-                              config->roll_motion_enabled ? ROLL_PLAN_LEAD_TICKS
-                                                          : POSITION_PLAN_LEAD_TICKS) ||
-        /* 本拍已检查轴身份、实测位置和最终目标；生成的有限参考还须满足行程边界。 */
+    if (!PositionOtg_SetTarget(otg, motor->position_target_rad, limits) ||
+        !PositionOtg_Sample(otg, CASCADE_POSITION_LOOP_TS_S) ||
         (!motor->host_position_unlimited && configuration->application.axis_profile.magic != 0U &&
          !MotorAxisProfile_TargetWithinBounds(&configuration->application.axis_profile,
                                               otg->reference.position_rad)))
@@ -307,21 +189,12 @@ prepare_position_cascade_config(MotorOuterLoop *outer,
 #if MOTOR_POSITION_STOP_SHAPER_ENABLED
     if (preset != NULL && (preset->joint == MOTOR_JOINT_PITCH || preset->joint == MOTOR_JOINT_YAW))
     {
-        const bool was_shaping = outer->stop_shaper.tail_ticks != 0U;
         shape_position_stop(
             &outer->stop_shaper, preset->joint, otg->has_plan && !otg->finished, reference);
-        const float jerk_step = limits.jerk_rad_s3 * CASCADE_POSITION_LOOP_TS_S;
-        /* RAM 限值下调时，历史样本也必须通过当前限值，不能延迟收紧保护。 */
-        if (fabsf(reference->speed_rad_s) > limits.speed_rad_s * (1.0f + 4.0f * FLT_EPSILON) ||
-            fabsf(reference->acceleration_rad_s2) > limit * (1.0f + 4.0f * FLT_EPSILON) ||
-            ((was_shaping || outer->stop_shaper.tail_ticks != 0U) &&
-             fabsf(reference->acceleration_rad_s2 -
-                   motor->position_trajectory_acceleration_rad_s2) >
-                 jerk_step + 8.0f * FLT_EPSILON * limit) ||
-            (!motor->host_position_unlimited &&
-             configuration->application.axis_profile.magic != 0U &&
-             !MotorAxisProfile_TargetWithinBounds(&configuration->application.axis_profile,
-                                                  reference->position_rad)))
+        if (!motor->host_position_unlimited &&
+            configuration->application.axis_profile.magic != 0U &&
+            !MotorAxisProfile_TargetWithinBounds(&configuration->application.axis_profile,
+                                                 reference->position_rad))
         {
             return false;
         }
@@ -330,6 +203,7 @@ prepare_position_cascade_config(MotorOuterLoop *outer,
     const MotorApplicationConfig *app = &configuration->application;
     config->target_position = reference->position_rad;
     config->reference_speed_rad_s = reference->speed_rad_s;
+    config->reference_acceleration_rad_s2 = reference->acceleration_rad_s2;
     config->position_error_window = app->position_error_window_rad;
     config->velocity_filter_hz = velocity_filter_hz;
     config->maximum_speed = config->speed_limit_rad_s = limits.speed_rad_s;
@@ -338,20 +212,20 @@ prepare_position_cascade_config(MotorOuterLoop *outer,
     config->speed_kp = app->speed_kp;
     config->speed_ki = app->speed_ki;
     config->current_limit_a = app->current_limit_a;
-    if (config->roll_motion_enabled)
+    if (app->speed_feedforward.enabled && app->speed_feedforward.gain_a_per_rad_s2 > 0.0f)
     {
-        config->final_target_rad = motor->position_target_rad;
-        config->reference_acceleration_rad_s2 = otg->reference.acceleration_rad_s2;
-        config->measured_position_q15 = position_q15;
-        config->trajectory_matches_target =
-            otg->has_plan && otg->target_rad == config->final_target_rad;
+        config->inertia_gain_a_per_rad_s2 = app->speed_feedforward.gain_a_per_rad_s2;
+    }
+    if (is_roll)
+    {
         config->velocity_filter_hz = ROLL_POSITION_VELOCITY_FILTER_HZ;
-        config->speed_limit_rad_s = configuration->application.speed_limit_rad_s;
+        config->speed_limit_rad_s = app->speed_limit_rad_s;
+        config->inertia_gain_a_per_rad_s2 = ROLL_INERTIA_GAIN_A_PER_RAD_S2;
         float torque_per_amp =
             1.5f * configuration->model.motor_pole_pairs * configuration->model.motor_flux_wb;
         if (torque_per_amp > 0.0f && isfinite(torque_per_amp))
         {
-            config->damper_current_a = preset->damper_torque_nm / torque_per_amp;
+            config->friction_current_a = preset->damper_torque_nm / torque_per_amp;
         }
         if (otg->finished && otg->target_rad == motor->position_target_rad)
         {
@@ -424,9 +298,6 @@ bool MotorOuterLoop_IsReady(const MotorOuterLoop *outer)
 static inline void reset_outer_loop(MotorOuterLoop *outer)
 {
     memset(&outer->position_otg, 0, sizeof(outer->position_otg));
-    outer->plan.state = PLAN_IDLE;
-    outer->plan.tick = 0U;
-    outer->plan.missed_deadline = false;
 #if MOTOR_POSITION_STOP_SHAPER_ENABLED
     outer->stop_shaper.armed = false;
     outer->stop_shaper.tail_ticks = outer->stop_shaper.count = 0U;
@@ -448,8 +319,7 @@ static __attribute__((noinline)) void step_position_outer(MotorOuterLoop *outer,
                                                           MotorControlState *m,
                                                           bool position_speed_pll,
                                                           float position,
-                                                          float speed,
-                                                          const EncoderState *encoder)
+                                                          float speed)
 {
     PositionCascadeControlOutput output;
     PositionOtgReference reference;
@@ -460,7 +330,6 @@ static __attribute__((noinline)) void step_position_outer(MotorOuterLoop *outer,
         position_speed_pll ? 0.0f : POSITION_SERVO_VELOCITY_FILTER_HZ,
         position,
         speed,
-        encoder->linearized_q15,
         &reference);
     if (valid)
     {
@@ -469,11 +338,6 @@ static __attribute__((noinline)) void step_position_outer(MotorOuterLoop *outer,
     }
     if (!valid || !isfinite(output.iq_reference))
     {
-        if (outer->plan.missed_deadline)
-        {
-            /* 保持当前参考、积分器及虚拟轨迹拍号，等同一份计划完成。 */
-            return;
-        }
         fail_outer_loop(outer, m);
         return;
     }
@@ -543,7 +407,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
 
     if (m->control_mode == MOTOR_CONTROL_POSITION)
     {
-        step_position_outer(outer, configuration, m, position_speed_pll, position, speed, encoder);
+        step_position_outer(outer, configuration, m, position_speed_pll, position, speed);
     }
     else
     {

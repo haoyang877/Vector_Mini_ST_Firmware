@@ -343,7 +343,7 @@ bool MotorStateMachine_ReadBootHealth(MotorStateMachine *machine, uint32_t *prog
                    machine->drive.motor->fault_code == MOTOR_FAULT_NONE;
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
     healthy = healthy && motor_temperature_is_fresh(machine, BspSystem_TimeMs()) &&
-              machine->outer_warnings == 0U && !machine->drive.outer->plan.missed_deadline;
+              machine->outer_warnings == 0U;
 #endif
     BspSystem_ExitControlCritical(mask);
     return healthy;
@@ -410,12 +410,6 @@ static void read_status_metadata(const MotorStateMachine *machine, MotorStatus *
     status->latched_faults = 0U;
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
     status->warnings = source->outer_warnings;
-    const volatile MotorOuterLoop *outer = source->drive.outer;
-    if (status->mode == MOTOR_CONTROL_POSITION && !outer->reset_requested &&
-        outer->plan.missed_deadline)
-    {
-        status->warnings |= MOTOR_WARNING_OUTER_DELAY;
-    }
     status->latched_faults = MotorFault_GetProtectionBits(&machine->recovery);
 #endif
 }

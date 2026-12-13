@@ -482,7 +482,7 @@ typedef union
  */
 void Protocol_RecordCommand(ProtocolEndpoint *endpoint,
                             const yg_protocol_message_t *request,
-                            ProtocolCommandArgs args);
+                            const ProtocolCommandArgs *args);
 
 /** @brief 任务专用结果；phase/effects为固定线路值，不复用参数revision/value字段。 */
 typedef struct

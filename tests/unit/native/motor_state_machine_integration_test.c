@@ -16,6 +16,8 @@
 #include "motor_axis.h"
 #include "app_protocol.h"
 #include "../../../firmware/communication/yg_protocol.c"
+#include "../../../firmware/communication/yg_protocol_motor.c"
+#include "../../../firmware/communication/yg_protocol_service.c"
 #include "../../../firmware/communication/yg_protocol_boot.c"
 
 static MotorStateMachine machine;

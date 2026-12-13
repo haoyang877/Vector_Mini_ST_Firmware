@@ -39,6 +39,8 @@ def main():
             ROOT / "firmware/motor/feedback/linear_hall.c",
             ROOT / "firmware/motor/math/control_math.c",
             ROOT / "firmware/communication/yg_protocol.c",
+            ROOT / "firmware/communication/yg_protocol_motor.c",
+            ROOT / "firmware/communication/yg_protocol_service.c",
             ROOT / "firmware/communication/yg_protocol_boot.c",
             ROOT / "shared/protocol/yg_protocol_crc.c",
             ROOT / "shared/protocol/yg_protocol_frame_codec.c",

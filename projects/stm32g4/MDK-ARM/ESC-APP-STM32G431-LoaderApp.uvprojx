@@ -1622,6 +1622,16 @@
               <FilePath>..\..\..\firmware\communication\yg_protocol.c</FilePath>
             </File>
             <File>
+              <FileName>yg_protocol_motor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\firmware\communication\yg_protocol_motor.c</FilePath>
+            </File>
+            <File>
+              <FileName>yg_protocol_service.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\firmware\communication\yg_protocol_service.c</FilePath>
+            </File>
+            <File>
               <FileName>yg_protocol_boot.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\firmware\communication\yg_protocol_boot.c</FilePath>

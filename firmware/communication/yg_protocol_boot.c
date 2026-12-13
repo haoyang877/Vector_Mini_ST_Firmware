@@ -85,7 +85,7 @@ yg_protocol_result_t ProtocolBoot_HandleCommand(ProtocolEndpoint *endpoint,
     }
     if (code == PROTOCOL_RESULT_OK)
     {
-        Protocol_RecordCommand(endpoint, request, args);
+        Protocol_RecordCommand(endpoint, request, &args);
     }
     if (endpoint->loader.request == NULL)
     {

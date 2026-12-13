@@ -1,4 +1,6 @@
 #include "../../firmware/communication/yg_protocol.c"
+#include "../../firmware/communication/yg_protocol_motor.c"
+#include "../../firmware/communication/yg_protocol_service.c"
 #include "../../firmware/communication/yg_protocol_boot.c"
 #include "protocol_test_bindings.h"
 /* 验证协议核心文件之间的调用契约；测试只运行纯 C 逻辑，不访问硬件。 */
@@ -150,7 +152,7 @@ static void motor_status_adapter(void)
     s_test_motor_status.state = 3U;
     s_test_motor_status.mode = 3U;
     s_test_motor_status.sample_available = true;
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(exchange.reply.length == PROTOCOL_FEEDBACK_SIZE);
     assert(exchange.reply.data[0] == 0U && exchange.reply.data[2] == 0U &&
            exchange.reply.data[42] == 3U);
@@ -158,12 +160,12 @@ static void motor_status_adapter(void)
            exchange.reply.data[25] == 0U);
     exchange.request.payload_length = 1U;
     exchange.request.payload = exchange.reply.data;
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(exchange.reply.data[0] == 3U && exchange.reply.length == PROTOCOL_FEEDBACK_SIZE);
     exchange.request.payload_length = 0U;
     exchange.request.payload = NULL;
     s_test_motor_status.sample_available = false;
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(exchange.reply.length == PROTOCOL_FEEDBACK_SIZE && exchange.reply.data[0] == 0U &&
            exchange.reply.data[24] == 0U && exchange.reply.data[43] == 0U);
 }

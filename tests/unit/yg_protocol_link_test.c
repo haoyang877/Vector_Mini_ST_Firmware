@@ -12,6 +12,8 @@
 
 /* 同一进程复用独立测试场景；生产入口禁止运行中重置。 */
 #include "../../firmware/communication/yg_protocol.c"
+#include "../../firmware/communication/yg_protocol_motor.c"
+#include "../../firmware/communication/yg_protocol_service.c"
 #include "../../firmware/communication/yg_protocol_boot.c"
 #include "protocol_test_bindings.h"
 static bool fresh_link(uint8_t node)

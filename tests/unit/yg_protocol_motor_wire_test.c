@@ -1,4 +1,6 @@
 #include "../../firmware/communication/yg_protocol.c"
+#include "../../firmware/communication/yg_protocol_motor.c"
+#include "../../firmware/communication/yg_protocol_service.c"
 #include "../../firmware/communication/yg_protocol_boot.c"
 #include "protocol_test_bindings.h"
 /* 电机线路编码和设备能力黄金向量；不访问硬件。 */
@@ -107,7 +109,7 @@ static void test_minimal_state(void)
     s_test_motor_status = (TestMotorStatus){.state = 5U, .sample_available = true};
     ProtocolExchange query = {
         .request = {.message_type = PROTOCOL_GET_MOTOR_STATE, .destination_node = 3U}};
-    CHECK(handle_motor_status_query(&endpoint, &query) == YG_PROTOCOL_OK);
+    CHECK(ProtocolMotor_HandleStatusQuery(&endpoint, &query) == YG_PROTOCOL_OK);
     uint8_t *payload = query.reply.data;
     CHECK(YgProtocol_ReadU16Le(payload + 24U) == 0U);
     printf("VECTOR minimal_state ");
@@ -142,11 +144,11 @@ static void test_host_position_session_wire(void)
                                              .destination_node = 3U,
                                              .payload = payload,
                                              .payload_length = sizeof(payload)}};
-    CHECK(handle_start_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    CHECK(ProtocolMotor_HandleStart(&endpoint, &exchange) == YG_PROTOCOL_OK);
     CHECK(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_BAD_FIELD &&
           host_start_calls == 0U);
     endpoint.device.capabilities.features |= PROTOCOL_FEATURE_HOST_POSITION_SESSION;
-    CHECK(handle_start_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    CHECK(ProtocolMotor_HandleStart(&endpoint, &exchange) == YG_PROTOCOL_OK);
     CHECK(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_ACCEPTED &&
           host_start_calls == 1U);
     puts("HOST_POSITION_START 03010000");
@@ -155,28 +157,29 @@ static void test_host_position_session_wire(void)
     for (unsigned i = 0U; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
     {
         exchange.request.payload = invalid[i];
-        CHECK(handle_start_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
+        CHECK(ProtocolMotor_HandleStart(&endpoint, &exchange) == YG_PROTOCOL_OK);
         CHECK(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_BAD_FIELD &&
               host_start_calls == 1U);
     }
     exchange.request.payload = payload;
     exchange.request.source_node = 9U;
-    CHECK(handle_start_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    CHECK(ProtocolMotor_HandleStart(&endpoint, &exchange) == YG_PROTOCOL_OK);
     CHECK(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_FORBIDDEN &&
           host_start_calls == 1U);
     exchange.request.source_node = PROTOCOL_MASTER_ID;
     payload[1] = 0U;
-    CHECK(handle_start_command(&endpoint, &exchange) == YG_PROTOCOL_OK && host_start_calls == 2U);
+    CHECK(ProtocolMotor_HandleStart(&endpoint, &exchange) == YG_PROTOCOL_OK &&
+          host_start_calls == 2U);
     exchange.request.message_type = PROTOCOL_GET_MOTOR_STATE;
     exchange.request.payload_length = 0U;
-    CHECK(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK &&
+    CHECK(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK &&
           keepalive_calls == 1U);
     exchange.request.source_node = 9U;
-    CHECK(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK &&
+    CHECK(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK &&
           keepalive_calls == 1U);
     exchange.request.source_node = PROTOCOL_MASTER_ID;
     exchange.request.payload_length = 4U;
-    CHECK(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK &&
+    CHECK(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK &&
           keepalive_calls == 1U);
 }
 

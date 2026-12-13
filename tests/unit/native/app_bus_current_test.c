@@ -7,6 +7,8 @@
 #include "motor_state_machine.h"
 #include "motor_axis.h"
 #include "../../../firmware/communication/yg_protocol.c"
+#include "../../../firmware/communication/yg_protocol_motor.c"
+#include "../../../firmware/communication/yg_protocol_service.c"
 #include "../../../firmware/communication/yg_protocol_boot.c"
 #include "app_protocol.h"
 
@@ -240,10 +242,10 @@ static void check_motor_axis_speed(void)
                                              .message_type = PROTOCOL_GET_MOTOR_STATE,
                                              .payload_length = 1U,
                                              .payload = &selector}};
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_BAD_LENGTH);
     endpoint.device.capabilities.features |= PROTOCOL_FEATURE_MOTOR_AXIS_SPEED;
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_OK);
     assert((YgProtocol_ReadU16Le(exchange.reply.data + 24U) & 15U) == 14U);
     printf("VECTOR motor_axis_speed_v1 ");
@@ -253,7 +255,7 @@ static void check_motor_axis_speed(void)
     }
     puts("");
     exchange.request.payload_length = 0U;
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert((YgProtocol_ReadU16Le(exchange.reply.data + 24U) & 15U) == 0U);
 
     unsigned before = s_target_calls;
@@ -318,7 +320,7 @@ static void check_status_contention(void)
     for (selector = 0U; selector < 4U; ++selector)
     {
         exchange.request.payload_length = selector == 0U ? 0U : 1U;
-        assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+        assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
         assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_OK);
         assert(YgProtocol_ReadU32Le(exchange.reply.data + 12U) ==
                ((selector & PROTOCOL_MOTOR_AXIS_SELECTOR) ? 20000U : 7500U));
@@ -328,7 +330,7 @@ static void check_status_contention(void)
     for (selector = 0U; selector < 2U; ++selector)
     {
         exchange.request.payload_length = selector == 0U ? 0U : 1U;
-        assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+        assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
         print_status_vector("legacy_empty", selector, &exchange.reply);
     }
     selector = PROTOCOL_STATUS_METADATA_SELECTOR;
@@ -336,20 +338,20 @@ static void check_status_contention(void)
     for (unsigned i = 0; i < sizeof(s_faults) / sizeof(s_faults[0]); ++i)
     {
         s_status.fault = s_faults[i];
-        assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+        assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
         print_status_vector("status_metadata", i, &exchange.reply);
     }
     selector |= PROTOCOL_MOTOR_AXIS_SELECTOR;
     s_status.fault = MOTOR_FAULT_ENCODER_NOT_CALIBRATED;
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_OK &&
            YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x2000U &&
            YgProtocol_ReadU16Le(exchange.reply.data + 24U) == 0U);
     s_status.fault = MOTOR_FAULT_OVERCURRENT | MOTOR_FAULT_OVERVOLTAGE;
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x80000000U);
     s_status.fault = MOTOR_FAULT_UNKNOWN;
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x80000000U);
     const uint32_t invalid_faults[] = {
         0x00008000U, 0x04000000U, 0x08000000U, 0x20000000U, 0x40000000U, 0x80000001U, UINT32_MAX};
@@ -359,27 +361,27 @@ static void check_status_contention(void)
         for (uint16_t warnings = 0U; warnings < 16U; ++warnings)
         {
             s_status.warnings = warnings;
-            assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+            assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
             assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x80000000U);
             assert(YgProtocol_ReadU16Le(exchange.reply.data + 24U) == ((warnings & 8U) << 12U));
         }
     }
     s_status.fault = MOTOR_FAULT_BUS_OVERCURRENT;
     s_status.latched_faults = MOTOR_FAULT_BUS_OVERCURRENT | MOTOR_FAULT_OVERVOLTAGE;
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == 0x00010002U);
     s_status.latched_faults = 0U;
     s_status.warnings = 0U;
     endpoint.device.capabilities.features = PROTOCOL_FEATURE_FEEDBACK_METADATA;
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_BAD_FIELD);
     selector = PROTOCOL_STATUS_METADATA_SELECTOR;
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_OK);
     endpoint.device.capabilities.features = PROTOCOL_FEATURE_MOTOR_AXIS_SPEED;
     for (selector = 2U; selector <= 4U; ++selector)
     {
-        assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+        assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
         assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_BAD_FIELD);
     }
     endpoint.device.capabilities.features = features;

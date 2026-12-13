@@ -9,8 +9,6 @@
 
 static const uint16_t s_default_limits[CHECK_LIMIT_COUNT] = CHECK_LIMIT_DEFAULTS;
 
-static void freeze_measurements(AppHardwareCheck *check);
-
 bool AppHardwareCheck_IsCapturing(const AppHardwareCheck *check)
 {
     return check != NULL && check->capturing;
@@ -100,7 +98,13 @@ void AppHardwareCheck_EndCheck(AppHardwareCheck *check, uint8_t stage)
         }
     }
     check->capturing = false;
-    freeze_measurements(check);
+    for (uint8_t item = 0U; item < 11U; ++item)
+    {
+        if (item > ITEM_HALL_STATIC || item == state->static_item)
+        {
+            AppHardwareCheck_FreezeMeasurement(check, item);
+        }
+    }
     BspSystem_MemoryBarrier();
     axis->state_machine.maintenance_capture = false;
     check->report.stage = stage;
@@ -152,10 +156,8 @@ static ProtocolCode start_request(AppHardwareCheck *check,
     state->stage_ms = BspSystem_TimeMs();
     check->report.stage = STAGE_STATIC;
     state->ntc_window = RESULT_PASS;
-    state->min_v = INFINITY;
-    state->max_v = -INFINITY;
-    state->minimum_temperature_c = INFINITY;
-    state->maximum_temperature_c = -INFINITY;
+    state->min_v = state->minimum_temperature_c = INFINITY;
+    state->max_v = state->maximum_temperature_c = -INFINITY;
     state->hall_min[0] = state->hall_min[1] = UINT16_MAX;
     state->hall_installed = MotorAxisPreset_HasLinearHall(axis->configuration.preset);
     if (state->hall_installed)
@@ -398,17 +400,6 @@ void AppHardwareCheck_FreezeMeasurement(AppHardwareCheck *check, uint8_t item)
     check->measurements.valid[item] = valid;
 }
 
-static void freeze_measurements(AppHardwareCheck *check)
-{
-    for (uint8_t item = 0U; item < 11U; ++item)
-    {
-        if (item > ITEM_HALL_STATIC || item == check->state->static_item)
-        {
-            AppHardwareCheck_FreezeMeasurement(check, item);
-        }
-    }
-}
-
 static ProtocolCode read_measurement(void *context,
                                      uint8_t item,
                                      uint32_t expected_run,
@@ -444,20 +435,18 @@ read_resistance(void *context, uint32_t expected_run, ProtocolHardwareResistance
         return PROTOCOL_RESULT_DENIED;
     }
     const PhaseResistanceReport *result = &check->resistance;
-    *measurement = (ProtocolHardwareResistance){.run_id = expected_run,
-                                                .result = result->result,
-                                                .open_phases = result->open_phases,
-                                                .low_phases = result->low_phases,
-                                                .high_phases = result->high_phases,
-                                                .open_lines = result->open_lines,
-                                                .failure = result->failure,
-                                                .valid = result->valid};
+    memset(measurement, 0, sizeof(*measurement));
+    measurement->run_id = expected_run;
+    measurement->result = result->result;
+    measurement->open_phases = result->open_phases;
+    measurement->low_phases = result->low_phases;
+    measurement->high_phases = result->high_phases;
+    measurement->open_lines = result->open_lines;
+    measurement->failure = result->failure;
+    measurement->valid = result->valid;
     measurement->values[0] = result->nominal_ohm;
-    for (unsigned i = 0U; i < 3U; ++i)
-    {
-        measurement->values[1U + i] = result->phase_ohm[i];
-        measurement->values[4U + i] = result->line_ohm[i];
-    }
+    memcpy(&measurement->values[1], result->phase_ohm, sizeof(result->phase_ohm));
+    memcpy(&measurement->values[4], result->line_ohm, sizeof(result->line_ohm));
     return PROTOCOL_RESULT_OK;
 }
 

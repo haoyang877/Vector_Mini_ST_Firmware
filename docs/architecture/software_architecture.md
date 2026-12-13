@@ -21,9 +21,9 @@ flowchart TD
 
 | 产品/目录 | 所有者与职责 |
 | --- | --- |
-| `firmware/app` | AppContext组装、状态机（核心/前台/标定）、MotorAxis、标定发布、电机配置、硬件检测和Loader交接 |
+| `firmware/app` | 顶层 `AppContext` 组装、`app_loader`、`app_rtt`；下分三个单向受控子域：`axis/`（`MotorAxis`、前台参数维护、五态状态机与标定发布，零依赖协议与产测）、`protocol/`（协议与型号配置适配）、`diagnostics/`（可选产线硬件检测） |
 | `firmware/motor` | 控制律、传感器反馈、观测器、标定和保护算法 |
-| `firmware/communication` | 帧、队列、校验、编解码及拆分的电机/服务/引导命令处理 |
+| `firmware/communication` | 值类型头（`yg_protocol_types.h`）与端点契约（`yg_protocol.h`）分离，负责帧、队列、校验、游标编解码及电机/服务/引导命令处理 |
 | `firmware/parameters`、`config` | 默认值、校验、记录转换、板型及电机输入 |
 | `firmware/platform/bsp` | 统一公共接口及各MCU真实硬件操作 |
 | `loader` | 独立启动、下载、校验、激活和端口；不链接到APP |

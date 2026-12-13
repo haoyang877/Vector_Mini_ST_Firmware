@@ -46,76 +46,45 @@ typedef enum
     PHASE_ENABLE_REJECTED
 } PhaseEnableResult;
 
+static void stop_transition(MotorStateMachine *machine, MotorCalibrationResult result)
+{
+    (void)MotorStateMachine_Transition(machine, MOTOR_STATE_EVENT_STOP, result);
+}
+
 static PhaseEnableResult try_enable_permitted_phases(MotorStateMachine *machine);
 static void disable_phases_and_end_session(MotorStateMachine *machine);
 static void stop_on_unsafe_conditions(MotorStateMachine *machine, bool configuration_valid);
 
-static bool fault_source_recovered(const MotorStateMachine *machine, MotorFaultCode fault)
-{
-    return fault == MOTOR_FAULT_NONE || MotorFault_SourceRecovered(machine->drive.configuration,
-                                                                   &machine->recovery,
-                                                                   machine->drive.foc,
-                                                                   machine->drive.rotor_encoder,
-                                                                   fault,
-                                                                   machine->fast_samples_fresh,
-                                                                   true);
-}
-
 static bool can_clear_fault(const MotorStateMachine *machine, MotorFaultCode fault, bool locked)
 {
-    if (machine->state != MOTOR_STATE_FAULT || !machine->drive.power->phases_disabled() ||
-        !MotorStateMachine_HasValidAxisSamples(machine) || !fault_source_recovered(machine, fault))
+    const MotorStateMachineBindings *d = &machine->drive;
+    if (machine->state != MOTOR_STATE_FAULT || !d->power->phases_disabled() ||
+        !MotorStateMachine_HasValidAxisSamples(machine))
+    {
+        return false;
+    }
+    if (fault != MOTOR_FAULT_NONE && !MotorFault_SourceRecovered(d->configuration,
+                                                                 &machine->recovery,
+                                                                 d->foc,
+                                                                 d->rotor_encoder,
+                                                                 fault,
+                                                                 machine->fast_samples_fresh,
+                                                                 true))
     {
         return false;
     }
     if (!locked)
     {
-        return EncoderCalibration_IsIdle(machine->drive.calibration) &&
-               ParameterValue_ConfigurationValid(machine->drive.configuration);
+        return EncoderCalibration_IsIdle(d->calibration) &&
+               ParameterValue_ConfigurationValid(d->configuration);
     }
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
     uint32_t now_ms = BspSystem_TimeMs();
-    return machine->drive.motor->fault_code == fault &&
+    return d->motor->fault_code == fault &&
            MotorStateMachine_MotorTemperatureIsFresh(machine, now_ms) &&
            MotorFault_ProtectionsRecovered(&machine->recovery, BspSystem_CycleCount(), now_ms);
 #else
     return true;
-#endif
-}
-
-static bool
-acquire_fault_clear_lock(const MotorStateMachine *machine, MotorFaultCode fault, uint32_t *mask)
-{
-    if (!can_clear_fault(machine, fault, false))
-    {
-        return false;
-    }
-#if MOTOR_FIVE_PROTECTIONS_ENABLED
-    /* 恢复驻留与故障字同一次提交，防止 ADC 或 NTC 插入新的锁存。 */
-    *mask = BspSystem_EnterCritical();
-    if (!can_clear_fault(machine, fault, true))
-    {
-        BspSystem_ExitCritical(*mask);
-        return false;
-    }
-#else
-    (void)mask;
-#endif
-    return true;
-}
-
-static void release_fault_clear_lock(MotorStateMachine *machine, uint32_t mask, bool cleared)
-{
-#if MOTOR_FIVE_PROTECTIONS_ENABLED
-    if (cleared)
-    {
-        MotorFault_ClearProtections(&machine->recovery);
-    }
-    BspSystem_ExitCritical(mask);
-#else
-    (void)machine;
-    (void)mask;
-    (void)cleared;
 #endif
 }
 
@@ -157,11 +126,19 @@ bool MotorStateMachine_Transition(MotorStateMachine *machine,
     case MOTOR_STATE_EVENT_CLEAR:
     {
         MotorFaultCode fault = (MotorFaultCode)machine->drive.motor->fault_code;
-        uint32_t mask = 0U;
-        if (!acquire_fault_clear_lock(machine, fault, &mask))
+        if (!can_clear_fault(machine, fault, false))
         {
             return false;
         }
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+        /* 恢复驻留与故障字同一次提交，防止 ADC 或 NTC 插入新的锁存。 */
+        uint32_t mask = BspSystem_EnterCritical();
+        if (!can_clear_fault(machine, fault, true))
+        {
+            BspSystem_ExitCritical(mask);
+            return false;
+        }
+#endif
         /* 先准备空闲状态，再原子释放快环故障门禁；遇到新故障仍保持锁存。 */
         machine->drive.motor->control_mode = MOTOR_CONTROL_NONE;
         machine->state = MotorStateMachine_NextState(machine->state, MOTOR_STATE_EVENT_CLEAR);
@@ -171,7 +148,13 @@ bool MotorStateMachine_Transition(MotorStateMachine *machine,
         {
             machine->state = MOTOR_STATE_FAULT;
         }
-        release_fault_clear_lock(machine, mask, cleared);
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+        if (cleared)
+        {
+            MotorFault_ClearProtections(&machine->recovery);
+        }
+        BspSystem_ExitCritical(mask);
+#endif
         return cleared;
     }
     case MOTOR_STATE_EVENT_COMPLETE:
@@ -238,19 +221,17 @@ bool MotorStateMachine_ControlSampleIsFinite(const FocState *foc)
 /* 启动和标定准入都读取本轴的实测输入。启相前由 ADC 再次复核。 */
 bool MotorStateMachine_HasValidAxisSamples(const MotorStateMachine *machine)
 {
+    const FocState *foc = machine->drive.foc;
+    if (!machine->fast_samples_fresh || !MotorCurrentOffsets_IsValid(machine->drive.configuration))
+    {
+        return false;
+    }
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
-    return machine->fast_samples_fresh &&
-           MotorCurrentOffsets_IsValid(machine->drive.configuration) &&
-           MotorStateMachine_ControlSampleIsFinite(machine->drive.foc) &&
-           isfinite(machine->drive.foc->bus_current_a);
+    return MotorStateMachine_ControlSampleIsFinite(foc) && isfinite(foc->bus_current_a);
 #else
-    return machine->fast_samples_fresh &&
-           MotorCurrentOffsets_IsValid(machine->drive.configuration) &&
-           isfinite(machine->drive.foc->bus_voltage_v) &&
-           isfinite(machine->drive.foc->bus_voltage_filtered_v) &&
-           isfinite(machine->drive.foc->phase_current_a.a) &&
-           isfinite(machine->drive.foc->phase_current_a.b) &&
-           isfinite(machine->drive.foc->phase_current_a.c);
+    return isfinite(foc->bus_voltage_v) && isfinite(foc->bus_voltage_filtered_v) &&
+           isfinite(foc->phase_current_a.a) && isfinite(foc->phase_current_a.b) &&
+           isfinite(foc->phase_current_a.c);
 #endif
 }
 
@@ -279,15 +260,14 @@ bool MotorStateMachine_MeasurementsAllowEnable(const MotorStateMachine *machine)
 
 bool MotorStateMachine_ControlModeQualified(const MotorStateMachine *machine, MotorControlMode mode)
 {
-    bool sensorless =
-        mode == MOTOR_CONTROL_CURRENT && machine->drive.motor->uses_sensorless_feedback;
-    return MotorControlMode_IsValid(mode) &&
-           machine->drive.configuration->application.axis_profile_valid &&
-           machine->drive.configuration->configuration_confirmed &&
-           (sensorless || Encoder_IsOnline(machine->drive.rotor_encoder)) &&
+    const MotorStateMachineBindings *d = &machine->drive;
+    bool sensorless = mode == MOTOR_CONTROL_CURRENT && d->motor->uses_sensorless_feedback;
+    return MotorControlMode_IsValid(mode) && d->configuration->application.axis_profile_valid &&
+           d->configuration->configuration_confirmed &&
+           (sensorless || Encoder_IsOnline(d->rotor_encoder)) &&
            (sensorless || MotorControlMode_IsOpenLoop(mode) ||
-            (Encoder_GetCalibrationFlag(&machine->drive.configuration->device.encoder) &
-             ENC_CALIB_ALL) == ENC_CALIB_ALL);
+            (Encoder_GetCalibrationFlag(&d->configuration->device.encoder) & ENC_CALIB_ALL) ==
+                ENC_CALIB_ALL);
 }
 
 bool MotorStateMachine_AdvanceSessionEpoch(MotorStateMachine *machine)
@@ -304,22 +284,16 @@ bool MotorStateMachine_AdvanceSessionEpoch(MotorStateMachine *machine)
 void MotorStateMachine_ResetTargetsAndControllers(MotorStateMachine *machine)
 {
     MotorControlState *motor = machine->drive.motor;
-    motor->id_target_a = 0.0f;
-    motor->iq_target_a = 0.0f;
-    motor->vq_target_v = 0.0f;
-    motor->vd_target_v = 0.0f;
-    motor->open_loop_frequency_hz = 0.0f;
-    motor->open_loop_angle_rad = 0.0f;
-    motor->speed_target_rad_s = 0.0f;
-    motor->speed_ramped_rad_s = 0.0f;
-    motor->position_reference_rad = 0.0f;
+    motor->id_target_a = motor->iq_target_a = 0.0f;
+    motor->vq_target_v = motor->vd_target_v = 0.0f;
+    motor->open_loop_frequency_hz = motor->open_loop_angle_rad = 0.0f;
+    motor->speed_target_rad_s = motor->speed_ramped_rad_s = 0.0f;
+    motor->position_reference_rad = motor->position_velocity_filtered_rad_s = 0.0f;
     motor->position_target_reached = false;
-    motor->position_velocity_filtered_rad_s = 0.0f;
 #if !MOTOR_FIVE_PROTECTIONS_ENABLED
     motor->roll_phase_overlimit_ticks = 0U;
 #endif
-    machine->drive.foc->current_dq_a.d = 0.0f;
-    machine->drive.foc->current_dq_a.q = 0.0f;
+    machine->drive.foc->current_dq_a.d = machine->drive.foc->current_dq_a.q = 0.0f;
     Foc_ResetCurrent(machine->drive.foc);
     PiController_Reset(machine->drive.speed_pi);
     SensorlessStartup_Reset(machine->drive.sensorless_startup);
@@ -386,8 +360,7 @@ void MotorStateMachine_CommitOuterResult(MotorStateMachine *machine, const Motor
     uint32_t mask = BspSystem_EnterControlCritical();
     if (machine->stop_pending)
     {
-        (void)MotorStateMachine_Transition(
-            machine, MOTOR_STATE_EVENT_STOP, MOTOR_CALIBRATION_RESULT_CANCELLED);
+        stop_transition(machine, MOTOR_CALIBRATION_RESULT_CANCELLED);
     }
     bool current_work = work->allowed && !machine->epoch_exhausted &&
                         work->epoch == machine->epoch &&
@@ -407,16 +380,17 @@ void MotorStateMachine_CommitOuterResult(MotorStateMachine *machine, const Motor
         if (uses_outer_loop)
         {
             MotorControlState *motor = machine->drive.motor;
-            motor->id_target_a = work->motor.id_target_a;
-            motor->iq_target_a = work->motor.iq_target_a;
-            motor->uses_speed_ramp = work->motor.uses_speed_ramp;
-            motor->speed_ramped_rad_s = work->motor.speed_ramped_rad_s;
-            motor->position_reference_rad = work->motor.position_reference_rad;
-            motor->position_target_reached = work->motor.position_target_reached;
-            motor->position_velocity_filtered_rad_s = work->motor.position_velocity_filtered_rad_s;
-            motor->position_trajectory_speed_rad_s = work->motor.position_trajectory_speed_rad_s;
+            const MotorControlState *src = &work->motor;
+            motor->id_target_a = src->id_target_a;
+            motor->iq_target_a = src->iq_target_a;
+            motor->uses_speed_ramp = src->uses_speed_ramp;
+            motor->speed_ramped_rad_s = src->speed_ramped_rad_s;
+            motor->position_reference_rad = src->position_reference_rad;
+            motor->position_target_reached = src->position_target_reached;
+            motor->position_velocity_filtered_rad_s = src->position_velocity_filtered_rad_s;
+            motor->position_trajectory_speed_rad_s = src->position_trajectory_speed_rad_s;
             motor->position_trajectory_acceleration_rad_s2 =
-                work->motor.position_trajectory_acceleration_rad_s2;
+                src->position_trajectory_acceleration_rad_s2;
             *machine->drive.speed_pi = work->speed_pi;
         }
         /* ADC 可随时确认已有许可。只给仍待启动的轴登记一次。 */
@@ -479,23 +453,22 @@ static PhaseEnableResult try_enable_permitted_phases(MotorStateMachine *machine)
 
 void MotorStateMachine_BeginFastTick(MotorStateMachine *machine)
 {
-    if (!MOTOR_FIVE_PROTECTIONS_ENABLED &&
-        machine->drive.motor->control_mode == MOTOR_CONTROL_NONE &&
+    MotorControlState *motor = machine->drive.motor;
+    const MotorPowerOutput *power = machine->drive.power;
+    if (!MOTOR_FIVE_PROTECTIONS_ENABLED && motor->control_mode == MOTOR_CONTROL_NONE &&
         isfinite(machine->drive.foc->bus_voltage_v) &&
         machine->drive.foc->bus_voltage_v >= BUS_VOLTAGE_HARD_OVERVOLTAGE_V)
     {
-        MotorFault_Report(machine->drive.motor, MOTOR_FAULT_OVERVOLTAGE);
+        MotorFault_Report(motor, MOTOR_FAULT_OVERVOLTAGE);
     }
     if (!machine->drive.configuration->application.axis_profile_valid &&
-        (!machine->drive.power->phases_disabled() ||
-         machine->drive.motor->control_mode != MOTOR_CONTROL_NONE))
+        (!power->phases_disabled() || motor->control_mode != MOTOR_CONTROL_NONE))
     {
-        MotorFault_Report(machine->drive.motor, MOTOR_FAULT_INVALID_PARAMETERS);
+        MotorFault_Report(motor, MOTOR_FAULT_INVALID_PARAMETERS);
     }
-    MotorFaultCode fault = (MotorFaultCode)machine->drive.motor->fault_code;
+    MotorFaultCode fault = (MotorFaultCode)motor->fault_code;
     if (machine->stop_pending || fault != MOTOR_FAULT_NONE)
     {
-        const MotorPowerOutput *power = machine->drive.power;
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
         machine->phase_enable_epoch = 0U;
         if (machine->stop_pending || machine->state != MOTOR_STATE_FAULT ||
@@ -526,15 +499,20 @@ void MotorStateMachine_BeginFastTick(MotorStateMachine *machine)
 }
 
 /* STOP 先撤销启相许可。慢拍关相并结束会话，已有故障优先回到 FAULT。 */
+static void clear_active_mode(MotorStateMachine *machine)
+{
+    machine->drive.motor->control_mode = MOTOR_CONTROL_NONE;
+    machine->drive.motor->host_position_unlimited = false;
+    machine->host_feedback_ms = 0U;
+}
+
 static void revoke_enable_and_request_stop(MotorStateMachine *machine)
 {
     machine->stop_pending = true;
     machine->phase_enable_epoch = 0U;
     machine->start_pending = false;
     BspSystem_MemoryBarrier();
-    machine->drive.motor->control_mode = MOTOR_CONTROL_NONE;
-    machine->drive.motor->host_position_unlimited = false;
-    machine->host_feedback_ms = 0U;
+    clear_active_mode(machine);
 }
 
 void MotorStateMachine_RequestStop(MotorStateMachine *machine)
@@ -558,10 +536,8 @@ static void disable_phases_and_end_session(MotorStateMachine *machine)
     {
         EncoderCalibration_Cancel(machine->drive.calibration);
     }
-    machine->drive.motor->control_mode = MOTOR_CONTROL_NONE;
+    clear_active_mode(machine);
     MotorStateMachine_ResetTargetsAndControllers(machine);
-    machine->drive.motor->host_position_unlimited = false;
-    machine->host_feedback_ms = 0U;
     (void)MotorStateMachine_AdvanceSessionEpoch(machine);
     machine->epoch_exhausted = machine->epoch == UINT32_MAX;
 }
@@ -601,8 +577,7 @@ void MotorStateMachine_FinishFastTick(MotorStateMachine *machine,
     case MOTOR_TASK_FAILED:
         if (outcome.error == MOTOR_FAULT_NONE)
         {
-            (void)MotorStateMachine_Transition(
-                machine, MOTOR_STATE_EVENT_STOP, MOTOR_CALIBRATION_RESULT_FAILED);
+            stop_transition(machine, MOTOR_CALIBRATION_RESULT_FAILED);
         }
         else
         {
@@ -641,8 +616,7 @@ void MotorStateMachine_FinishFastTick(MotorStateMachine *machine,
             }
             else
             {
-                (void)MotorStateMachine_Transition(
-                    machine, MOTOR_STATE_EVENT_STOP, MOTOR_CALIBRATION_RESULT_FAILED);
+                stop_transition(machine, MOTOR_CALIBRATION_RESULT_FAILED);
             }
         }
         break;
@@ -655,51 +629,49 @@ void MotorStateMachine_FinishFastTick(MotorStateMachine *machine,
 /* 监督拍处理 STOP、标定完成和故障，Loader 仅读取健康进展。 */
 static void stop_on_unsafe_conditions(MotorStateMachine *machine, bool configuration_valid)
 {
-    if (machine->drive.motor->fault_code == MOTOR_FAULT_NONE)
+    if (machine->drive.motor->fault_code != MOTOR_FAULT_NONE)
     {
-        if (machine->state == MOTOR_STATE_RUNNING || machine->start_pending)
-        {
-            if (configuration_valid &&
-                MotorStateMachine_ControlModeQualified(machine,
-                                                       machine->drive.motor->control_mode) &&
-                (MOTOR_FIVE_PROTECTIONS_ENABLED ||
-                 (MotorStateMachine_MeasurementsAllowEnable(machine) &&
-                  (machine->state != MOTOR_STATE_RUNNING ||
-                   !machine->drive.power->phases_disabled()))))
-            {
-                return;
-            }
-        }
-        else if (machine->state == MOTOR_STATE_CALIBRATION)
-        {
-            if (MotorStateMachine_CalibrationCanContinue(machine, configuration_valid))
-            {
-                return;
-            }
-        }
-        else
-        {
-            if (!MOTOR_FIVE_PROTECTIONS_ENABLED && machine->state == MOTOR_STATE_IDLE &&
-                !machine->drive.power->phases_disabled())
-            {
-                machine->drive.power->disable();
-            }
-            return;
-        }
         (void)MotorStateMachine_Transition(
-            machine, MOTOR_STATE_EVENT_STOP, MOTOR_CALIBRATION_RESULT_FAILED);
+            machine, MOTOR_STATE_EVENT_FAULT, MOTOR_CALIBRATION_RESULT_FAILED);
         return;
     }
-    (void)MotorStateMachine_Transition(
-        machine, MOTOR_STATE_EVENT_FAULT, MOTOR_CALIBRATION_RESULT_FAILED);
+    if (machine->state == MOTOR_STATE_RUNNING || machine->start_pending)
+    {
+        if (configuration_valid &&
+            MotorStateMachine_ControlModeQualified(machine, machine->drive.motor->control_mode) &&
+            (MOTOR_FIVE_PROTECTIONS_ENABLED ||
+             (MotorStateMachine_MeasurementsAllowEnable(machine) &&
+              (machine->state != MOTOR_STATE_RUNNING || !machine->drive.power->phases_disabled()))))
+        {
+            return;
+        }
+    }
+    else if (machine->state == MOTOR_STATE_CALIBRATION)
+    {
+        if (MotorStateMachine_CalibrationCanContinue(machine, configuration_valid))
+        {
+            return;
+        }
+    }
+    else
+    {
+        if (!MOTOR_FIVE_PROTECTIONS_ENABLED && machine->state == MOTOR_STATE_IDLE &&
+            !machine->drive.power->phases_disabled())
+        {
+            machine->drive.power->disable();
+        }
+        return;
+    }
+    stop_transition(machine, MOTOR_CALIBRATION_RESULT_FAILED);
 }
 
 void MotorStateMachine_SupervisorTick(MotorStateMachine *machine)
 {
+    uint32_t now_ms = BspSystem_TimeMs();
     if ((machine->motion_lease_active &&
-         (uint32_t)(BspSystem_TimeMs() - machine->motion_renewed_ms) >= PROTOCOL_MOTION_LEASE_MS) ||
+         (uint32_t)(now_ms - machine->motion_renewed_ms) >= PROTOCOL_MOTION_LEASE_MS) ||
         (machine->drive.motor->host_position_unlimited &&
-         (uint32_t)(BspSystem_TimeMs() - machine->host_feedback_ms) >= PROTOCOL_MOTION_LEASE_MS))
+         (uint32_t)(now_ms - machine->host_feedback_ms) >= PROTOCOL_MOTION_LEASE_MS))
     {
         machine->motion_lease_active = false;
         MotorFault_Report(machine->drive.motor, MOTOR_FAULT_CAN_DISCONNECTED);
@@ -722,8 +694,7 @@ void MotorStateMachine_SupervisorTick(MotorStateMachine *machine)
 #endif
     if (machine->stop_pending)
     {
-        (void)MotorStateMachine_Transition(
-            machine, MOTOR_STATE_EVENT_STOP, MOTOR_CALIBRATION_RESULT_CANCELLED);
+        stop_transition(machine, MOTOR_CALIBRATION_RESULT_CANCELLED);
     }
 #if !MOTOR_FIVE_PROTECTIONS_ENABLED
     MotorFault_UpdateRecovery(

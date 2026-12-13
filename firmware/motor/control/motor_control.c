@@ -168,14 +168,7 @@ static const PositionStopShaperTap s_pitch_stop_taps[] = {
     {2U * PITCH_STOP_SHAPER_LOW_HALF_SAMPLES + PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES, 0.125f},
     {POSITION_STOP_SHAPER_MAX_DELAY_SAMPLES, 0.0625f}};
 
-/**
- * @brief 从外环独占的延迟线读取指定年龄的样本。
- * @param[in] shaper 当前轴的环形历史。
- * @param[in] capacity 当前轴使用的环形容量，须大于零。
- * @param[in] age 相对于下一写入位置的历史年龄，范围为 1 至 capacity。
- * @param[in] rest 历史尚未填满时使用的静止参考。
- * @return 只在本次外环调用内有效的借用指针。
- */
+/* 从外环独占延迟线读取指定年龄的样本，未填满时回退静止参考。 */
 static const PositionOtgReference *stop_shaper_sample(const PositionStopShaper *shaper,
                                                       unsigned capacity,
                                                       unsigned age,
@@ -186,15 +179,7 @@ static const PositionOtgReference *stop_shaper_sample(const PositionStopShaper *
                                 : rest;
 }
 
-/**
- * @brief 以静止参考为起点，连续整形本拍位置、速度和加速度。
- * @param[in,out] shaper 外环独占延迟历史，重规划期间保留。
- * @param[in] joint 当前轴的预设关节，须为 Pitch 或 Yaw。
- * @param[in] moving OTG 已生成轨迹且仍在推进。
- * @param[in,out] reference 本拍原始参考，返回控制器应跟踪的参考。
- * @note 首次从非零速度接管时直接使用 OTG，待静止后建立整形历史。
- *       正常停靠持续输出到所有延迟抽头到达终点，显式停机由原状态机立即接管。
- */
+/* 以静止参考为起点连续整形 Pitch/Yaw 本拍位置、速度与加速度；显式停机由状态机直接接管。 */
 static __attribute__((noinline)) void shape_position_stop(PositionStopShaper *shaper,
                                                           MotorJointType joint,
                                                           bool moving,
@@ -266,19 +251,7 @@ static __attribute__((noinline)) void shape_position_stop(PositionStopShaper *sh
 }
 #endif
 
-/**
- * @brief 生成位置模式的本拍轨迹参考并执行位置级联。
- * @param[in,out] outer 外环独占的规划状态、整形历史及级联控制状态。
- * @param[in] configuration 当前活动配置，整个调用期间保持一致。
- * @param[in] motor 当前目标、保护标志和上一拍轨迹状态。
- * @param[in] velocity_filter_hz 测速低通频率，零表示使用调用方的滤波测速。
- * @param[in] position_rad 当前机械角度，rad。
- * @param[in] speed_rad_s 当前机械角速度，rad/s。
- * @param[in] position_q15 当前线性化编码器码。
- * @param[out] reference 实际提交给级联的位置轨迹参考。
- * @param[out] output 本拍级联输出，包括电流请求和到位状态。
- * @return 规划、实时限值和控制均有效时返回 true；失败时调用方关闭电流请求。
- */
+/* 生成位置模式的本拍轨迹参考并准备位置级联配置；失败时由调用方关闭电流请求。 */
 static __attribute__((noinline)) bool
 prepare_position_cascade_config(MotorOuterLoop *outer,
                                 const MotorConfiguration *configuration,
@@ -354,17 +327,17 @@ prepare_position_cascade_config(MotorOuterLoop *outer,
         }
     }
 #endif
+    const MotorApplicationConfig *app = &configuration->application;
     config->target_position = reference->position_rad;
     config->reference_speed_rad_s = reference->speed_rad_s;
-    config->position_error_window = configuration->application.position_error_window_rad;
+    config->position_error_window = app->position_error_window_rad;
     config->velocity_filter_hz = velocity_filter_hz;
-    config->maximum_speed = limits.speed_rad_s;
-    config->speed_limit_rad_s = limits.speed_rad_s;
-    config->position_kp = configuration->application.cascade_position_kp;
-    config->position_kd = configuration->application.cascade_position_kd;
-    config->speed_kp = configuration->application.speed_kp;
-    config->speed_ki = configuration->application.speed_ki;
-    config->current_limit_a = configuration->application.current_limit_a;
+    config->maximum_speed = config->speed_limit_rad_s = limits.speed_rad_s;
+    config->position_kp = app->cascade_position_kp;
+    config->position_kd = app->cascade_position_kd;
+    config->speed_kp = app->speed_kp;
+    config->speed_ki = app->speed_ki;
+    config->current_limit_a = app->current_limit_a;
     if (config->roll_motion_enabled)
     {
         config->final_target_rad = motor->position_target_rad;
@@ -456,8 +429,7 @@ static inline void reset_outer_loop(MotorOuterLoop *outer)
     outer->plan.missed_deadline = false;
 #if MOTOR_POSITION_STOP_SHAPER_ENABLED
     outer->stop_shaper.armed = false;
-    outer->stop_shaper.tail_ticks = 0U;
-    outer->stop_shaper.count = 0U;
+    outer->stop_shaper.tail_ticks = outer->stop_shaper.count = 0U;
 #endif
     PositionCascade_Reset(&outer->cascade);
     SpeedFeedforward_Reset(&outer->speed_feedforward);
@@ -467,8 +439,7 @@ static inline void reset_outer_loop(MotorOuterLoop *outer)
 static __attribute__((noinline)) void fail_outer_loop(MotorOuterLoop *outer, MotorControlState *m)
 {
     MotorFault_Report(m, MOTOR_FAULT_INVALID_PARAMETERS);
-    m->id_target_a = 0.0f;
-    m->iq_target_a = 0.0f;
+    m->id_target_a = m->iq_target_a = 0.0f;
     outer->ready = false;
 }
 
@@ -524,16 +495,7 @@ static __attribute__((noinline)) void step_position_outer(MotorOuterLoop *outer,
     outer->ready = true;
 }
 
-/**
- * @brief  外环 慢拍：位置级联与速度 PI 直接执行并发布电流参考。
- * @param outer 外环状态对象。
- * @param configuration 只读活动配置；由调用方保持同拍一致。
- * @param  m 电机控制状态指针。
- * @param  pi 速度环控制器指针（速度模式使用）。
- * @param  encoder 编码器状态指针。
- * @note 仅由外环 tick 调用；本函数是外环输出的唯一写者，快环只读取
- *       motor_state.iq_target_a；模式变化、故障与复位请求在当前慢拍内消费。
- */
+/* 外环慢拍：位置级联与速度 PI 直接执行并发布电流参考，契约见 motor_control.h。 */
 void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
                              const MotorConfiguration *configuration,
                              MotorControlState *m,
@@ -558,8 +520,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         outer->mode = m->control_mode;
         if (active)
         {
-            m->id_target_a = 0.0f;
-            m->iq_target_a = 0.0f;
+            m->id_target_a = m->iq_target_a = 0.0f;
         }
     }
     if (outer->reset_requested)

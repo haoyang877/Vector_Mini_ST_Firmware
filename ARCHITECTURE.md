@@ -25,9 +25,10 @@ APP、Loader、主机应用保持独立可构建。shared 不依赖 APP、硬件
 | 层/模块 | 拥有的职责 | 不拥有的职责 |
 | --- | --- | --- |
 | projects/main | 板级入口、中断连接、调用启动和主循环 | 寄存器操作与领域算法 |
-| app 的 app、app_protocol、app_loader、app_motor_configuration、app_hardware_check | 组装、前台调度、协议值转换、电机配置提交、硬件检测与 Loader 交接 | 底层算法与 MCU 寄存器 |
-| app 的 motor_state_machine（核心/前台/标定） | 每轴五态、事件判断、会话、标定交接和功率许可 | 控制律、协议字节布局、厂商驱动 |
-| app 的 motor_axis、motor_calibration | 独立轴数据、快慢环调度、标定执行与保存 | 协议字节布局、厂商驱动 |
+| app 的 app、app_loader、app_rtt | 顶层组装、主循环调度、RTT 输出与 Loader 交接 | 底层算法与 MCU 寄存器 |
+| app/protocol（app_protocol、app_motor_configuration） | 协议值转换、电机型号配置事务提交 | 底层算法、产测与 MCU 寄存器 |
+| app/diagnostics（app_hardware_check*） | 可选产线硬件检测，经对齐存储复用轴维护区 | 修改轴控制核心或依赖协议适配 |
+| app/axis（motor_axis、motor_axis_parameters、motor_state_machine*、motor_calibration） | 独立轴数据、快慢环调度、五态机与功率许可、标定发布与前台参数维护 | 协议层、产测与厂商驱动 |
 | motor | 控制、测量、反馈、标定、保护等领域功能 | APP 调度实现和具体厂商依赖 |
 | communication | 接收、解包、通过约定接口交付业务、打包回复 | 直接访问 APP 运行私有对象或 Watch 入口 |
 | parameters / config | 参数默认值、验证、存储转换及板型/电机配置 | 在线控制状态或重复的活动参数所有权 |

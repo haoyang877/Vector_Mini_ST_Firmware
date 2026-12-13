@@ -8,7 +8,6 @@
 #include "motor_sensing.h"
 #include "bsp_flash.h"
 #include "parameter_record.h"
-
 #include "encoder_feedback.h"
 #include "foc.h"
 #include "motor_fault.h"
@@ -307,14 +306,8 @@ void MotorAxis_OuterTick(MotorAxis *axis)
                                  ((float)output->params.direction / output->params.gear_ratio);
         }
         output->speed_rad_s = output_speed_rad_s;
-        if ((output->params.status & OUTPUT_ENCODER_ZERO_SET) != 0U)
-        {
-            flags |= 1U << 2;
-        }
-        if ((output->params.status & OUTPUT_ENCODER_CAL_OK) != 0U)
-        {
-            flags |= 1U << 3;
-        }
+        flags |= ((output->params.status & OUTPUT_ENCODER_ZERO_SET) != 0U) ? (1U << 2) : 0U;
+        flags |= ((output->params.status & OUTPUT_ENCODER_CAL_OK) != 0U) ? (1U << 3) : 0U;
         float angle =
             fmodf(axis->linear_hall.val.angle_rad - output->params.zero_rad, 6.283185307f);
         if (angle < 0.0f)

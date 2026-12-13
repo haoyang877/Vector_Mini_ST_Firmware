@@ -320,19 +320,16 @@ static void request_encoder_calibration(void *context,
         }
     }
 
-    MotorCalibrationType calibration_type;
-    switch (request->kind)
+    static const uint8_t s_job_kinds[] = {
+        [PROTOCOL_JOB_KIND_ENCODER_LUT] = MOTOR_CALIBRATION_ENCODER_LINEARIZATION,
+        [PROTOCOL_JOB_KIND_ELECTRICAL_ZERO] = MOTOR_CALIBRATION_ELECTRICAL_ZERO,
+        [PROTOCOL_JOB_KIND_MECHANICAL_ZERO] = MOTOR_CALIBRATION_MECHANICAL_ZERO,
+    };
+    MotorCalibrationType calibration_type = request->kind < sizeof(s_job_kinds)
+                                                ? (MotorCalibrationType)s_job_kinds[request->kind]
+                                                : MOTOR_CALIBRATION_NONE;
+    if (calibration_type == MOTOR_CALIBRATION_NONE)
     {
-    case PROTOCOL_JOB_KIND_ENCODER_LUT:
-        calibration_type = MOTOR_CALIBRATION_ENCODER_LINEARIZATION;
-        break;
-    case PROTOCOL_JOB_KIND_ELECTRICAL_ZERO:
-        calibration_type = MOTOR_CALIBRATION_ELECTRICAL_ZERO;
-        break;
-    case PROTOCOL_JOB_KIND_MECHANICAL_ZERO:
-        calibration_type = MOTOR_CALIBRATION_MECHANICAL_ZERO;
-        break;
-    default:
         reply->detail = PROTOCOL_JOB_DETAIL_UNSUPPORTED_KIND;
         return;
     }
@@ -357,17 +354,12 @@ static void request_encoder_calibration(void *context,
         adapter->job_epoch = adapter->state_machine->calibration_result_epoch;
         adapter->job_start_sequence = request->sequence;
     }
-    else if (result == MOTOR_CONTROL_DENIED)
+    else
     {
-        reply->detail = PROTOCOL_JOB_DETAIL_WRONG_STATE;
-    }
-    else if (result == MOTOR_CONTROL_INVALID)
-    {
-        reply->detail = PROTOCOL_JOB_DETAIL_BAD_FIELD;
-    }
-    else if (reply->status == PROTOCOL_FAILED)
-    {
-        reply->detail = PROTOCOL_JOB_DETAIL_OPERATION_FAILED;
+        reply->detail = result == MOTOR_CONTROL_DENIED     ? PROTOCOL_JOB_DETAIL_WRONG_STATE
+                        : result == MOTOR_CONTROL_INVALID  ? PROTOCOL_JOB_DETAIL_BAD_FIELD
+                        : reply->status == PROTOCOL_FAILED ? PROTOCOL_JOB_DETAIL_OPERATION_FAILED
+                                                           : 0U;
     }
 }
 

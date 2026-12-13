@@ -9,7 +9,7 @@
 | [app](app/README.md) | 应用组装、单轴对象、生命周期和五态迁移 |
 | [motor](motor/README.md) | 控制、反馈、测量、标定和故障处理 |
 | [parameters](parameters/README.md) | 默认值、配置校验、标量服务与 schema14 记录 |
-| communication | CAN FD 承载、命令边界及保留的 RTT 模块 |
+| communication | CAN FD 承载、帧编解码、拆分的电机/服务/引导命令边界及保留的 RTT 模块 |
 | [platform](platform/README.md) | 公共硬件接口及两种 MCU 实现 |
 | third_party | 第三方源码，保持上游格式 |
 
@@ -20,8 +20,8 @@ AT32 ADC 入口确认完成后直接执行 `MotorAxis_SampleFast → MotorAxis_C
 STM32 保留 HAL 完成回调，经 `BspApp_OnFastSample → MotorAxis_SampleFast → MotorAxis_ControlFast`；
 监督事件经 `BspApp_OnControlTick → MotorAxis_SupervisorTick`。
 
-当前 APP 开放零目标启动、STOP、清错和三类编码器标定。
-同模式目标通过 116 提交；三类角度标定完成后在关相前台自动保存到 Flash。在线参数读写/保存与标定进度查询返回不支持。
+当前 APP 开放零目标启动、STOP、清错、三类编码器标定、标量参数读写/保存与硬件检测。
+同模式目标通过 116 提交；三类角度标定完成后在关相前台自动保存到 Flash；具体命令与能力矩阵见[协议说明](../docs/protocols/README.md)与[参数说明](parameters/README.md)。
 启动零偏在关相的 IDLE 快拍累计 2048 次，20 kHz 下约 102.4 ms。
 完整链路见[软件架构](../docs/architecture/software_architecture.md)。
 

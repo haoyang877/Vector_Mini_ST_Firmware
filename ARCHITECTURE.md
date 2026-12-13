@@ -1,6 +1,6 @@
 # 架构边界
 
-核对日期：2026-11-06。本文件定义稳定职责、依赖、数据所有权与运行边界。
+核对日期：2026-12-13。本文件定义稳定职责、依赖、数据所有权与运行边界。
 编程决策与命名统一见 [STYLE.md](STYLE.md)，执行与验证入口见 [AGENTS.md](AGENTS.md)。
 当前实现详图见[软件架构](docs/architecture/software_architecture.md)，
 文件归属见[代码框架](docs/architecture/software_architecture.md#产品及依赖)；历史方案不覆盖当前边界。
@@ -25,8 +25,8 @@ APP、Loader、主机应用保持独立可构建。shared 不依赖 APP、硬件
 | 层/模块 | 拥有的职责 | 不拥有的职责 |
 | --- | --- | --- |
 | projects/main | 板级入口、中断连接、调用启动和主循环 | 寄存器操作与领域算法 |
-| app 的 app、app_protocol、app_loader | 组装、前台调度、协议值转换、Loader 交接 | 底层算法与 MCU 寄存器 |
-| app 的 motor_state_machine | 每轴五态、事件判断、会话和功率许可 | 控制律、协议字节布局、厂商驱动 |
+| app 的 app、app_protocol、app_loader、app_motor_configuration、app_hardware_check | 组装、前台调度、协议值转换、电机配置提交、硬件检测与 Loader 交接 | 底层算法与 MCU 寄存器 |
+| app 的 motor_state_machine（核心/前台/标定） | 每轴五态、事件判断、会话、标定交接和功率许可 | 控制律、协议字节布局、厂商驱动 |
 | app 的 motor_axis、motor_calibration | 独立轴数据、快慢环调度、标定执行与保存 | 协议字节布局、厂商驱动 |
 | motor | 控制、测量、反馈、标定、保护等领域功能 | APP 调度实现和具体厂商依赖 |
 | communication | 接收、解包、通过约定接口交付业务、打包回复 | 直接访问 APP 运行私有对象或 Watch 入口 |
@@ -41,8 +41,8 @@ motor 和 parameters 不依赖 APP 实现。纯数学/PI 等计算模块不依�
 - 跨边界使用所属模块的明确接口，层内不增加没有语义的转发层。
 - 相邻源码与头按职责组织；不为未来功能建空目录、devices 包装、工厂或注册表。
 - BSP 公共头只暴露项目类型、能力、单位和时序，不暴露 HAL/SDK 类型、句柄、引脚或寄存器。
-- 各 MCU 直接实现同一 BSP 接口，硬件差异集中在板级资源与对应实现，
-  不将板型 #ifdef 散布到可移植算法。
+- 各 MCU 直接实现同一 BSP 接口，硬件差异集中在板级资源、firmware/config 能力宏与对应 BSP 实现，
+  不将裸板型 #ifdef 散布到可移植层。
 - 配置集中于 firmware/config；目标布局契约位于 shared/targets；
   不在多个层重复定义同一配置事实。
 - CubeMX 生成区手改限 USER CODE，资源变更核对 .ioc 与生成入口。

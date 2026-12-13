@@ -6,14 +6,16 @@
 | --- | --- | --- |
 | [app.h](app.h)、[app.c](app.c) | `App_Init` 装配轴、协议和 Loader，`App_Start` 启动通信，`App_Process` 推进前台；`app.h` 同时定义板级 `AppContext` | 启动、前台、监督 |
 | [motor_axis.h](motor_axis.h)、[motor_axis.c](motor_axis.c) | `SampleFast` 采样，`ControlFast` 执行控制或标定，`SupervisorTick` 监督，`OuterTick` 计算外环，`ProcessPositionPlan` 在前台建表 | ADC、监督、外环、前台 |
-| [motor_state_machine.c](motor_state_machine.c)、[motor_state_machine.h](motor_state_machine.h) | 在本轴处理状态事件、目标写入、外环输入与提交、反馈快照。公开入口统一使用 `MotorStateMachine_*` | 前台、ADC、监督与外环 |
-| [motor_calibration.h](motor_calibration.h)、[motor_calibration.c](motor_calibration.c) | `StepFast` 推进 LUT、电气零位或机械零位；`ProcessPublication` 处理停稳、发布、保存和失败 | ADC、停机前台 |
+| [motor_state_machine.c](motor_state_machine.c)、[motor_state_machine_foreground.c](motor_state_machine_foreground.c)、[motor_state_machine_calibration.c](motor_state_machine_calibration.c)、[motor_state_machine.h](motor_state_machine.h) | 实时五态迁移核心、前台请求与只读快照查询、标定准入与发布交接；非初始化主状态写入唯一收口于 `MotorStateMachine_Transition`，公开入口统一使用 `MotorStateMachine_*` | 前台、ADC、监督与外环 |
+| [motor_calibration.h](motor_calibration.h)、[motor_calibration.c](motor_calibration.c) | `StepFast` 推进 LUT、电气零位、机械零位或相电阻测量；`ProcessPublication` 处理停稳、发布、保存和失败 | ADC、停机前台 |
+| [app_motor_configuration.h](app_motor_configuration.h)、[app_motor_configuration.c](app_motor_configuration.c) | 电机轴配置准备、查询、激活与提交，绑定轴配置区并在关相边界写入 Flash | 前台 |
+| [app_hardware_check.h](app_hardware_check.h)、[app_hardware_check.c](app_hardware_check.c)、[app_hardware_check_stages.c](app_hardware_check_stages.c) | 实例持有的完整硬件检测：快环采样捕获、静态/动态阶段判定、协议回调与结果回读 | ADC、前台 |
 | [app_protocol.h](app_protocol.h)、[app_protocol.c](app_protocol.c) | `Init` 绑定本端点的请求和状态读取回调；108 查询或 124 回包各读一次所属轴的快照；目标重发记录属于本端点，STOP 按实际关相状态回复 | 前台 |
 | [app_loader.h](app_loader.h)、[app_loader.c](app_loader.c) | `Init/Process` 管理两板 LoaderApp 的停机票据、发送完成、超时复核和镜像确认 | 前台 |
 
 ## 镜像边界
 
-普通 G431 和 AT32F456 共享 app、motor_axis、motor_state_machine、motor_calibration、app_protocol 五个生产模块。每轴的状态、功率许可和目标读写都通过 `axis.state_machine`。各事件的提交时机见[五态主线](../../docs/architecture/motor_state_machine_v1.md)。普通 APP 没有应用看门狗。采样新鲜度、功率保护、STOP 和 Flash 事务仍由轴与 BSP 执行。
+普通 G431 和 AT32F456 共享 app、motor_axis、motor_state_machine（含前台与标定单元）、motor_calibration、app_motor_configuration、app_hardware_check、app_protocol 生产模块。每轴的状态、功率许可和目标读写都通过 `axis.state_machine`。各事件的提交时机见[五态主线](../../docs/architecture/motor_state_machine_v1.md)。普通 APP 没有应用看门狗。采样新鲜度、功率保护、STOP 和 Flash 事务仍由轴与 BSP 执行。
 
 独立 Loader 负责接收并写入升级镜像；配套 LoaderApp 通过 `YG_APP_LOADER_IMAGE` 编入 app_loader，保留停机交接、健康窗口、镜像确认和继承看门狗。STM32G431 和 AT32F456 均由目标清单生成配套 LoaderApp 工程。[Loader 说明](../../loader/README.md)
 

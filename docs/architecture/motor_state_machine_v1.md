@@ -198,15 +198,15 @@ APP 仍可提供故障查询与诊断，保持通信不代表故障已经恢复�
 CRC、激活/尝试标记及 5 s 确认期限。未确认镜像的喂狗仍要求严格健康，
 超出确认期限后停止喂狗，实际复位时刻取决于硬件看门狗。
 
-实际判断见[状态机健康接口](../../firmware/app/motor_state_machine.c)与
+实际判断见[状态机健康接口](../../firmware/app/motor_state_machine_foreground.c)与
 [APP 健康检查和确认](../../firmware/app/app_loader.c)。
 
 ## 从代码跟一条路径
 
-- 从 [motor_state_machine.c](../../firmware/app/motor_state_machine.c) 的 `transition_motor_state` 开始读。它按 RUN、CALIBRATE、COMPLETE、STOP、FAULT、CLEAR 处理实际事件。初始化之后的主状态写入全部在这里。`MotorStateMachine_NextState` 给出五态之间允许的转换。
+- 从 [motor_state_machine.c](../../firmware/app/motor_state_machine.c) 的 `MotorStateMachine_Transition` 开始读。它按 RUN、CALIBRATE、COMPLETE、STOP、FAULT、CLEAR 处理实际事件。初始化之后的主状态写入全部在这里。`MotorStateMachine_NextState` 给出五态之间允许的转换。
 - 启动请求登记后，外环批准本次启相，ADC 在 `BeginFastTick` 处理 RUN。STOP、标定保存成功后的 COMPLETE、首次 FAULT 共用关相和会话收尾。CLEAR 在关相和故障源恢复后才回空闲，若同时发生新故障则仍锁存 FAULT。
 - 每次 ADC 采样后，[MotorAxis_ControlFast](../../firmware/app/motor_axis.c) 先调用 `BeginFastTick` 检查故障和启相许可，再读取主状态。运行态执行 `MotorControl_Step`，可执行的标定态执行 `MotorCalibration_StepFast`。最后 `FinishFastTick` 接收本拍结果并检查新故障。
-- 前台在 [motor_state_machine.c](../../firmware/app/motor_state_machine.c) 校验目标并直接写本轴，也从本轴读取 CAN 反馈。外环在 `MotorStateMachine_CommitOuterResult` 直接写有效结果。ADC 单独复核启相条件。
+- 前台在 [motor_state_machine_foreground.c](../../firmware/app/motor_state_machine_foreground.c) 校验目标并直接写本轴，也从本轴读取 CAN 反馈与健康状态；标定准入与发布交接位于 [motor_state_machine_calibration.c](../../firmware/app/motor_state_machine_calibration.c)。外环在 `MotorStateMachine_CommitOuterResult` 直接写有效结果。ADC 单独复核启相条件。
 - 标定的停稳、LUT 安装和 Flash 保存见 [motor_calibration.c](../../firmware/app/motor_calibration.c)，线路状态和命令编号见[协议说明](../protocols/README.md)。除 Flash 事务外，这些交接不暂缓 ADC。
 
 ## Loader 下载与启动状态
@@ -250,7 +250,7 @@ Loader 先确认复位原因、功率关闭及链路条件。看门狗复位、�
 
 ## 相电阻检查
 
-完整硬件检测新增内部标定类型 PHASE_RESISTANCE。与其他有功率标定共用准入、ADC启相、STOP和故障关断；仅本检查允许BSP在零电流时选择AB、BC、CA双相，第三相上下桥均关闭。快环工作区归MotorCalibration；完成直接关相退出，不发布LUT、不写Flash。检查结果由板级检测在终态复制，失败不得进入动态。
+完整硬件检测新增内部标定类型 PHASE_RESISTANCE。与其他有功率标定共用准入、ADC启相、STOP和故障关断；仅本检查允许BSP在零电流时选择AB、BC、CA双相，第三相上下桥均关闭。快环工作区归MotorCalibration；完成直接关相退出，不发布LUT、不写Flash。检查结果由实例持有的[硬件检测模块](../../firmware/app/app_hardware_check.c)在终态复制，失败不得进入动态。
 
 ### 自由转子测阻
 

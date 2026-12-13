@@ -21,9 +21,9 @@ flowchart TD
 
 | 产品/目录 | 所有者与职责 |
 | --- | --- |
-| `firmware/app` | AppContext组装、状态机、MotorAxis、标定发布和Loader交接 |
+| `firmware/app` | AppContext组装、状态机（核心/前台/标定）、MotorAxis、标定发布、电机配置、硬件检测和Loader交接 |
 | `firmware/motor` | 控制律、传感器反馈、观测器、标定和保护算法 |
-| `firmware/communication` | 帧、队列、校验、编解码与绑定的业务回调 |
+| `firmware/communication` | 帧、队列、校验、编解码及拆分的电机/服务/引导命令处理 |
 | `firmware/parameters`、`config` | 默认值、校验、记录转换、板型及电机输入 |
 | `firmware/platform/bsp` | 统一公共接口及各MCU真实硬件操作 |
 | `loader` | 独立启动、下载、校验、激活和端口；不链接到APP |
@@ -65,7 +65,7 @@ AT32 APP的代码/数据/栈预算由链接输入约束；邮箱地址与大小�
 ## 硬件与控制边界
 
 BSP不拥有电机运行状态，控制算法不直接访问寄存器。板级main只接线公共硬件事件。
-共用控制、协议和参数实现不得散布板型分支；板间差异在配置、BSP与目标布局收敛。
+共用控制、协议、APP和参数实现不得散布裸板型分支；板间差异在 `firmware/config` 能力宏、BSP与目标布局收敛。
 控制链见[算法设计](motor_execution_core_v3.md)，硬件语义见[BSP](bsp_design_rules.md)，
 采样窗口及PWM装载见[时序设计](at32f456_pwm_adc_driver.md)。
 

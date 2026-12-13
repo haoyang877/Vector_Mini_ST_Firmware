@@ -7,7 +7,7 @@ from run_position_servo_tests import function_source
 def main() -> None:
     """用边界桩记录真实采样/控制阶段，不重写生产分支。"""
     args = arguments(__doc__)
-    production = (ROOT / "firmware/app/motor_axis.c").read_text(encoding="utf-8")
+    production = (ROOT / "firmware/app/axis/motor_axis.c").read_text(encoding="utf-8")
     source = (
         r"""
 #include <assert.h>

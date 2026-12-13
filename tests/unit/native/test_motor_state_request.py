@@ -56,7 +56,7 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     compiler = [args.cc] + (["cc"] if Path(args.cc).stem.lower() == "zig" else [])
     for board in (1, 2):
-        name, implementation = "core_protocol", "firmware/app/app_protocol.c"
+        name, implementation = "core_protocol", "firmware/app/protocol/app_protocol.c"
         executable = args.out / f"{name}_{board}.exe"
         command = (
             compiler

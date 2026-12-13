@@ -22,6 +22,9 @@ FIRMWARE_PORTABLE_LAYERS = {
     "parameters",
     "communication",
     "app",
+    "app_axis",
+    "app_protocol",
+    "app_diagnostics",
 }
 HARDWARE_HEADER = re.compile(r"^(?:stm32|gd32|at32|hc32|core_cm|cmsis|hal_|ll_)", re.I)
 

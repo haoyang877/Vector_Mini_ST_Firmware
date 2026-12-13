@@ -83,9 +83,21 @@ allows = ["motor_math", "platform_api", "motor", "parameters", "shared", "platfo
 paths = ["firmware/communication"]
 allows = ["platform_api", "motor", "parameters", "communication", "shared"]
 
+[architecture.layers.app_axis]
+paths = ["firmware/app/axis"]
+allows = ["motor_math", "platform_api", "motor", "parameters", "app_axis", "shared", "platform_config", "app_config"]
+
+[architecture.layers.app_protocol]
+paths = ["firmware/app/protocol"]
+allows = ["motor_math", "platform_api", "motor", "parameters", "communication", "app_axis", "app_protocol", "shared", "platform_config", "app_config"]
+
+[architecture.layers.app_diagnostics]
+paths = ["firmware/app/diagnostics"]
+allows = ["motor_math", "platform_api", "motor", "parameters", "communication", "app_axis", "app_diagnostics", "shared", "platform_config", "app_config"]
+
 [architecture.layers.app]
 paths = ["firmware/app"]
-allows = ["target_profile", "motor_math", "platform_api", "motor", "parameters", "communication", "app", "shared", "platform_config", "app_config"]
+allows = ["target_profile", "motor_math", "platform_api", "motor", "parameters", "communication", "app_axis", "app_protocol", "app_diagnostics", "app", "shared", "platform_config", "app_config"]
 
 [architecture.layers.platform_stm32]
 paths = ["firmware/platform/bsp/mcu/stm32g4"]
@@ -103,11 +115,11 @@ allows = []
 
 [architecture.layers.stm32_application]
 paths = ["projects/stm32g4/application"]
-allows = ["platform_interrupt_map", "platform_api", "app", "cubemx", "platform_config", "app_config", "communication"]
+allows = ["platform_interrupt_map", "platform_api", "app", "app_axis", "cubemx", "platform_config", "app_config", "communication"]
 
 [architecture.layers.at32_application]
 paths = ["projects/at32f456/application"]
-allows = ["at32_application", "platform_interrupt_map", "platform_api", "app", "app_config", "communication"]
+allows = ["at32_application", "platform_interrupt_map", "platform_api", "app", "app_axis", "app_diagnostics", "app_config", "communication"]
 
 [architecture.layers.at32_foundation]
 paths = ["tests/bench/at32f456"]

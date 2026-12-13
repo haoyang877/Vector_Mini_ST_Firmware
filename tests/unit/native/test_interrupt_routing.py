@@ -389,7 +389,7 @@ def main() -> None:
         [
             "-I",
             ROOT / "firmware/third_party/segger_rtt",
-            ROOT / "firmware/app/composition/app_rtt.c",
+            ROOT / "firmware/app/app_rtt.c",
             ROOT / "firmware/motor/feedback/linear_hall.c",
             ROOT / "firmware/motor/math/control_math.c",
         ],

@@ -21,9 +21,22 @@ MODULE_PREFIXES = {
 VALUE_HEADERS = {"hardware_check_state"}
 INTERNAL_HEADERS = {"app_hardware_check_internal", "motor_state_machine_internal"}
 SUBMODULE_UNITS = {
+    "app_rtt": "app",
     "app_hardware_check_stages": "app_hardware_check",
+    "motor_axis_parameters": "motor_axis",
     "motor_state_machine_foreground": "motor_state_machine",
     "motor_state_machine_calibration": "motor_state_machine",
+}
+
+MODULE_PATHS = {
+    "app": "app.h",
+    "app_loader": "app_loader.h",
+    "app_hardware_check": "diagnostics/app_hardware_check.h",
+    "app_protocol": "protocol/app_protocol.h",
+    "app_motor_configuration": "protocol/app_motor_configuration.h",
+    "motor_axis": "axis/motor_axis.h",
+    "motor_state_machine": "axis/motor_state_machine.h",
+    "motor_calibration": "axis/motor_calibration.h",
 }
 
 
@@ -58,38 +71,43 @@ class AppModuleContractTests(unittest.TestCase):
 
     def test_public_names_and_modules(self):
         self.assertEqual(
-            {p.stem for p in APP.glob("*.c")},
+            {p.stem for p in APP.rglob("*.c")},
             set(MODULE_PREFIXES) | set(SUBMODULE_UNITS),
         )
         self.assertEqual(
-            {p.stem for p in APP.glob("*.h")},
+            {p.stem for p in APP.rglob("*.h")},
             set(MODULE_PREFIXES) | VALUE_HEADERS | INTERNAL_HEADERS | {"motor_state"},
         )
-        state_types = (APP / "motor_state.h").read_text(encoding="utf-8")
+        state_types = (APP / "axis/motor_state.h").read_text(encoding="utf-8")
         self.assertNotRegex(state_types, r"(?m)^\s*#include|^\w+[ \t*]+\w+\s*\(")
         for name, prefix in MODULE_PREFIXES.items():
             with self.subTest(module=name):
-                source = (APP / f"{name}.h").read_text(encoding="utf-8")
+                source = (APP / MODULE_PATHS[name]).read_text(encoding="utf-8")
                 declarations = re.findall(r"^\w+[ \t*]+(\w+)\s*\(", source, re.MULTILINE)
                 public = [func for func in declarations if not func.startswith("RTT_")]
                 self.assertTrue(public)
                 self.assertTrue(all(func.startswith(prefix + "_") for func in public), public)
 
     def test_value_headers_only_declare_instance_storage(self):
-        """纯值类型头不增加运行模块、函数入口或静态状态；由轴维护区拥有实例。"""
-        owner = (APP / "motor_calibration.h").read_text(encoding="utf-8")
-        self.assertIn("HardwareCheckWorkspace hardware_check;", owner)
+        """纯值类型头不增加运行模块、函数入口或静态状态；轴核心不反向依赖诊断头。"""
+        calibration = (APP / "axis/motor_calibration.h").read_text(encoding="utf-8")
+        self.assertNotIn("hardware_check_state.h", calibration)
+        self.assertIn("maintenance_align;", calibration)
+        diagnostics = (APP / "diagnostics/app_hardware_check.h").read_text(encoding="utf-8")
+        self.assertIn("HardwareCheckWorkspace *workspace;", diagnostics)
         for name in VALUE_HEADERS:
-            text = (APP / f"{name}.h").read_text(encoding="utf-8")
+            text = (APP / f"diagnostics/{name}.h").read_text(encoding="utf-8")
             text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.DOTALL)
-            self.assertFalse((APP / f"{name}.c").exists())
+            self.assertFalse((APP / f"diagnostics/{name}.c").exists())
             self.assertNotRegex(text, r"\b(?:extern|static)\b")
             self.assertNotRegex(text, re.compile(r"^\w+[ \t*]+\w+\s*\(", re.MULTILINE), name)
             self.assertIn("} HardwareCheckWorkspace;", text)
 
     def test_module_state_is_instance_owned(self):
-        # C 函数体与函数声明均不匹配；检查文件级和函数内静态工作对象。
-        for path in APP.glob("*.c"):
+        # C 函数体与函数声明均不匹配；检查文件级和函数内静态工作对象（app_rtt 独占 RTT 上行缓冲）。
+        for path in APP.rglob("*.c"):
+            if path.name == "app_rtt.c":
+                continue
             text = path.read_text(encoding="utf-8")
             text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.DOTALL)
             self.assertNotRegex(
@@ -97,11 +115,8 @@ class AppModuleContractTests(unittest.TestCase):
             )
 
     def test_runtime_modules_do_not_import_composition(self):
-        for name in (
-            "motor_axis",
-            "motor_state_machine",
-            "motor_calibration",
-        ):
-            for path in APP.glob(f"{name}*.[ch]"):
-                text = path.read_text(encoding="utf-8")
-                self.assertNotRegex(text, r'#include\s+"(?:app(?:_\w+)?|yg_protocol)\.h"')
+        for path in (APP / "axis").rglob("*.[ch]"):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotRegex(
+                text, r'#include\s+"(?:app(?:_\w+)?|hardware_check_state|yg_protocol)\.h"'
+            )

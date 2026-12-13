@@ -18,10 +18,10 @@ def main() -> None:
     args = parser.parse_args()
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    axis = (ROOT / "firmware/app/motor_axis.c").read_text(encoding="utf-8")
+    axis = (ROOT / "firmware/app/axis/motor_axis.c").read_text(encoding="utf-8")
     sensing = (ROOT / "firmware/motor/sensing/motor_current.c").read_text(encoding="utf-8")
     algorithm = (ROOT / "firmware/motor/control/foc.c").read_text(encoding="utf-8")
-    calibration = (ROOT / "firmware/app/motor_calibration.c").read_text(encoding="utf-8")
+    calibration = (ROOT / "firmware/app/axis/motor_calibration.c").read_text(encoding="utf-8")
     feedback = (ROOT / "firmware/motor/feedback/encoder_feedback.c").read_text(encoding="utf-8")
     production = "#define FOC_MAX_MODULATION (0.95f * 0.866025403f)\n"
     production += function_source(feedback, "Encoder_IsOnline")

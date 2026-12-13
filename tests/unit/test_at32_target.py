@@ -85,7 +85,7 @@ class At32TargetTests(unittest.TestCase):
                     ["firmware/third_party/segger_rtt/SEGGER_RTT.c"],
                 )
                 self.assertIn(
-                    Path("firmware/app/composition/app_rtt.c"),
+                    Path("firmware/app/app_rtt.c"),
                     [path for path, _ in actual["00_App"]],
                 )
                 for setting in ("ToolsetNumber", "ToolsetName", "pCCUsed", "uAC6"):
@@ -98,9 +98,9 @@ class At32TargetTests(unittest.TestCase):
                             for path, options in actual[group]
                             if path
                             not in {
-                                Path("firmware/app/composition/app_rtt.c"),
-                                Path("firmware/app/app_hardware_check.c"),
-                                Path("firmware/app/app_hardware_check_stages.c"),
+                                Path("firmware/app/app_rtt.c"),
+                                Path("firmware/app/diagnostics/app_hardware_check.c"),
+                                Path("firmware/app/diagnostics/app_hardware_check_stages.c"),
                             }
                         ),
                         sorted(
@@ -205,9 +205,9 @@ class At32TargetTests(unittest.TestCase):
                     and path.as_posix()
                     not in {
                         "firmware/app/bus_current_feedback.c",
-                        "firmware/app/composition/app_rtt.c",  # 板级选择的调试通道。
-                        "firmware/app/app_hardware_check.c",  # AT32 板级硬件自检特性。
-                        "firmware/app/app_hardware_check_stages.c",  # AT32 板级硬件自检阶段实现。
+                        "firmware/app/app_rtt.c",  # 板级选择的调试通道。
+                        "firmware/app/diagnostics/app_hardware_check.c",  # AT32 板级硬件自检特性。
+                        "firmware/app/diagnostics/app_hardware_check_stages.c",  # AT32 板级硬件自检阶段实现。
                     }
                     and not path.as_posix().startswith("firmware/app/targets/")
                     and any(

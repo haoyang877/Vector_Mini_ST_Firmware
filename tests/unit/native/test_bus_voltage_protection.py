@@ -133,7 +133,7 @@ def main():
         )
         + "\n"
         + function_source(
-            (ROOT / "firmware/app/motor_state_machine.c").read_text(encoding="utf-8"),
+            (ROOT / "firmware/app/axis/motor_state_machine.c").read_text(encoding="utf-8"),
             "bus_voltage_within_operating_limits",
         )
         + CASES

@@ -62,7 +62,7 @@ Watch 全局符号只用于观测，不构成跨模块写接口。
 - 存储：基础参数和输出轴扩展分别校验 CRC，输出轴扩展还绑定基础记录 CRC。两者共用本轴 `record`，启动装载与停机写入串行复用。
 - 零偏：在关相 IDLE 累计本次启动的样本，再发布有效偏置。
 - 编码器：转子 LUT/零位位于 `configuration.device.encoder`；输出轴相位及 Hall 修正表各归本轴对应的反馈对象。
-- 标定：ADC 安装前台登记的有效 LUT；前台在最终提交前复核会话及数字关相，再调用绑定的写记录函数。结果依赖 BSP 写入和回读。[标定发布](../../firmware/app/motor_calibration.c)
+- 标定：ADC 安装前台登记的有效 LUT；前台在最终提交前复核会话及数字关相，再调用绑定的写记录函数。结果依赖 BSP 写入和回读。[标定发布](../../firmware/app/axis/motor_calibration.c)
 
 参数候选与LUT标定互斥复用6144字节工作区，候选不占用大型自动栈对象。
 
@@ -143,7 +143,7 @@ schema14/OEN3 的字节布局与旧关节修订的解释沿用现有契约。
 | OEN2 | 292 / 2580 B | 2576 | 有效成功表在 RAM 中从 128 点周期插值到 1024 点，包含末点回到首点的区间。 |
 | OEN3 | 2084 / 4372 B | 4368 | 成功表校验后按原 1024 点恢复。当前保存路径统一生成此格式。 |
 
-上电读取旧格式只恢复 RAM。下一次实际完成标定保存时，`ParameterRecord_StoreOutputEncoder` 生成 OEN3。零位、方向和相位依赖实际传动关系；如果减速比与当前轴不同，即使 CRC 正确也会拒绝恢复。[轴初始化](../../firmware/app/motor_axis.c) · [版本识别与兼容读取](../../firmware/parameters/parameter_record.c)
+上电读取旧格式只恢复 RAM。下一次实际完成标定保存时，`ParameterRecord_StoreOutputEncoder` 生成 OEN3。零位、方向和相位依赖实际传动关系；如果减速比与当前轴不同，即使 CRC 正确也会拒绝恢复。[轴初始化](../../firmware/app/axis/motor_axis.c) · [版本识别与兼容读取](../../firmware/parameters/parameter_record.c)
 
 ### 从 Flash 转储判读一次 OEN3
 
@@ -181,7 +181,7 @@ schema14/OEN3 的字节布局与旧关节修订的解释沿用现有契约。
 | 电流偏置 | 每次上电重新在关相 IDLE 采样；保存的兼容字段不能授予本次控制资格 | 供当前上电周期的电流测量与准入使用。 |
 | CAN 节点 | Loader 独立检查参数区是否可读、记录外形和节点编码，识别失败沿用救援节点 | 该检查不执行 APP 的整记录 CRC。G431 的坏 CRC 记录可能导致 APP 回退到节点 1，交接后 Loader 仍使用记录中的节点。 |
 
-装载顺序见[轴初始化](../../firmware/app/motor_axis.c)，兼容条件见[记录解码](../../firmware/parameters/parameter_record.c)，Loader 节点策略见[参数只读识别](../../loader/product/parameters.c)。
+装载顺序见[轴初始化](../../firmware/app/axis/motor_axis.c)，兼容条件见[记录解码](../../firmware/parameters/parameter_record.c)，Loader 节点策略见[参数只读识别](../../loader/product/parameters.c)。
 
 ## 标定保存与掉电边界
 

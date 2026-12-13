@@ -381,7 +381,7 @@ static void motion_cases(void)
         {
             /* 独立注入双向票数：40%边界拒绝，41%及原先不足2/3的64%通过。 */
             static const unsigned s_agreed[] = {39U, 40U, 41U, 64U};
-            HardwareCheckState *state = &s_axis.calibration.storage.hardware_check.state;
+            HardwareCheckState *state = s_hardware_check.state;
             for (unsigned leg = 0U; leg < 2U; ++leg)
             {
                 HardwareCheckAngleTrack *hall = &state->legs[leg][1];

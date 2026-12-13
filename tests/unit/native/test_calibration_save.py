@@ -8,7 +8,7 @@ from run_position_servo_tests import ROOT, function_source
 
 def fixture() -> str:
     """使用真实发布、记录编解码和 Hall 算法，仅替换生命周期与 Flash 边界。"""
-    axis = (ROOT / "firmware/app/motor_calibration.c").read_text(encoding="utf-8")
+    axis = (ROOT / "firmware/app/axis/motor_calibration.c").read_text(encoding="utf-8")
     golden = json.loads((ROOT / "tests/fixtures/protocol/hall_calibration_v1.json").read_text())
     vectors = "\n".join(
         f"static const uint8_t {name}[]={{" + ",".join(map(str, bytes.fromhex(golden[name]))) + "};"

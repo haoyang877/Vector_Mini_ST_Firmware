@@ -161,7 +161,7 @@ Type 127 检查使用独立的数据质量和阶段条件。运行告警允许�
 | 动态信号与换向 | 转子 CRC/状态有效，已装 Hall 原码在 95～4000，角度趋势有效，换向前满足静止判据 | 非法数据、错误换向或会话/模式/租约不匹配时中止本轮 |
 | 阶段总时限 | ARMED >3 s，RESISTANCE >25 s，DRIVING >8 s | 中止本轮并记录原因 |
 
-相电阻阶段执行上一节的 7 A 专用中止。动态驱动阶段由五项全局保护判断实测电流。Type 127 基础报告使用 `stage/items/directions`，相电阻子查询使用 `result/failure` 及开路、低阻、高阻等明细。排除原因并停止后，以当前 run_id 重新发起检查。存在轴故障时先完成轴清错。完整检查与动态结果判定沿用[硬件检查实现](../../firmware/app/app_hardware_check.c)。
+相电阻阶段执行上一节的 7 A 专用中止。动态驱动阶段由五项全局保护判断实测电流。Type 127 基础报告使用 `stage/items/directions`，相电阻子查询使用 `result/failure` 及开路、低阻、高阻等明细。排除原因并停止后，以当前 run_id 重新发起检查。存在轴故障时先完成轴清错。完整检查与动态结果判定沿用[硬件检查实现](../../firmware/app/diagnostics/app_hardware_check.c)。
 
 ## 运行职责
 
@@ -169,21 +169,21 @@ Type 127 检查使用独立的数据质量和阶段条件。运行告警允许�
 | --- | --- |
 | [`motor_sensing`](../../firmware/motor/sensing/motor_current.c) | ADC 偏置、相电流和母线测量 |
 | [`motor_fault`](../../firmware/motor/protection/motor_fault.c) | 故障锁存、各保护的触发和恢复计时，以及源恢复矩阵 |
-| [`motor_axis`](../../firmware/app/motor_axis.c) | 调度采样与保护，执行快速故障关断，向监督提供一致事实 |
-| [`motor_state_machine`](../../firmware/app/motor_state_machine.c) | 启停许可、故障锁存、清错及实际关相 |
+| [`motor_axis`](../../firmware/app/axis/motor_axis.c) | 调度采样与保护，执行快速故障关断，向监督提供一致事实 |
+| [`motor_state_machine`](../../firmware/app/axis/motor_state_machine.c) | 启停许可、故障锁存、清错及实际关相 |
 | [`BspPwm`](../../firmware/platform/bsp/include/bsp_pwm.h) | 功率关闭、启用与实际数字回读；寄存器实现位于各板PWM BSP |
 
 | 实现文件或入口 | 职责 |
 | --- | --- |
 | [`application_config.h`](../../firmware/config/application_config.h) | 集中定义物理量门限、触发/恢复时间和板型选择 |
 | [`motor_voltage.c`](../../firmware/motor/sensing/motor_voltage.c) | 电压换算与滤波初始化、无效值传播及恢复 |
-| [`motor_axis.c`](../../firmware/app/motor_axis.c) | 真实 ADC 快环与 10 ms NTC 路径分别构造电气、温度 `MotorProtectionSample`，调用统一 `MotorFault_Update`，协调无效样本与控制计算 |
+| [`motor_axis.c`](../../firmware/app/axis/motor_axis.c) | 真实 ADC 快环与 10 ms NTC 路径分别构造电气、温度 `MotorProtectionSample`，调用统一 `MotorFault_Update`，协调无效样本与控制计算 |
 | [`motor_fault.h`](../../firmware/motor/protection/motor_fault.h) 与 [`motor_fault.c`](../../firmware/motor/protection/motor_fault.c) | `MotorFault_Update` 按样本 `kind` 更新对应保护窗口，管理每源持续时间、锁存位图、恢复资格和原子首因报告 |
-| [`motor_state_machine.c`](../../firmware/app/motor_state_machine.c) | 真实关断、FAULT 收尾、启动准入、原子 CLEAR、告警采集和状态快照 |
+| [`motor_state_machine.c`](../../firmware/app/axis/motor_state_machine.c) | 真实关断、FAULT 收尾、启动准入、原子 CLEAR、告警采集和状态快照 |
 | [`main.c`](../../projects/at32f456/application/main.c) 与 [`motor_control.c`](../../firmware/motor/control/motor_control.c) | 外环派发与位置计划延期告警 |
-| [`app_protocol.c`](../../firmware/app/app_protocol.c) 与 [`yg_protocol.c`](../../firmware/communication/yg_protocol.c) | 校验首因、合并已锁存故障值，编码 108/124 故障、告警和测量有效位 |
+| [`app_protocol.c`](../../firmware/app/protocol/app_protocol.c) 与 [`yg_protocol.c`](../../firmware/communication/yg_protocol.c) | 校验首因、合并已锁存故障值，编码 108/124 故障、告警和测量有效位 |
 | [`app_loader.c`](../../firmware/app/app_loader.c) | 运行告警下的喂狗资格及独立镜像确认健康检查 |
-| [`phase_resistance.c`](../../firmware/motor/calibration/phase_resistance.c)、[`motor_calibration.c`](../../firmware/app/motor_calibration.c) | 专用辨识、标定失败、结果发布与保存 |
+| [`phase_resistance.c`](../../firmware/motor/calibration/phase_resistance.c)、[`motor_calibration.c`](../../firmware/app/axis/motor_calibration.c) | 专用辨识、标定失败、结果发布与保存 |
 
 现有状态和接口可满足该设计，扩展工作应优先复用以上所有者。`MotorFault_Report` 负责记录，实际 PWM 关闭由轴和状态机完成。故障状态落入 FAULT 与功率实际关闭属于两个可分别观察的事件。
 

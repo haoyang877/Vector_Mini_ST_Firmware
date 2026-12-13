@@ -63,7 +63,7 @@ java -jar path/to/plantuml.jar -charset UTF-8 -tsvg -o ../../../outputs/state-ma
 AT32F456 APP 的硬件检测由独立任务维护 `s_report.stage`，通过 Type127 显式启动和查询。
 它与每轴 `MotorStateMachine.state` 同时存在；电机 `SELF_TEST` 枚举仍为占位，
 不能据此判断硬件检测是否实现。当前 STM32G4 入口未注册该检测任务。
-[板端检测实现](../../firmware/app/app_hardware_check.c) ·
+[板端检测实现](../../firmware/app/diagnostics/app_hardware_check.c) ·
 [详细关联图](diagrams/hardware_check_state_machine.puml)
 
 ```mermaid
@@ -116,7 +116,7 @@ ADC 中断通过 `HardwareCheck_CaptureFast` 有界入队，前台通过 `Hardwa
 
 普通 START 要求无故障、无待处理启停或启动锁、已有数字关相确认、配置有效且已确认、采样有效、母线在允许范围、编码器在线。闭环模式还要求相应编码器标定标志齐全；位置模式额外核对当前角度的行程资格。受理后模式与 `start_pending` 可先更新，ADC 实际启相时才写入 RUNNING。
 
-标定准入按类型判断。LUT 和电零位使用功率许可，电零位要求已线性化；机械零位保持关相，执行时检查输出轴就绪。带 Hall 的 LUT 可在一个 `epoch` 内继续联合电零位。`epoch` 用于拒绝旧会话的外环或标定结果。逐项判定见 [MotorStateMachine_RequestStart / RequestCalibration](../../firmware/app/motor_state_machine.c)，线路值见[启停协议](../protocols/README.md#control)。
+标定准入按类型判断。LUT 和电零位使用功率许可，电零位要求已线性化；机械零位保持关相，执行时检查输出轴就绪。带 Hall 的 LUT 可在一个 `epoch` 内继续联合电零位。`epoch` 用于拒绝旧会话的外环或标定结果。逐项判定见 [MotorStateMachine_RequestStart / RequestCalibration](../../firmware/app/axis/motor_state_machine.c)，线路值见[启停协议](../protocols/README.md#control)。
 
 ### 各类请求的附加条件
 
@@ -130,7 +130,7 @@ ADC 中断通过 `HardwareCheck_CaptureFast` 有界入队，前台通过 `Hardwa
 | 160 电零位 | 有功率标定的通用条件，另外要求已有线性化标志 | ADC 复核后对齐，完成后先关相。 |
 | 160 机械零位 | 满足基础采样、轴配置、编码器及关相条件，快拍执行时输出轴反馈必须就绪 | 保持关相，生成机械零位并交给前台保存。 |
 
-请求遇已有故障可返回 FAULT，已有待启动或交接锁可返回 BUSY，状态、模式或资格不符可返回 DENIED。116 还区分非法字段与超范围值；被拒时保留原目标。完整次序见[准入、目标检查和状态迁移](../../firmware/app/motor_state_machine.c)。
+请求遇已有故障可返回 FAULT，已有待启动或交接锁可返回 BUSY，状态、模式或资格不符可返回 DENIED。116 还区分非法字段与超范围值；被拒时保留原目标。完整次序见[准入、目标检查和状态迁移](../../firmware/app/axis/motor_state_machine.c)。
 
 ## 启动与 STOP 相遇时的事件顺序
 
@@ -154,13 +154,13 @@ ADC 中断通过 `HardwareCheck_CaptureFast` 有界入队，前台通过 `Hardwa
 | `MOTOR_CALIBRATION_AWAITING_PUBLICATION` | 快拍任务已完成或 LUT 待发布，已执行关相；STM32G4 另须读回成功 | 前台准备候选。LUT 安装前由 ADC 检查原代际；最终保存前还核对原类型，防止同一 E 内的下一阶段误用上阶段候选。 |
 | `MOTOR_CALIBRATION_AWAITING_COMPLETION` | 当前会话保存成功 | 监督拍消费 COMPLETE。若 STOP 或故障抢先发生，按停止或故障路径收尾。 |
 
-带 Hall 的 LUT 有一段停稳等待。前台观察连续机械速度绝对值低于 1 rad/s 达 200 ms 后请求安装 LUT；在尚未满足停稳条件且等待达 6000 ms 时报告失败。ADC 安装成功后沿同一 E 转入联合电零位，待最终关相才保存整轴记录。Flash 写失败会报告存储故障。完整扫圈后记录 Hall 标定不合格原因、中途取消旧候选、存储失败是三条不同的退出路径。[标定发布实现](../../firmware/app/motor_calibration.c)
+带 Hall 的 LUT 有一段停稳等待。前台观察连续机械速度绝对值低于 1 rad/s 达 200 ms 后请求安装 LUT；在尚未满足停稳条件且等待达 6000 ms 时报告失败。ADC 安装成功后沿同一 E 转入联合电零位，待最终关相才保存整轴记录。Flash 写失败会报告存储故障。完整扫圈后记录 Hall 标定不合格原因、中途取消旧候选、存储失败是三条不同的退出路径。[标定发布实现](../../firmware/app/axis/motor_calibration.c)
 
 CLEAR 由前台执行，检查实际关相、配置、采样、标定空闲及故障源恢复。AT32 在短全中断临界区复核各锁存源恢复驻留与样本年龄，比较交换成功后清理已锁存窗口，尚未锁存的窗口继续。STM32G4 使用监督拍过流恢复和电压判据。两板会话代际耗尽均只限制新会话分配；真实故障仍可按条件清错，CLEAR 不解除代际限制。读回失败不再生成通用控制故障。详见[保护恢复事务](fault_protection.md#clear-事务)。
 
 ## 标定执行与结果发布
 
-两板 APP 的 160 请求支持编码器线性化、电气零位和机械零位。协议适配层把 kind 1、2、6 映射为内部标定类型；本轴状态机受理并建立会话后进入 CALIBRATION。受理回复中的 ticket 记录请求，持久化走以下路径。[标定命令](../protocols/README.md#parameters) · [命令映射](../../firmware/app/app_protocol.c)
+两板 APP 的 160 请求支持编码器线性化、电气零位和机械零位。协议适配层把 kind 1、2、6 映射为内部标定类型；本轴状态机受理并建立会话后进入 CALIBRATION。受理回复中的 ticket 记录请求，持久化走以下路径。[标定命令](../protocols/README.md#parameters) · [命令映射](../../firmware/app/protocol/app_protocol.c)
 
 | 上下文 | 所属模块 | 转交条件 |
 | --- | --- | --- |
@@ -169,7 +169,7 @@ CLEAR 由前台执行，检查实际关相、配置、采样、标定空闲及�
 | 停机前台 | `MotorCalibration_ProcessPublication` | 准备轴记录，在最终提交前检查原代际、标定类型、STOP、故障和实际关相，再写 Flash 并回读。写入失败锁存存储故障。 |
 | 监督拍 | `MotorStateMachine_SupervisorTick` | 保存成功后消费完成事件并回 IDLE。中途停机或故障会使旧候选失效。 |
 
-完整扫圈后的 Hall 候选不合格时，保留失败原因并保存诊断记录。中途取消走 STOP，不提交部分标定。在线参数 SAVE 与自动标定保存是两个独立入口，两者的协议准入与执行结果分别核对，不以标定自动保存代替 SAVE 命令的结果。[发布实现](../../firmware/app/motor_calibration.c) · [操作与判定](../guides/calibration_process.md) · [记录布局](../../firmware/parameters/README.md#storage)
+完整扫圈后的 Hall 候选不合格时，保留失败原因并保存诊断记录。中途取消走 STOP，不提交部分标定。在线参数 SAVE 与自动标定保存是两个独立入口，两者的协议准入与执行结果分别核对，不以标定自动保存代替 SAVE 命令的结果。[发布实现](../../firmware/app/axis/motor_calibration.c) · [操作与判定](../guides/calibration_process.md) · [记录布局](../../firmware/parameters/README.md#storage)
 
 ## 运行期健康与看门狗
 
@@ -198,16 +198,16 @@ APP 仍可提供故障查询与诊断，保持通信不代表故障已经恢复�
 CRC、激活/尝试标记及 5 s 确认期限。未确认镜像的喂狗仍要求严格健康，
 超出确认期限后停止喂狗，实际复位时刻取决于硬件看门狗。
 
-实际判断见[状态机健康接口](../../firmware/app/motor_state_machine_foreground.c)与
+实际判断见[状态机健康接口](../../firmware/app/axis/motor_state_machine_foreground.c)与
 [APP 健康检查和确认](../../firmware/app/app_loader.c)。
 
 ## 从代码跟一条路径
 
-- 从 [motor_state_machine.c](../../firmware/app/motor_state_machine.c) 的 `MotorStateMachine_Transition` 开始读。它按 RUN、CALIBRATE、COMPLETE、STOP、FAULT、CLEAR 处理实际事件。初始化之后的主状态写入全部在这里。`MotorStateMachine_NextState` 给出五态之间允许的转换。
+- 从 [motor_state_machine.c](../../firmware/app/axis/motor_state_machine.c) 的 `MotorStateMachine_Transition` 开始读。它按 RUN、CALIBRATE、COMPLETE、STOP、FAULT、CLEAR 处理实际事件。初始化之后的主状态写入全部在这里。`MotorStateMachine_NextState` 给出五态之间允许的转换。
 - 启动请求登记后，外环批准本次启相，ADC 在 `BeginFastTick` 处理 RUN。STOP、标定保存成功后的 COMPLETE、首次 FAULT 共用关相和会话收尾。CLEAR 在关相和故障源恢复后才回空闲，若同时发生新故障则仍锁存 FAULT。
-- 每次 ADC 采样后，[MotorAxis_ControlFast](../../firmware/app/motor_axis.c) 先调用 `BeginFastTick` 检查故障和启相许可，再读取主状态。运行态执行 `MotorControl_Step`，可执行的标定态执行 `MotorCalibration_StepFast`。最后 `FinishFastTick` 接收本拍结果并检查新故障。
-- 前台在 [motor_state_machine_foreground.c](../../firmware/app/motor_state_machine_foreground.c) 校验目标并直接写本轴，也从本轴读取 CAN 反馈与健康状态；标定准入与发布交接位于 [motor_state_machine_calibration.c](../../firmware/app/motor_state_machine_calibration.c)。外环在 `MotorStateMachine_CommitOuterResult` 直接写有效结果。ADC 单独复核启相条件。
-- 标定的停稳、LUT 安装和 Flash 保存见 [motor_calibration.c](../../firmware/app/motor_calibration.c)，线路状态和命令编号见[协议说明](../protocols/README.md)。除 Flash 事务外，这些交接不暂缓 ADC。
+- 每次 ADC 采样后，[MotorAxis_ControlFast](../../firmware/app/axis/motor_axis.c) 先调用 `BeginFastTick` 检查故障和启相许可，再读取主状态。运行态执行 `MotorControl_Step`，可执行的标定态执行 `MotorCalibration_StepFast`。最后 `FinishFastTick` 接收本拍结果并检查新故障。
+- 前台在 [motor_state_machine_foreground.c](../../firmware/app/axis/motor_state_machine_foreground.c) 校验目标并直接写本轴，也从本轴读取 CAN 反馈与健康状态；标定准入与发布交接位于 [motor_state_machine_calibration.c](../../firmware/app/axis/motor_state_machine_calibration.c)。外环在 `MotorStateMachine_CommitOuterResult` 直接写有效结果。ADC 单独复核启相条件。
+- 标定的停稳、LUT 安装和 Flash 保存见 [motor_calibration.c](../../firmware/app/axis/motor_calibration.c)，线路状态和命令编号见[协议说明](../protocols/README.md)。除 Flash 事务外，这些交接不暂缓 ADC。
 
 ## Loader 下载与启动状态
 
@@ -250,7 +250,7 @@ Loader 先确认复位原因、功率关闭及链路条件。看门狗复位、�
 
 ## 相电阻检查
 
-完整硬件检测新增内部标定类型 PHASE_RESISTANCE。与其他有功率标定共用准入、ADC启相、STOP和故障关断；仅本检查允许BSP在零电流时选择AB、BC、CA双相，第三相上下桥均关闭。快环工作区归MotorCalibration；完成直接关相退出，不发布LUT、不写Flash。检查结果由实例持有的[硬件检测模块](../../firmware/app/app_hardware_check.c)在终态复制，失败不得进入动态。
+完整硬件检测新增内部标定类型 PHASE_RESISTANCE。与其他有功率标定共用准入、ADC启相、STOP和故障关断；仅本检查允许BSP在零电流时选择AB、BC、CA双相，第三相上下桥均关闭。快环工作区归MotorCalibration；完成直接关相退出，不发布LUT、不写Flash。检查结果由实例持有的[硬件检测模块](../../firmware/app/diagnostics/app_hardware_check.c)在终态复制，失败不得进入动态。
 
 ### 自由转子测阻
 

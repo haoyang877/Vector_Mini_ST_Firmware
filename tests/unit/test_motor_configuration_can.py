@@ -17,7 +17,7 @@ class MotorConfigurationCanTest(unittest.TestCase):
         self.assertIsNotNone(compiler, "需要仓库锁定的 Zig 工具链")
         sources = [
             "tests/unit/native/motor_configuration_can_test.c",
-            "firmware/app/app_motor_configuration.c",
+            "firmware/app/protocol/app_motor_configuration.c",
             "firmware/parameters/parameter_record.c",
             "firmware/parameters/motor_axis_profile.c",
             "shared/checksum/crc32.c",

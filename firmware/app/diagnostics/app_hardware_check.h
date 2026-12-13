@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "motor_axis.h"
+#include "hardware_check_state.h"
 #include "yg_protocol.h"
 
 /**
@@ -13,6 +14,7 @@
 typedef struct
 {
     MotorAxis *axis;
+    HardwareCheckWorkspace *workspace;
     HardwareCheckState *state;
     ProtocolHardwareReport report;
     PhaseResistanceReport resistance;

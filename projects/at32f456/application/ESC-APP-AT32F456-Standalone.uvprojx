@@ -338,7 +338,7 @@
               <MiscControls>--diag_suppress=1 -DFIRMWARE_TARGET_AT32_OFF --preinclude ..\..\..\firmware\config\board_config.h</MiscControls>
               <Define>AT32F456CCU7,USE_STDPERIPH_DRIVER,BSP_BOARD=2U,AT32_KEIL_CALIBRATION=1</Define>
               <Undefine></Undefine>
-              <IncludePath>.;..\..\..\firmware\third_party\segger_rtt;..\..\..\firmware\platform\bsp\mcu\at32f456;..\..\..\firmware\platform\bsp\include;..\..\..\firmware\app;..\..\..\firmware\motor\math;..\..\..\firmware\communication;..\..\..\shared\checksum;..\..\..\shared\protocol;..\..\..\shared\boot;..\..\..\shared\image;..\..\..\shared\targets;..\..\..\firmware\motor;..\..\..\firmware\motor\control;..\..\..\firmware\config;..\..\..\firmware\motor\sensing;..\..\..\firmware\motor\calibration;..\..\..\firmware\motor\feedback;..\..\..\firmware\motor\protection;..\..\..\firmware\parameters;..\..\..\firmware\platform\sdk\at32f45x\drivers\inc;..\..\..\firmware\platform\sdk\at32f45x\cmsis\core;..\..\..\firmware\platform\sdk\at32f45x\cmsis\device;..\..\..\firmware\platform\bsp</IncludePath>
+              <IncludePath>.;..\..\..\firmware\third_party\segger_rtt;..\..\..\firmware\platform\bsp\mcu\at32f456;..\..\..\firmware\platform\bsp\include;..\..\..\firmware\app;..\..\..\firmware\app\axis;..\..\..\firmware\app\protocol;..\..\..\firmware\app\diagnostics;..\..\..\firmware\motor\math;..\..\..\firmware\communication;..\..\..\shared\checksum;..\..\..\shared\protocol;..\..\..\shared\boot;..\..\..\shared\image;..\..\..\shared\targets;..\..\..\firmware\motor;..\..\..\firmware\motor\control;..\..\..\firmware\config;..\..\..\firmware\motor\sensing;..\..\..\firmware\motor\calibration;..\..\..\firmware\motor\feedback;..\..\..\firmware\motor\protection;..\..\..\firmware\parameters;..\..\..\firmware\platform\sdk\at32f45x\drivers\inc;..\..\..\firmware\platform\sdk\at32f45x\cmsis\core;..\..\..\firmware\platform\sdk\at32f45x\cmsis\device;..\..\..\firmware\platform\bsp</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -390,22 +390,22 @@
             <File>
               <FileName>app_rtt.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\composition\app_rtt.c</FilePath>
+              <FilePath>..\..\..\firmware\app\app_rtt.c</FilePath>
             </File>
             <File>
               <FileName>app_hardware_check.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\app_hardware_check.c</FilePath>
+              <FilePath>..\..\..\firmware\app\diagnostics\app_hardware_check.c</FilePath>
             </File>
             <File>
               <FileName>app_hardware_check_stages.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\app_hardware_check_stages.c</FilePath>
+              <FilePath>..\..\..\firmware\app\diagnostics\app_hardware_check_stages.c</FilePath>
             </File>
             <File>
               <FileName>motor_axis.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\motor_axis.c</FilePath>
+              <FilePath>..\..\..\firmware\app\axis\motor_axis.c</FilePath>
               <FileOption>
                 <CommonProperty>
                   <UseCPPCompiler>2</UseCPPCompiler>
@@ -459,9 +459,14 @@
               </FileOption>
             </File>
             <File>
+              <FileName>motor_axis_parameters.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\..\firmware\app\axis\motor_axis_parameters.c</FilePath>
+            </File>
+            <File>
               <FileName>motor_calibration.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\motor_calibration.c</FilePath>
+              <FilePath>..\..\..\firmware\app\axis\motor_calibration.c</FilePath>
               <FileOption>
                 <CommonProperty>
                   <UseCPPCompiler>2</UseCPPCompiler>
@@ -517,7 +522,7 @@
             <File>
               <FileName>motor_state_machine.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\motor_state_machine.c</FilePath>
+              <FilePath>..\..\..\firmware\app\axis\motor_state_machine.c</FilePath>
               <FileOption>
                 <CommonProperty>
                   <UseCPPCompiler>2</UseCPPCompiler>
@@ -573,7 +578,7 @@
             <File>
               <FileName>motor_state_machine_foreground.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\motor_state_machine_foreground.c</FilePath>
+              <FilePath>..\..\..\firmware\app\axis\motor_state_machine_foreground.c</FilePath>
               <FileOption>
                 <CommonProperty>
                   <UseCPPCompiler>2</UseCPPCompiler>
@@ -629,7 +634,7 @@
             <File>
               <FileName>motor_state_machine_calibration.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\motor_state_machine_calibration.c</FilePath>
+              <FilePath>..\..\..\firmware\app\axis\motor_state_machine_calibration.c</FilePath>
               <FileOption>
                 <CommonProperty>
                   <UseCPPCompiler>2</UseCPPCompiler>
@@ -685,7 +690,7 @@
             <File>
               <FileName>app_protocol.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\app_protocol.c</FilePath>
+              <FilePath>..\..\..\firmware\app\protocol\app_protocol.c</FilePath>
               <FileOption>
                 <CommonProperty>
                   <UseCPPCompiler>2</UseCPPCompiler>
@@ -741,7 +746,7 @@
             <File>
               <FileName>app_motor_configuration.c</FileName>
               <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\app_motor_configuration.c</FilePath>
+              <FilePath>..\..\..\firmware\app\protocol\app_motor_configuration.c</FilePath>
               <FileOption>
                 <CommonProperty>
                   <UseCPPCompiler>2</UseCPPCompiler>

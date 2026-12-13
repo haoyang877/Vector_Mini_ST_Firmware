@@ -8,7 +8,7 @@
 | LoaderApp | 同一套电机业务，另绑定 56 停机交接和 57 镜像确认 | 56 的 READY 回复物理发送完成后才可复位；57 成功后读取身份页确认启动标记 |
 | Loader | 1 查询身份，50–55 下载、校验、激活及中止 | 54 成功回包后还需激活、复位试运行及新 APP 的 57 确认 |
 
-依据 [yg_protocol.h](../../firmware/communication/yg_protocol.h)、[yg_protocol.c](../../firmware/communication/yg_protocol.c)、[APP 适配](../../firmware/app/app_protocol.c)及[Loader](../../loader/runtime/main.c)。
+依据 [yg_protocol.h](../../firmware/communication/yg_protocol.h)、[yg_protocol.c](../../firmware/communication/yg_protocol.c)、[APP 适配](../../firmware/app/protocol/app_protocol.c)及[Loader](../../loader/runtime/main.c)。
 命令和应答字段中的多字节整数采用小端序。升级包内的 manifest 和镜像描述符采用大端序。表中偏移从各自 payload 的第 0 字节算起。
 
 ## 如何判读一次请求
@@ -231,7 +231,7 @@ STOP、故障、复位清除权限；普通后续会话采用原轴策略。扫�
 | delta 为 1–32767 | 作为新目标，继续检查当前运行态、模式和限值；只有通过后才替换最近已接受记录。 |
 | delta 为 32768–65535 | 判为旧序号，返回 DENIED。例：S=65535、R=1 的差值是 2，属于向前推进。 |
 
-START、STOP、标定票据和 Loader 分片各有各自的处理规则。116 的判定来自[目标适配函数](../../firmware/app/app_protocol.c)。
+START、STOP、标定票据和 Loader 分片各有各自的处理规则。116 的判定来自[目标适配函数](../../firmware/app/protocol/app_protocol.c)。
 
 <a id="feedback"></a>
 ## 电机反馈（108 / 124）

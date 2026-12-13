@@ -60,7 +60,7 @@ void AppHardwareCheck_CaptureFast(AppHardwareCheck *check)
         }
     }
     BspSystem_MemoryBarrier();
-    axis->calibration.storage.hardware_check.queue[write % HARDWARE_CHECK_QUEUE_SIZE] = value;
+    check->workspace->queue[write % HARDWARE_CHECK_QUEUE_SIZE] = value;
     BspSystem_MemoryBarrier();
     check->write_index = write + 1U;
 }
@@ -463,8 +463,12 @@ read_resistance(void *context, uint32_t expected_run, ProtocolHardwareResistance
 
 ProtocolHardwareCheck AppHardwareCheck_Bind(AppHardwareCheck *check, MotorAxis *axis)
 {
+    typedef char hardware_check_workspace_fits
+        [sizeof(HardwareCheckWorkspace) <= sizeof(axis->calibration.storage) ? 1 : -1];
+    (void)sizeof(hardware_check_workspace_fits);
     check->axis = axis;
-    check->state = &axis->calibration.storage.hardware_check.state;
+    check->workspace = (HardwareCheckWorkspace *)(void *)&axis->calibration.storage;
+    check->state = &check->workspace->state;
     memcpy(check->limits, s_default_limits, sizeof(check->limits));
     return (ProtocolHardwareCheck){.context = check,
                                    .handle = handle_request,
@@ -692,8 +696,8 @@ void AppHardwareCheck_Process(AppHardwareCheck *check)
     BspSystem_MemoryBarrier();
     while (check->read_index != end && check->capturing)
     {
-        HardwareCheckSample sample = axis->calibration.storage.hardware_check
-                                         .queue[check->read_index % HARDWARE_CHECK_QUEUE_SIZE];
+        HardwareCheckSample sample =
+            check->workspace->queue[check->read_index % HARDWARE_CHECK_QUEUE_SIZE];
         BspSystem_MemoryBarrier();
         ++check->read_index;
         consume_sample(check, &sample);

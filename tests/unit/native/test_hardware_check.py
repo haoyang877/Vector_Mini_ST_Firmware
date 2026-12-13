@@ -35,8 +35,8 @@ def main():
         2,
         [
             "-DFIRMWARE_TARGET_AT32_OFF",
-            ROOT / "firmware/app/app_hardware_check.c",
-            ROOT / "firmware/app/app_hardware_check_stages.c",
+            ROOT / "firmware/app/diagnostics/app_hardware_check.c",
+            ROOT / "firmware/app/diagnostics/app_hardware_check_stages.c",
             ROOT / "firmware/motor/feedback/linear_hall.c",
             ROOT / "firmware/motor/math/control_math.c",
             ROOT / "firmware/communication/yg_protocol.c",

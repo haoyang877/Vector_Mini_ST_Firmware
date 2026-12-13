@@ -22,6 +22,8 @@ def main() -> None:
         ROOT / "tests/unit/native/motor_state_machine_integration_test.c",
         ROOT / "tests/unit/native/motor_state_machine_test.c",
         ROOT / "firmware/app/motor_state_machine.c",
+        ROOT / "firmware/app/motor_state_machine_foreground.c",
+        ROOT / "firmware/app/motor_state_machine_calibration.c",
         ROOT / "firmware/motor/protection/motor_fault.c",
         ROOT / "firmware/app/app_protocol.c",
         ROOT / "firmware/motor/math/scaled_integer.c",

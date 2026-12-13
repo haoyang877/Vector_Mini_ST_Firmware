@@ -264,11 +264,11 @@ static void check_motor_axis_speed(void)
     exchange.request.payload = target;
     exchange.request.payload_length = sizeof(target);
     endpoint.device.capabilities.features &= ~PROTOCOL_FEATURE_MOTOR_AXIS_SPEED;
-    assert(handle_target_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleTarget(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_BAD_FIELD &&
            s_target_calls == before);
     endpoint.device.capabilities.features |= PROTOCOL_FEATURE_MOTOR_AXIS_SPEED;
-    assert(handle_target_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleTarget(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_OK &&
            s_target_calls == before + 1U && s_last_target.speed_rad_s == 209.44f);
     printf("VECTOR motor_axis_target_v1 ");
@@ -281,7 +281,7 @@ static void check_motor_axis_speed(void)
     memcpy(conflicting, target, sizeof(target));
     conflicting[1] = 0U;
     exchange.request.payload = conflicting;
-    assert(handle_target_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleTarget(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_BAD_FIELD &&
            s_target_calls == before + 1U);
 }

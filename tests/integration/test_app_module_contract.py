@@ -19,6 +19,12 @@ MODULE_PREFIXES = {
 
 
 VALUE_HEADERS = {"hardware_check_state"}
+INTERNAL_HEADERS = {"app_hardware_check_internal", "motor_state_machine_internal"}
+SUBMODULE_UNITS = {
+    "app_hardware_check_stages": "app_hardware_check",
+    "motor_state_machine_foreground": "motor_state_machine",
+    "motor_state_machine_calibration": "motor_state_machine",
+}
 
 
 class AppModuleContractTests(unittest.TestCase):
@@ -53,11 +59,11 @@ class AppModuleContractTests(unittest.TestCase):
     def test_public_names_and_modules(self):
         self.assertEqual(
             {p.stem for p in APP.glob("*.c")},
-            set(MODULE_PREFIXES),
+            set(MODULE_PREFIXES) | set(SUBMODULE_UNITS),
         )
         self.assertEqual(
             {p.stem for p in APP.glob("*.h")},
-            set(MODULE_PREFIXES) | VALUE_HEADERS | {"motor_state"},
+            set(MODULE_PREFIXES) | VALUE_HEADERS | INTERNAL_HEADERS | {"motor_state"},
         )
         state_types = (APP / "motor_state.h").read_text(encoding="utf-8")
         self.assertNotRegex(state_types, r"(?m)^\s*#include|^\w+[ \t*]+\w+\s*\(")
@@ -96,6 +102,6 @@ class AppModuleContractTests(unittest.TestCase):
             "motor_state_machine",
             "motor_calibration",
         ):
-            for path in APP.glob(f"{name}.[ch]"):
+            for path in APP.glob(f"{name}*.[ch]"):
                 text = path.read_text(encoding="utf-8")
                 self.assertNotRegex(text, r'#include\s+"(?:app(?:_\w+)?|yg_protocol)\.h"')

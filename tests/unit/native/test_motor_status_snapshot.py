@@ -14,7 +14,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=ROOT / "outputs/motor_status_snapshot")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    source = (ROOT / "firmware/app/motor_state_machine.c").read_text(encoding="utf-8")
+    source = (ROOT / "firmware/app/motor_state_machine_foreground.c").read_text(encoding="utf-8")
     feedback = (ROOT / "firmware/motor/feedback/encoder_feedback.c").read_text(encoding="utf-8")
     functions = function_source(feedback, "Encoder_IsOnline") + "\n"
     functions += "\n".join(

@@ -1508,7 +1508,7 @@ static void test_host_position_session(void)
                                              .destination_node = 1U,
                                              .payload = start,
                                              .payload_length = sizeof(start)}};
-    assert(handle_start_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStart(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_ACCEPTED);
     assert(motor.host_position_unlimited && motor.position_target_rad == 8.0f);
     tick();
@@ -1519,7 +1519,7 @@ static void test_host_position_session(void)
     ProtocolExchange query = {.request = {.message_type = PROTOCOL_GET_MOTOR_STATE,
                                           .source_node = PROTOCOL_MASTER_ID,
                                           .destination_node = 1U}};
-    assert(handle_motor_status_query(&endpoint, &query) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &query) == YG_PROTOCOL_OK);
     ProtocolCommand renew = {.renewal_counter = 1U};
     ProtocolReply renewed = {0};
     endpoint.motor.renew(endpoint.motor.context, &renew, &renewed);
@@ -1528,7 +1528,7 @@ static void test_host_position_session(void)
     tick();
     assert(machine.state == MOTOR_STATE_RUNNING && motor.host_position_unlimited);
     query.request.source_node = 9U;
-    assert(handle_motor_status_query(&endpoint, &query) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &query) == YG_PROTOCOL_OK);
     s_now_ms = 900U;
     tick();
     assert(phases_disabled && machine.state == MOTOR_STATE_FAULT);

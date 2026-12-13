@@ -359,7 +359,7 @@ static void print_fault_feedback(const char *name, uint32_t bits)
     ProtocolExchange exchange = {.request = {.source_node = PROTOCOL_MASTER_ID,
                                              .destination_node = 1U,
                                              .message_type = PROTOCOL_GET_MOTOR_STATE}};
-    assert(handle_motor_status_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(exchange.reply.length == 45U && exchange.reply.data[43] == state);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_OK);
     assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) == bits);
@@ -371,7 +371,7 @@ static void print_fault_feedback(const char *name, uint32_t bits)
     exchange.request.sequence = 0x1234U;
     exchange.request.payload_length = sizeof(target);
     exchange.request.payload = target;
-    assert(handle_target_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_HandleTarget(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == result);
     assert(endpoint.messages.feedback_pending);
     assert(queue_pending_feedback(&endpoint) == YG_PROTOCOL_OK);

@@ -17,7 +17,7 @@
 #include "can_bitrate.h"
 #if defined(YG_APP_LOADER_IMAGE) && YG_APP_LOADER_IMAGE
 #include "loader_target.h"
-#elif defined(APP_TARGET_AT32_F456) && APP_TARGET_AT32_F456
+#elif APP_USE_BRINGUP_TARGET_PROFILE
 #include "at32f456_bringup.h"
 #else
 #include "vector_mini_st_g431.h"
@@ -189,7 +189,7 @@ void App_Init(AppContext *app)
 #endif
     app->communication_ready =
         Protocol_Init(&app->endpoint, app->axis.configuration.device.node_id);
-#if BSP_BOARD == BSP_BOARD_AT32F456
+#if BSP_ENABLED_CAN_BITRATE_CONFIG
     if (app->communication_ready &&
         app->axis.configuration.device.can_bitrate_profile != CAN_BITRATE_DEFAULT_PROFILE)
     {

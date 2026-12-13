@@ -58,21 +58,22 @@ void MotorAxis_Init(MotorAxis *axis)
     if (axis->hardware->read_record(&axis->calibration.storage.record,
                                     sizeof(axis->calibration.storage.record)) == BSP_OK)
     {
-        Param_Download(&axis->calibration.storage.record.motor,
-                       sizeof(axis->calibration.storage.record.motor),
-                       &axis->configuration);
+        ParameterRecord_Download(&axis->calibration.storage.record.motor,
+                                 sizeof(axis->calibration.storage.record.motor),
+                                 &axis->configuration);
         axis->parameters.stored_record_crc = axis->calibration.storage.record.motor.record_crc32;
     }
     else
     {
-        Param_Return_Default(&axis->configuration);
+        ParameterRecord_ApplyDefaults(&axis->configuration);
     }
 #if BSP_ENABLED_LINEAR_HALL
     LinearHall_Init(&axis->linear_hall);
     if (axis->configuration.configuration_source == MOTOR_CONFIGURATION_STORED &&
         MotorAxisPreset_HasLinearHall(axis->configuration.preset))
     {
-        Param_RestoreLinearHall(&axis->calibration.storage.record.motor, &axis->linear_hall);
+        ParameterRecord_RestoreLinearHall(&axis->calibration.storage.record.motor,
+                                          &axis->linear_hall);
     }
 #endif
     float ratio =
@@ -90,7 +91,7 @@ void MotorAxis_Init(MotorAxis *axis)
     bool output_record_valid = false;
     if (axis->configuration.configuration_source == MOTOR_CONFIGURATION_STORED)
     {
-        output_record_valid = Param_RestoreOutputEncoder(
+        output_record_valid = ParameterRecord_RestoreOutputEncoder(
             &axis->calibration.storage.record, &axis->output_encoder, &axis->linear_hall);
     }
     axis->parameters.revision = 1U;
@@ -574,14 +575,15 @@ static bool maintenance_storage_available(const MotorAxis *axis)
 
 static void pack_axis_record(MotorAxis *axis)
 {
-    Param_Upload(&axis->calibration.storage.record.motor, &axis->configuration);
+    ParameterRecord_Upload(&axis->calibration.storage.record.motor, &axis->configuration);
 #if BSP_ENABLED_LINEAR_HALL
     if (MotorAxisPreset_HasLinearHall(axis->configuration.preset))
     {
-        Param_StoreLinearHall(&axis->calibration.storage.record.motor, &axis->linear_hall);
+        ParameterRecord_StoreLinearHall(&axis->calibration.storage.record.motor,
+                                        &axis->linear_hall);
     }
 #endif
-    Param_StoreOutputEncoder(
+    ParameterRecord_StoreOutputEncoder(
         &axis->calibration.storage.record, &axis->output_encoder, &axis->linear_hall);
 }
 
@@ -664,8 +666,10 @@ MotorAxis_ReadParameter(MotorAxis *axis, uint8_t id, bool saved, ParameterValue 
             return PARAMETER_WRONG_STATE;
         }
         pack_axis_record(axis);
-        *value = make_readonly_u32(
-            id, axis->parameters.revision, Param_CoordinateCrc(&axis->calibration.storage.record));
+        *value =
+            make_readonly_u32(id,
+                              axis->parameters.revision,
+                              ParameterRecord_CoordinateCrc(&axis->calibration.storage.record));
         return PARAMETER_OK;
     }
     if (!saved)
@@ -683,9 +687,9 @@ MotorAxis_ReadParameter(MotorAxis *axis, uint8_t id, bool saved, ParameterValue 
     }
     MotorConfiguration *stored = &axis->calibration.workspace.parameters;
     memset(stored, 0, sizeof(*stored));
-    Param_Download(&axis->calibration.storage.record.motor,
-                   sizeof(axis->calibration.storage.record.motor),
-                   stored);
+    ParameterRecord_Download(&axis->calibration.storage.record.motor,
+                             sizeof(axis->calibration.storage.record.motor),
+                             stored);
     if (stored->configuration_source != MOTOR_CONFIGURATION_STORED)
     {
         return PARAMETER_PERSIST_FAILED;
@@ -702,9 +706,10 @@ MotorAxis_ReadParameter(MotorAxis *axis, uint8_t id, bool saved, ParameterValue 
         {
             return PARAMETER_PERSIST_FAILED;
         }
-        *value = make_readonly_u32(id,
-                                   axis->parameters.saved_revision,
-                                   Param_CoordinateCrc(&axis->calibration.storage.record));
+        *value =
+            make_readonly_u32(id,
+                              axis->parameters.saved_revision,
+                              ParameterRecord_CoordinateCrc(&axis->calibration.storage.record));
         return PARAMETER_OK;
     }
     return ParameterValue_Read(stored, axis->parameters.saved_revision, id, value);
@@ -729,11 +734,11 @@ ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *axis, uint32_t expec
     if (axis->configuration.preset != NULL)
     {
         const MotorAxisProfile *profile = &axis->configuration.application.axis_profile;
-        if (!Param_CreateAxis(axis->configuration.device.node_id,
-                              profile->minimum_position_rad,
-                              profile->maximum_position_rad,
-                              profile->maximum_speed_rad_s,
-                              defaults))
+        if (!ParameterRecord_CreateAxis(axis->configuration.device.node_id,
+                                        profile->minimum_position_rad,
+                                        profile->maximum_position_rad,
+                                        profile->maximum_speed_rad_s,
+                                        defaults))
         {
             axis->state_machine.parameters_updating = false;
             return PARAMETER_INVALID_ARGUMENT;
@@ -741,7 +746,7 @@ ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *axis, uint32_t expec
     }
     else
     {
-        Param_Return_Default(defaults);
+        ParameterRecord_ApplyDefaults(defaults);
     }
     /* 仅控制调参恢复默认。传感器标定、装配几何和模型身份原样保留。 */
     MotorApplicationConfig *app = &axis->configuration.application;

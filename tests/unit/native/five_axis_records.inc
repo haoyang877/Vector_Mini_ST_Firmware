@@ -7,7 +7,7 @@ static void check_bitrate(const InterfaceParam *original)
     MotorConfiguration cfg;
     ParameterValue read;
     ParameterWriteRequest write = {.parameter_id = 0x71, .value_type = PARAMETER_VALUE_U32};
-    Param_Download(original, sizeof(*original), &cfg);
+    ParameterRecord_Download(original, sizeof(*original), &cfg);
     assert(cfg.device.can_bitrate_profile == 11U);
     assert(ParameterValue_Read(&cfg, 1, 0x71, &read) == PARAMETER_OK);
     assert(read.raw_value == ((1000UL << 16U) | 5000U));
@@ -21,13 +21,13 @@ static void check_bitrate(const InterfaceParam *original)
             assert(ParameterValue_Read(&cfg, 2, 0x71, &read) == PARAMETER_OK);
             assert(read.raw_value == write.raw_value && read.access == 3 && read.value_type == 2);
             uint8_t profile = cfg.device.can_bitrate_profile;
-            Param_Upload(&record, &cfg);
+            ParameterRecord_Upload(&record, &cfg);
             assert(record.can_bitrate_record == (profile == 11U ? 0U : 0x43420100U | profile));
             memcpy(parameter_flash, &record, sizeof(record));
             assert(LoaderParameters_ReadBitrate(YI_PARAMS_RAW11) == profile);
             assert(LoaderParameters_ReadBitrate(YI_PARAMS_BLANK) == 11U);
             assert(LoaderParameters_ReadBitrate(YI_PARAMS_UNSAFE) == 11U);
-            Param_Download(&record, sizeof(record), &cfg);
+            ParameterRecord_Download(&record, sizeof(record), &cfg);
             assert(cfg.device.can_bitrate_profile == profile);
             assert(cfg.device.node_id == original->node_id);
         }
@@ -43,26 +43,26 @@ static void check_bitrate(const InterfaceParam *original)
     for (unsigned id = 0; id < 12; ++id)
     {
         record.can_bitrate_record = 0x43420100U | id;
-        record.record_crc32 = Param_RecordCrc(&record);
+        record.record_crc32 = ParameterRecord_RecordCrc(&record);
         memcpy(parameter_flash, &record, sizeof(record));
-        Param_Download(&record, sizeof(record), &cfg);
+        ParameterRecord_Download(&record, sizeof(record), &cfg);
         assert(cfg.device.can_bitrate_profile == id);
         assert(LoaderParameters_ReadBitrate(YI_PARAMS_RAW11) == id);
     }
     record.can_bitrate_record = 0x43420100U; /* 显式 500K/2M 也必须通过基础 CRC。 */
-    record.record_crc32 = Param_RecordCrc(&record) ^ 1U;
+    record.record_crc32 = ParameterRecord_RecordCrc(&record) ^ 1U;
     memcpy(parameter_flash, &record, sizeof(record));
     assert(LoaderParameters_ReadBitrate(YI_PARAMS_RAW11) == 11U);
-    Param_Download(&record, sizeof(record), &cfg);
+    ParameterRecord_Download(&record, sizeof(record), &cfg);
     assert(cfg.device.can_bitrate_profile == 11U);
     const uint32_t legacy[] = {0U, 0xFFFFFFFFU, 0x4342010CU, 0x43420201U};
     for (unsigned i = 0; i < sizeof(legacy)/sizeof(legacy[0]); ++i)
     {
         record.can_bitrate_record = legacy[i];
-        record.record_crc32 = Param_RecordCrc(&record);
+        record.record_crc32 = ParameterRecord_RecordCrc(&record);
         memcpy(parameter_flash, &record, sizeof(record));
         assert(LoaderParameters_ReadBitrate(YI_PARAMS_RAW11) == 11U);
-        Param_Download(&record, sizeof(record), &cfg);
+        ParameterRecord_Download(&record, sizeof(record), &cfg);
         assert(cfg.device.can_bitrate_profile == 11U && cfg.device.node_id == original->node_id);
     }
 }
@@ -73,7 +73,7 @@ int main(void)
     const MotorJointType roles[] = {MOTOR_JOINT_WHEEL_LEFT, MOTOR_JOINT_WHEEL_RIGHT,
                                     MOTOR_JOINT_ROLL, MOTOR_JOINT_PITCH, MOTOR_JOINT_YAW, MOTOR_JOINT_LIFT};
     InterfaceParam record;
-    Param_Return_Default(&configuration);
+    ParameterRecord_ApplyDefaults(&configuration);
     assert(configuration.device.node_id == UINT8_MAX && !configuration.configuration_confirmed);
     for (unsigned node = 3; node <= 8; ++node)
     {
@@ -81,18 +81,18 @@ int main(void)
         bool continuous = node <= 7;
         bool unrestricted = continuous || MOTOR_DEBUG_JOINT_NO_TRAVEL_LIMITS ||
                             MOTOR_DEBUG_PITCH_NO_TRAVEL_LIMITS;
-        assert(Param_CreateAxis(node, continuous ? 0 : -1, continuous ? 0 : 1, .5f, &configuration));
-        Param_Upload(&record, &configuration);
+        assert(ParameterRecord_CreateAxis(node, continuous ? 0 : -1, continuous ? 0 : 1, .5f, &configuration));
+        ParameterRecord_Upload(&record, &configuration);
         assert(record.record_crc32 == five_axis_crc[node - 3]);
         check_bitrate(&record);
         configuration.configuration_confirmed = true;
         configuration.device.encoder.calib_flag = ENC_CALIB_ALL;
         configuration.device.encoder.linearization_lut_q15[71] = -42;
-        Param_Upload(&record, &configuration);
+        ParameterRecord_Upload(&record, &configuration);
         record.current_limit_a = 10;
         record.calibration_current_a = 10;
-        record.record_crc32 = Param_RecordCrc(&record);
-        Param_Download(&record, sizeof(record), &configuration);
+        record.record_crc32 = ParameterRecord_RecordCrc(&record);
+        ParameterRecord_Download(&record, sizeof(record), &configuration);
         const MotorAxisPreset *p = configuration.preset;
         assert(configuration.configuration_confirmed && p && p->node_id == node);
         assert(strcmp(p->model_name, ht ? "HT8115-4" : pitch_parameters ? "YQ-5740" : "YQ-5708") == 0);
@@ -119,8 +119,8 @@ int main(void)
             assert(fabsf(p->control.deceleration_rad_s2 / ratio - 2.094395102f) < 1e-6f);
             MotorConfiguration full;
             const float travel = continuous ? 0.0f : 1.0f;
-            assert(Param_CreateAxis(node, -travel, travel, output_limit * ratio, &full));
-            assert(!Param_CreateAxis(node, -travel, travel, (output_limit + 0.001f) * ratio, &full));
+            assert(ParameterRecord_CreateAxis(node, -travel, travel, output_limit * ratio, &full));
+            assert(!ParameterRecord_CreateAxis(node, -travel, travel, (output_limit + 0.001f) * ratio, &full));
         }
         assert(configuration.application.speed_kp == (node == 5 ? .55f : ht ? .05f : .048f));
         assert(configuration.application.speed_ki == (node == 5 ? 2.5f : .5f));
@@ -133,10 +133,10 @@ int main(void)
             old.cascade_pos_kd = 2.0f;
             old.speed_kp = .5f;
             old.speed_ki = 1.f;
-            old.record_crc32 = Param_RecordCrc(&old);
+            old.record_crc32 = ParameterRecord_RecordCrc(&old);
             InterfaceParam unchanged = old;
             MotorConfiguration migrated;
-            Param_Download(&old, sizeof(old), &migrated);
+            ParameterRecord_Download(&old, sizeof(old), &migrated);
             assert(migrated.application.speed_kp == .55f && migrated.application.speed_ki == 2.5f);
             assert(migrated.application.cascade_position_kp == 16.0f);
             assert(migrated.application.cascade_position_kd == 1.6f);
@@ -148,15 +148,15 @@ int main(void)
             old.speed_ki = .5f;
             old.cascade_pos_kp = 17.0f;
             old.cascade_pos_kd = 2.0f;
-            old.record_crc32 = Param_RecordCrc(&old);
-            Param_Download(&old, sizeof(old), &migrated);
+            old.record_crc32 = ParameterRecord_RecordCrc(&old);
+            ParameterRecord_Download(&old, sizeof(old), &migrated);
             assert(migrated.application.speed_kp == .55f && migrated.application.speed_ki == 2.5f);
             assert(migrated.application.cascade_position_kp == 17.0f);
             assert(migrated.application.cascade_position_kd == 2.0f);
             old.speed_kp = .7f;
             old.speed_ki = 2.5f;
-            old.record_crc32 = Param_RecordCrc(&old);
-            Param_Download(&old, sizeof(old), &migrated);
+            old.record_crc32 = ParameterRecord_RecordCrc(&old);
+            ParameterRecord_Download(&old, sizeof(old), &migrated);
             assert(migrated.application.speed_kp == .7f && migrated.application.speed_ki == 2.5f);
         }
         /* 标定使用独立增益；调整标定PI不能改动运行速度PI。 */
@@ -186,8 +186,8 @@ int main(void)
             InterfaceParam narrow = record;
             narrow.speed_limit_rad_s = limit;
             narrow.position_maximum_speed_rad_s = limit;
-            narrow.record_crc32 = Param_RecordCrc(&narrow);
-            Param_Download(&narrow, sizeof(narrow), &cfg);
+            narrow.record_crc32 = ParameterRecord_RecordCrc(&narrow);
+            ParameterRecord_Download(&narrow, sizeof(narrow), &cfg);
             assert(cfg.application.speed_limit_rad_s == limit);
             assert(cfg.application.position_maximum_speed_rad_s == .5f);
             if (node == 6 || node == 7)
@@ -198,9 +198,9 @@ int main(void)
                 old.position_maximum_speed_rad_s = 300.0f;
                 old.current_limit_a = 3.0f;
                 old.axis_profile.crc32 = Crc32_Compute(&old.axis_profile, offsetof(MotorAxisProfile, crc32), 0);
-                old.record_crc32 = Param_RecordCrc(&old);
+                old.record_crc32 = ParameterRecord_RecordCrc(&old);
                 InterfaceParam unchanged = old;
-                Param_Download(&old, sizeof(old), &cfg);
+                ParameterRecord_Download(&old, sizeof(old), &cfg);
                 assert(cfg.configuration_confirmed && cfg.application.axis_profile_valid);
                 assert(cfg.application.axis_profile.maximum_speed_rad_s == limit);
                 assert(cfg.application.speed_limit_rad_s == limit);
@@ -224,9 +224,9 @@ int main(void)
             old.cascade_pos_kp = old.cascade_pos_kd = 0;
             old.current_limit_a = 3;
             old.speed_acceleration_rad_s2 = old.speed_deceleration_rad_s2 = 1.0f;
-            old.record_crc32 = Param_RecordCrc(&old);
+            old.record_crc32 = ParameterRecord_RecordCrc(&old);
             MotorConfiguration replay;
-            Param_Download(&old, sizeof(old), &replay);
+            ParameterRecord_Download(&old, sizeof(old), &replay);
             assert(replay.application.cascade_position_kp == 2.0f);
             assert(replay.application.current_limit_a == 3);
             assert(replay.application.speed_acceleration_rad_s2 == 1.0f);
@@ -237,11 +237,11 @@ int main(void)
             old.axis_profile.minimum_position_rad = -1.0f;
             old.axis_profile.maximum_position_rad = 1.0f;
             old.axis_profile.crc32 = Crc32_Compute(&old.axis_profile, offsetof(MotorAxisProfile, crc32), 0);
-            old.record_crc32 = Param_RecordCrc(&old);
+            old.record_crc32 = ParameterRecord_RecordCrc(&old);
             InterfaceParam unchanged = old;
             MotorConfiguration restored;
-            assert(!Param_CreateAxis(node, -1, 1, .5f, &restored));
-            Param_Download(&old, sizeof(old), &restored);
+            assert(!ParameterRecord_CreateAxis(node, -1, 1, .5f, &restored));
+            ParameterRecord_Download(&old, sizeof(old), &restored);
             const MotorAxisProfile *axis = &restored.application.axis_profile;
             assert(restored.configuration_confirmed && restored.application.axis_profile_valid);
             assert(axis->minimum_position_rad == 0 && axis->maximum_position_rad == 0);
@@ -255,7 +255,7 @@ int main(void)
             assert(fabsf(p->output_travel_limit_rad - 30.0f * 0.01745329252f) < 1e-6f);
             const float limit = p->output_travel_limit_rad * p->gear_ratio;
             MotorConfiguration full;
-            assert(Param_CreateAxis(node, -limit, limit, .5f, &full));
+            assert(ParameterRecord_CreateAxis(node, -limit, limit, .5f, &full));
             const MotorAxisProfile *axis = &full.application.axis_profile;
             assert(MotorAxisProfile_AllowsPosition(axis, true, 0, limit));
             assert(MotorAxisProfile_AllowsPosition(axis, true, 0, -limit));
@@ -267,46 +267,46 @@ int main(void)
             old.axis_profile.minimum_position_rad = -21.949001f;
             old.axis_profile.maximum_position_rad = pitch_parameters ? 19.939001f : 1.0f;
             old.axis_profile.crc32 = Crc32_Compute(&old.axis_profile, offsetof(MotorAxisProfile, crc32), 0);
-            old.record_crc32 = Param_RecordCrc(&old);
-            Param_Download(&old, sizeof(old), &full);
+            old.record_crc32 = ParameterRecord_RecordCrc(&old);
+            ParameterRecord_Download(&old, sizeof(old), &full);
             assert(full.configuration_confirmed && full.application.axis_profile_valid);
             assert(axis->minimum_position_rad == fmaxf(old.axis_profile.minimum_position_rad, -limit));
             assert(axis->maximum_position_rad == fminf(old.axis_profile.maximum_position_rad, limit));
             assert(axis->crc32 == Crc32_Compute(axis, offsetof(MotorAxisProfile, crc32), 0));
             assert(full.device.encoder.calib_flag == ENC_CALIB_ALL && full.device.encoder.linearization_lut_q15[71] == -42);
             old.axis_profile.crc32 ^= 1;
-            old.record_crc32 = Param_RecordCrc(&old);
-            Param_Download(&old, sizeof(old), &full);
+            old.record_crc32 = ParameterRecord_RecordCrc(&old);
+            ParameterRecord_Download(&old, sizeof(old), &full);
             assert(full.preset == NULL);
             old.axis_profile.minimum_position_rad = limit;
             old.axis_profile.maximum_position_rad = limit + 1.0f;
             old.axis_profile.crc32 = Crc32_Compute(&old.axis_profile, offsetof(MotorAxisProfile, crc32), 0);
-            old.record_crc32 = Param_RecordCrc(&old);
-            Param_Download(&old, sizeof(old), &full);
+            old.record_crc32 = ParameterRecord_RecordCrc(&old);
+            ParameterRecord_Download(&old, sizeof(old), &full);
             assert(full.preset == NULL);
-            assert(!Param_CreateAxis(node, -limit, limit + 0.001f, .5f, &full));
+            assert(!ParameterRecord_CreateAxis(node, -limit, limit + 0.001f, .5f, &full));
         }
         printf("node %u role %s iq PI %.4f/%.2f speed PI %.4f/%.2f run/cal %.1f/%.1f A\n",
                node, MotorJointType_Name(p->joint), configuration.model.iq_kp, configuration.model.iq_ki,
                configuration.application.speed_kp, configuration.application.speed_ki,
                configuration.application.current_limit_a, configuration.model.calibration_current_a);
         record.node_id = node == 7 ? 3 : node+1;
-        record.record_crc32 = Param_RecordCrc(&record);
-        Param_Download(&record, sizeof(record), &configuration);
+        record.record_crc32 = ParameterRecord_RecordCrc(&record);
+        ParameterRecord_Download(&record, sizeof(record), &configuration);
         assert(!configuration.configuration_confirmed && !configuration.preset);
         assert(configuration.device.node_id == UINT8_MAX && !configuration.device.encoder.calib_flag);
         record.node_id = node;
         record.motor_pole_pairs += 1;
-        record.record_crc32 = Param_RecordCrc(&record);
-        Param_Download(&record, sizeof(record), &configuration);
+        record.record_crc32 = ParameterRecord_RecordCrc(&record);
+        ParameterRecord_Download(&record, sizeof(record), &configuration);
         assert(!configuration.preset);
     }
     memset(&record.axis_profile, 0, sizeof(record.axis_profile));
-    record.record_crc32 = Param_RecordCrc(&record);
-    Param_Download(&record, sizeof(record), &configuration);
+    record.record_crc32 = ParameterRecord_RecordCrc(&record);
+    ParameterRecord_Download(&record, sizeof(record), &configuration);
     assert(!configuration.preset);
     record.record_crc32 ^= 1;
-    Param_Download(&record, sizeof(record), &configuration);
+    ParameterRecord_Download(&record, sizeof(record), &configuration);
     assert(!configuration.preset && !configuration.configuration_confirmed);
     puts("PASS six-axis record matrix, limits, mismatches and reboot");
     return 0;

@@ -244,7 +244,7 @@ static uint32_t build_hall_lut(const OutputEncoderCalib *cal,
 }
 
 /* AT32 关相后的标定发布/诊断优先节省 Flash；前面的采样与位置更新保持原优化。 */
-#if defined(__CC_ARM) && defined(BSP_BOARD_AT32F456) && (BSP_BOARD == BSP_BOARD_AT32F456)
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
 #pragma push
 #pragma O2
 #pragma Ospace
@@ -390,6 +390,6 @@ void OutputEncoder_CalibHallDiagnostic(const OutputEncoderCalib *cal,
     hall->val = value;
 }
 
-#if defined(__CC_ARM) && defined(BSP_BOARD_AT32F456) && (BSP_BOARD == BSP_BOARD_AT32F456)
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
 #pragma pop
 #endif

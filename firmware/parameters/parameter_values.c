@@ -226,7 +226,7 @@ ParameterStatus ParameterValue_Read(const MotorConfiguration *configuration,
             candidate.raw_value = configuration->configuration_confirmed ? 1U : 0U;
             candidate.access |= PARAMETER_ACCESS_WRITE_IDLE;
             break;
-#if BSP_BOARD == BSP_BOARD_AT32F456
+#if BSP_ENABLED_CAN_BITRATE_CONFIG
         case 0x71U:
             candidate.raw_value = CanBitrate_Value(configuration->device.can_bitrate_profile);
             candidate.access |= PARAMETER_ACCESS_WRITE_IDLE;
@@ -305,7 +305,7 @@ bool ParameterValue_MatchesRequest(const MotorConfiguration *configuration,
 {
     if (request->parameter_id == CAN_BITRATE_PARAMETER_ID)
     {
-        return BSP_BOARD == BSP_BOARD_AT32F456 && request->value_type == PARAMETER_VALUE_U32 &&
+        return BSP_ENABLED_CAN_BITRATE_CONFIG && request->value_type == PARAMETER_VALUE_U32 &&
                request->raw_value == CanBitrate_Value(configuration->device.can_bitrate_profile);
     }
     if (request->parameter_id == 0x4DU || request->parameter_id == 0x68U)
@@ -369,7 +369,7 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
         return PARAMETER_INVALID_ARGUMENT;
     }
     uint8_t id = request->parameter_id;
-    if (BSP_BOARD == BSP_BOARD_AT32F456 && id == CAN_BITRATE_PARAMETER_ID)
+    if (BSP_ENABLED_CAN_BITRATE_CONFIG && id == CAN_BITRATE_PARAMETER_ID)
     {
         if (request->value_type != PARAMETER_VALUE_U32)
         {

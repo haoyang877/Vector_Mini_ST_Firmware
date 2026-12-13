@@ -29,7 +29,7 @@ Lift 保持输出轴 30 rad/s 的固件上限。已配设备的活动速度限�
 | 来源 | 典型字段 | 何时生效 |
 | --- | --- | --- |
 | 板级编译配置 | 采样电阻、放大倍数、通道、时钟；快慢环分频 | 工程通过 `BSP_BOARD` 选择实现。单位换算由板级资源决定。[配置目录](../../firmware/config/README.md) |
-| 电机与应用默认值 | 极对数、R/L、磁链、PI、限流和速度包络 | `Param_Return_Default` 组装默认值。有效记录经 `Param_Download` 装载；AT32 产品轴还须匹配节点、AXS2 角色及电气模型。[参数装配](../../firmware/parameters/parameter_record.c) |
+| 电机与应用默认值 | 极对数、R/L、磁链、PI、限流和速度包络 | `ParameterRecord_ApplyDefaults` 组装默认值。有效记录经 `ParameterRecord_Download` 装载；AT32 产品轴还须匹配节点、AXS2 角色及电气模型。[参数装配](../../firmware/parameters/parameter_record.c) |
 | 设备标定 | 转子 LUT、方向、电零位、机械零位、输出轴与 Hall 系数 | 在线标定在原会话关相发布；重启从有效记录恢复。电流偏置每次上电重新采集。[存储与兼容](../../firmware/parameters/README.md#storage) |
 | 生产身份与运行数据 | SN、电机类型、芯片 UID；控制目标、PI 积分、动态反馈 | 身份页与芯片 UID 由设备信息查询上报。目标、积分和实时采样仅属于运行实例，读写权限见下文。 |
 
@@ -46,11 +46,11 @@ Lift 保持输出轴 30 rad/s 的固件上限。已配设备的活动速度限�
 | 步骤 | 执行者 | 数据如何变化 |
 | --- | --- | --- |
 | 选定装配对象 | 工装按 node 查 `MotorAxisPreset` | 当前工作树节点 3/4 为左右轮、5 为 ROLL、6 为 PITCH、7 为 YAW。节点决定核对哪套预设，记录还须匹配 AXS2 轴角色和电气模型。 |
-| 填写限值 | `make_axis_record` → `Param_CreateAxis` | 若输入选择输出轴单位，工具先乘减速比，换为电机轴单位。创建关节行程和速度包络，按板级限值和轴预设约束电流与前馈电流。 |
-| 生成可装载记录 | 工装 → `Param_Upload` → `Param_Download` | 工具编码一份 2288 B 基础记录，按固件路径重新解码，核对预设、节点与确认位，再输出文件。首次工装记录可以没有 OEN3；完整整轴记录由后续标定保存形成。 |
-| 恢复运行配置 | 板端 `MotorAxis_Init` → `Param_Download` | 校验基础字段，将目标轴预设和持久字段装配为活动配置，再尝试恢复输出扩展。本次电流零偏仍从上电采样建立。 |
+| 填写限值 | `make_axis_record` → `ParameterRecord_CreateAxis` | 若输入选择输出轴单位，工具先乘减速比，换为电机轴单位。创建关节行程和速度包络，按板级限值和轴预设约束电流与前馈电流。 |
+| 生成可装载记录 | 工装 → `ParameterRecord_Upload` → `ParameterRecord_Download` | 工具编码一份 2288 B 基础记录，按固件路径重新解码，核对预设、节点与确认位，再输出文件。首次工装记录可以没有 OEN3；完整整轴记录由后续标定保存形成。 |
+| 恢复运行配置 | 板端 `MotorAxis_Init` → `ParameterRecord_Download` | 校验基础字段，将目标轴预设和持久字段装配为活动配置，再尝试恢复输出扩展。本次电流零偏仍从上电采样建立。 |
 
-例如 PITCH 的减速比为 40:1。工装选输出轴单位并给出 1 rad/s 时，向 `Param_CreateAxis` 传入的是 40 rad/s 电机轴限值。这个数值需通过预设上限检查。协议 116 的速度目标使用电机轴 mrad/s；要请求同一个速度，载荷字段应为 40000。位置方向和输出零位的恢复另由 OEN3 处理。此例用于核对单位换算和限制来源，不代表一次运动请求已经获准。[工装转换](../../tools/build/make_axis_record.c) · [预设与物理包络](../../firmware/parameters/motor_axis_profile.c) · [116 线路单位](../protocols/README.md#control)
+例如 PITCH 的减速比为 40:1。工装选输出轴单位并给出 1 rad/s 时，向 `ParameterRecord_CreateAxis` 传入的是 40 rad/s 电机轴限值。这个数值需通过预设上限检查。协议 116 的速度目标使用电机轴 mrad/s；要请求同一个速度，载荷字段应为 40000。位置方向和输出零位的恢复另由 OEN3 处理。此例用于核对单位换算和限制来源，不代表一次运动请求已经获准。[工装转换](../../tools/build/make_axis_record.c) · [预设与物理包络](../../firmware/parameters/motor_axis_profile.c) · [116 线路单位](../protocols/README.md#control)
 
 ### 运行时的读写权限
 
@@ -58,7 +58,7 @@ MotorAxis 单份持有配置和运行对象。生命周期借用配置只读视�
 控制算法显式接收配置及输出对象；通信仅调用绑定服务，不取得可写对象地址。
 Watch 全局符号只用于观测，不构成跨模块写接口。
 
-- 启动：BspFlash_Read → Param_Download；记录无效则 Param_Return_Default。
+- 启动：BspFlash_Read → ParameterRecord_Download；记录无效则 ParameterRecord_ApplyDefaults。
 - 存储：基础参数和输出轴扩展分别校验 CRC，输出轴扩展还绑定基础记录 CRC。两者共用本轴 `record`，启动装载与停机写入串行复用。
 - 零偏：在关相 IDLE 累计本次启动的样本，再发布有效偏置。
 - 编码器：转子 LUT/零位位于 `configuration.device.encoder`；输出轴相位及 Hall 修正表各归本轴对应的反馈对象。
@@ -125,8 +125,8 @@ Flash 地址    页内布局（地址向下递增）
 ## Roll 运行增益默认迁移
 
 Roll 产品预设的速度 Kp/Ki 为 0.55/2.5，位置 Kp/Kd 为 16/1.6。
-`Param_CreateAxis` 按预设创建。对已匹配 Roll 角色和型号的旧记录，
-`Param_Download` 将速度 0.05/0.5 或 0.5/1.0、位置 8/2 分别认作历史默认组合并在 RAM 更新。
+`ParameterRecord_CreateAxis` 按预设创建。对已匹配 Roll 角色和型号的旧记录，
+`ParameterRecord_Download` 将速度 0.05/0.5 或 0.5/1.0、位置 8/2 分别认作历史默认组合并在 RAM 更新。
 其他已保存增益继续使用各自的记录值，例如高角度整定的速度 Kp 0.70。
 
 启动保留编码器 LUT、机械零位及 5 A 标定电流。显式保存或成功标定保存时才写入运行增益。
@@ -143,7 +143,7 @@ schema14/OEN3 的字节布局与旧关节修订的解释沿用现有契约。
 | OEN2 | 292 / 2580 B | 2576 | 有效成功表在 RAM 中从 128 点周期插值到 1024 点，包含末点回到首点的区间。 |
 | OEN3 | 2084 / 4372 B | 4368 | 成功表校验后按原 1024 点恢复。当前保存路径统一生成此格式。 |
 
-上电读取旧格式只恢复 RAM。下一次实际完成标定保存时，`Param_StoreOutputEncoder` 生成 OEN3。零位、方向和相位依赖实际传动关系；如果减速比与当前轴不同，即使 CRC 正确也会拒绝恢复。[轴初始化](../../firmware/app/motor_axis.c) · [版本识别与兼容读取](../../firmware/parameters/parameter_record.c)
+上电读取旧格式只恢复 RAM。下一次实际完成标定保存时，`ParameterRecord_StoreOutputEncoder` 生成 OEN3。零位、方向和相位依赖实际传动关系；如果减速比与当前轴不同，即使 CRC 正确也会拒绝恢复。[轴初始化](../../firmware/app/motor_axis.c) · [版本识别与兼容读取](../../firmware/parameters/parameter_record.c)
 
 ### 从 Flash 转储判读一次 OEN3
 
@@ -165,9 +165,9 @@ schema14/OEN3 的字节布局与旧关节修订的解释沿用现有契约。
 
 检查 `g_app.axis.configuration` 时，应同时读取 `configuration_source`、`configuration_confirmed` 和 `application.axis_profile_valid`。来源说明哪条装载路径产生了活动对象，确认位说明保存的配置是否仍适用于当前采样比例，轴配置有效性参与运动准入。单看记录 CRC 或来源字段无法判断是否能启相。
 
-| 装载时读到的事实 | `Param_Download` 的处理 | 调试时优先核对 |
+| 装载时读到的事实 | `ParameterRecord_Download` 的处理 | 调试时优先核对 |
 | --- | --- | --- |
-| magic 和 schema 都是擦除值 | 返回默认配置，来源为 DEFAULTS | 参数区是否为空。另有硬件读取失败路径也会调用 `Param_Return_Default`，看到 DEFAULTS 时仍须区分读取结果。 |
+| magic 和 schema 都是擦除值 | 返回默认配置，来源为 DEFAULTS | 参数区是否为空。另有硬件读取失败路径也会调用 `ParameterRecord_ApplyDefaults`，看到 DEFAULTS 时仍须区分读取结果。 |
 | magic/schema 不匹配且非空；或 AT32 预设、轴角色、电气模型不匹配 | 回退默认值并标记 UNSUPPORTED | 固件和记录是否配套，节点、AXS2 修订、极对数、R/L 与磁链是否匹配。 |
 | 长度或基础 CRC 错；节点非法；最终配置校验失败 | 回退默认值并标记 CORRUPT | 先验证基础段，再核对字段合法性。此时没有持久基础配置可供 OEN 扩展绑定。 |
 | 基础记录与轴匹配，但采样分流值已变 | 标定电流和活动电流限值按当前配置重新取值，再受预设上限约束。若最终配置合法，来源仍可为 STORED，确认位置为 false | 比较记录的 `current_sense_shunt_milliohm` 和板级分流值。旧模型确认不能直接授权变更后的电流尺度。 |
@@ -176,7 +176,7 @@ schema14/OEN3 的字节布局与旧关节修订的解释沿用现有契约。
 
 | 记录或输入 | APP 的处理 | 生效范围 |
 | --- | --- | --- |
-| 基础参数 | `MotorAxis_Init` 读取整轴记录，`Param_Download` 校验 schema14、magic、CRC、节点和字段；AT32 产品轴还要核对预设与 AXS2 身份 | 装载有效活动配置。读取失败或基础记录被拒绝时应用默认配置，运行准入仍按本轴条件判断。 |
+| 基础参数 | `MotorAxis_Init` 读取整轴记录，`ParameterRecord_Download` 校验 schema14、magic、CRC、节点和字段；AT32 产品轴还要核对预设与 AXS2 身份 | 装载有效活动配置。读取失败或基础记录被拒绝时应用默认配置，运行准入仍按本轴条件判断。 |
 | Hall 与输出轴扩展 | 基础记录成功装载后，按本轴预设恢复 Hall 系数，并尝试恢复输出轴扩展；检查扩展版本、CRC、与基础记录的绑定及值域 | 接受兼容的 OEN1/OEN2/OEN3。无效扩展保留初始化所得的输出轴状态，基础记录单独生效。 |
 | 电流偏置 | 每次上电重新在关相 IDLE 采样；保存的兼容字段不能授予本次控制资格 | 供当前上电周期的电流测量与准入使用。 |
 | CAN 节点 | Loader 独立检查参数区是否可读、记录外形和节点编码，识别失败沿用救援节点 | 该检查不执行 APP 的整记录 CRC。G431 的坏 CRC 记录可能导致 APP 回退到节点 1，交接后 Loader 仍使用记录中的节点。 |
@@ -186,7 +186,7 @@ schema14/OEN3 的字节布局与旧关节修订的解释沿用现有契约。
 ## 标定保存与掉电边界
 
 1. ADC 完成标定任务、关相并读回。需要安装转子 LUT 时，前台登记原会话，ADC 在读角前复核并安装。带 Hall 的联合标定可在原会话继续电零位。
-2. 前台先调用 `Param_Upload` 编码基础记录。带 Hall 的轴再由 `Param_StoreLinearHall` 写入本次幅值、偏置和状态，并更新基础 CRC。最后 `Param_StoreOutputEncoder` 复制此时的基础 CRC，写入输出轴关系及 Hall 表，再计算扩展 CRC。这一顺序把同次保存的两段数据绑定起来。
+2. 前台先调用 `ParameterRecord_Upload` 编码基础记录。带 Hall 的轴再由 `ParameterRecord_StoreLinearHall` 写入本次幅值、偏置和状态，并更新基础 CRC。最后 `ParameterRecord_StoreOutputEncoder` 复制此时的基础 CRC，写入输出轴关系及 Hall 表，再计算扩展 CRC。这一顺序把同次保存的两段数据绑定起来。
 3. 最终提交检查 `epoch`、标定类型、STOP、故障及实际关相；中途取消的候选不写入。完整扫圈但 Hall 不合格时保留诊断结果，随后报告相应故障。
 4. BSP 擦写并回读。正常标定在保存成功后通知状态机收尾，写入失败锁存存储故障。Flash 为单份轴记录，写入期间掉电可能使下次装载时 CRC 失效。
 
@@ -197,7 +197,7 @@ PI 积分、当前目标与故障状态留在 RAM。保存与回读行为见[标
 ### CAN 型号配置保存（v1）
 
 AppMotorConfiguration 在前台拥有待重启配置，与活动 MotorAxis.configuration 分离；
-新型号通过 Param_CreateAxis 生成，沿用 schema14/AXS2，不从生产身份 motor_type 推导。
+新型号通过 ParameterRecord_CreateAxis 生成，沿用 schema14/AXS2，不从生产身份 motor_type 推导。
 型号与节点配对、行程与限速、修订、IDLE 和近零速通过后，状态机永久锁定本次上电的启动和标定。
 Type191 原热参数尾部保留并要求为零，Type190 在相同尾部字节返回零。
 随后复用轴记录编码并清除转子、Hall 和输出轴标定，BSP 仅写参数区并回读核对。

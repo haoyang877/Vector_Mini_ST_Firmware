@@ -356,8 +356,8 @@ yg_protocol_result_t ProtocolService_HandleParameter(ProtocolEndpoint *endpoint,
         if (write)
         {
             args.parameter.value_type = data[1];
-            args.parameter.value = YgProtocol_ReadU32Le(data + 4U);
-            args.parameter.expected_revision = YgProtocol_ReadU32Le(data + 8U);
+            args.parameter.expected_revision = YgProtocol_ReadU32Le(data + 4U);
+            args.parameter.value = YgProtocol_ReadU32Le(data + 8U);
         }
     }
     Protocol_RecordCommand(endpoint, request, &args);
@@ -366,7 +366,7 @@ yg_protocol_result_t ProtocolService_HandleParameter(ProtocolEndpoint *endpoint,
                                         .value_type = args.parameter.value_type,
                                         .value = args.parameter.value,
                                         .expected_revision = args.parameter.expected_revision};
-    ProtocolParameterReply result = {.status = PROTOCOL_UNSUPPORTED, .detail = 1U};
+    ProtocolParameterReply result = {.status = PROTOCOL_UNSUPPORTED};
     if (endpoint->parameters.handler != NULL)
     {
         endpoint->parameters.handler(endpoint->parameters.context, &command, &result);

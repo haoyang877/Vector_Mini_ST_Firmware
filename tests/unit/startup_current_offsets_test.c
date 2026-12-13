@@ -65,17 +65,17 @@ float Encoder_GetMechVelContinuous(const EncoderState *encoder)
 }
 #endif
 
-void Param_StoreOutputEncoder(MotorAxisRecord *record,
-                              const OutputEncoder *encoder,
-                              const LinearHall *hall)
+void ParameterRecord_StoreOutputEncoder(MotorAxisRecord *record,
+                                        const OutputEncoder *encoder,
+                                        const LinearHall *hall)
 {
     assert(record == &axis.calibration.storage.record && encoder != NULL);
 }
-void Param_Upload(InterfaceParam *param, const MotorConfiguration *configuration)
+void ParameterRecord_Upload(InterfaceParam *param, const MotorConfiguration *configuration)
 {
     assert(param == &axis.calibration.storage.record.motor && configuration == &axis.configuration);
 }
-void Param_StoreLinearHall(InterfaceParam *param, const LinearHall *hall)
+void ParameterRecord_StoreLinearHall(InterfaceParam *param, const LinearHall *hall)
 {
     assert(param == &axis.calibration.storage.record.motor && hall != NULL);
 }

@@ -91,10 +91,10 @@ static void setup(void)
     memset(&endpoint, 0, sizeof(endpoint));
     memset(&service, 0, sizeof(service));
     axis.hardware = &hardware;
-    assert(Param_CreateAxis(5U, 0.0f, 0.0f, 1.0f, &axis.configuration));
+    assert(ParameterRecord_CreateAxis(5U, 0.0f, 0.0f, 1.0f, &axis.configuration));
     axis.configuration.configuration_confirmed = true;
     axis.configuration.device.encoder.calib_flag = ENC_CALIB_ALL;
-    Param_Upload(&axis.calibration.storage.record.motor, &axis.configuration);
+    ParameterRecord_Upload(&axis.calibration.storage.record.motor, &axis.configuration);
     memset(&axis.calibration.storage.record.output,
            0x5a,
            sizeof(axis.calibration.storage.record.output));
@@ -218,7 +218,7 @@ int main(void)
     assert(second.status == PROTOCOL_OK && second.revision != first.revision);
     assert(call(uid_request(2U, first.revision)).status == PROTOCOL_DENIED);
     flash_record.motor.speed_limit_rad_s += 0.1f;
-    flash_record.motor.record_crc32 = Param_RecordCrc(&flash_record.motor);
+    flash_record.motor.record_crc32 = ParameterRecord_RecordCrc(&flash_record.motor);
     axis.parameters.stored_record_crc = flash_record.motor.record_crc32;
     assert(call(uid_request(2U, second.revision)).status == PROTOCOL_DENIED && writes == 0U);
     setup();
@@ -238,7 +238,7 @@ int main(void)
     assert(axis.configuration.device.node_id == 5U &&
            axis.configuration.device.encoder.calib_flag == ENC_CALIB_ALL);
     assert(flash_record.motor.node_id == 6.0f && flash_record.motor.encoder_calib_flag == 0U &&
-           flash_record.motor.record_crc32 == Param_RecordCrc(&flash_record.motor));
+           flash_record.motor.record_crc32 == ParameterRecord_RecordCrc(&flash_record.motor));
     assert(axis.configuration.model.motor_pole_pairs == HT8115_POLE_PAIRS);
     assert(flash_record.motor.motor_pole_pairs == YQ5708_POLE_PAIRS &&
            flash_record.motor.motor_phase_resistance_ohm == YQ5708_PHASE_RESISTANCE_OHM &&

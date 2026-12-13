@@ -46,10 +46,10 @@ static BspResult initial_record(void *data)
 {
 #if BSP_BOARD == BSP_BOARD_AT32F456
     MotorConfiguration config = {0};
-    assert(Param_CreateAxis(3, 0.0f, 0.0f, 2.0f, &config));
+    assert(ParameterRecord_CreateAxis(3, 0.0f, 0.0f, 2.0f, &config));
     config.device.phase_a_offset_counts = config.device.phase_b_offset_counts =
         config.device.phase_c_offset_counts = 2048.0f;
-    Param_Upload(&((MotorAxisRecord *)data)->motor, &config);
+    ParameterRecord_Upload(&((MotorAxisRecord *)data)->motor, &config);
     return BSP_OK;
 #else
     (void)data;
@@ -366,7 +366,8 @@ static void run(bool interleave)
         MotorAxis *axis = &apps[id].axis;
         assert(devices[id].record_writes == 1 &&
                axis->state_machine.calibration_handoff == MOTOR_CALIBRATION_AWAITING_COMPLETION);
-        assert(devices[id].saved.motor.record_crc32 == Param_RecordCrc(&devices[id].saved.motor));
+        assert(devices[id].saved.motor.record_crc32 ==
+               ParameterRecord_RecordCrc(&devices[id].saved.motor));
     }
     assert(memcmp(&devices[0].saved, &devices[1].saved, sizeof(MotorAxisRecord)) != 0);
     assert(depth == 0);
@@ -638,7 +639,7 @@ static void parameter_and_output_services(void)
     canonical.output.magic = PARAM_OUTPUT_ENCODER_V3;
     canonical.output.params = (OutputEncoderParams){8.0f, .125f, .25f, -1, 0x180U};
     canonical.output.hall_lut_status = 0x80U;
-    printf("COORDINATE_CRC %08x\n", (unsigned)Param_CoordinateCrc(&canonical));
+    printf("COORDINATE_CRC %08x\n", (unsigned)ParameterRecord_CoordinateCrc(&canonical));
 
     puts("PASS parameter revision/retry/limits, real save/failure/reload, coordinate CRC, "
          "output/NTC freshness");
@@ -749,7 +750,7 @@ static void output_mechanical_zero(void)
     LinearHall hall;
     OutputEncoder_Init(&restored, 8.0f);
     LinearHall_Init(&hall);
-    assert(Param_RestoreOutputEncoder(&devices[0].saved, &restored, &hall));
+    assert(ParameterRecord_RestoreOutputEncoder(&devices[0].saved, &restored, &hall));
     OutputEncoder_Locate(&restored, 8192U, 1.0f);
     assert(restored.position_rad == 0.0f && restored.params.zero_rad == expected_zero);
     axis->output_encoder.ready = false;
@@ -871,7 +872,7 @@ static void test_ramp_parameter_roundtrip(void)
     for (unsigned node = 3U; node <= 8U; ++node)
     {
         bool lift = node == 8U;
-        assert(Param_CreateAxis(
+        assert(ParameterRecord_CreateAxis(
             node, lift ? -1.0f : 0.0f, lift ? 1.0f : 0.0f, 1.0f, &axis->configuration));
         ProtocolEndpoint drive = {0};
         assert(Protocol_Init(&drive, node) && Protocol_Start(&drive));

@@ -106,11 +106,11 @@ typedef struct
 
 /**
  * @brief 从当前schema14/OEN3规范字节计算坐标指纹v1。
- * @param record 已校验或由Param_Upload/Store生成的整轴记录。
+ * @param record 已校验或由 ParameterRecord_Upload/Store 生成的整轴记录。
  * @return 编码器零位/方向/LUT、Hall系数/LUT及输出安装关系的CRC32。
  * @note 不含PI、电流零偏和RAM修订号；跨重启相同坐标得到相同值。
  */
-uint32_t Param_CoordinateCrc(const MotorAxisRecord *record);
+uint32_t ParameterRecord_CoordinateCrc(const MotorAxisRecord *record);
 
 /**
  * @brief 编码输出轴标定扩展，绑定同次保存的电机及 Hall 参数。
@@ -118,9 +118,9 @@ uint32_t Param_CoordinateCrc(const MotorAxisRecord *record);
  * @param encoder 输出轴标定结果与零位。
  * @param hall 同次 Hall 候选对象，无 Hall 的直驱轴传 NULL。
  */
-void Param_StoreOutputEncoder(MotorAxisRecord *record,
-                              const OutputEncoder *encoder,
-                              const LinearHall *hall);
+void ParameterRecord_StoreOutputEncoder(MotorAxisRecord *record,
+                                        const OutputEncoder *encoder,
+                                        const LinearHall *hall);
 
 /**
  * @brief 校验扩展并恢复输出轴参数，旧记录或减速比变化时保留初始化值。
@@ -129,30 +129,30 @@ void Param_StoreOutputEncoder(MotorAxisRecord *record,
  * @param hall 已恢复幅值/偏置的 Hall 对象；无 Hall 的直驱轴可传 NULL。
  * @return 扩展版本、CRC、基础参数绑定和系数均匹配时返回 true。
  */
-bool Param_RestoreOutputEncoder(const MotorAxisRecord *record,
-                                OutputEncoder *encoder,
-                                LinearHall *hall);
+bool ParameterRecord_RestoreOutputEncoder(const MotorAxisRecord *record,
+                                          OutputEncoder *encoder,
+                                          LinearHall *hall);
 
 /**
  * @brief 将本轴最近一次 Hall 标定结果加入已导出的记录，并重新计算整条 CRC。
- * @param param Param_Upload 刚生成的本机记录。
+ * @param param ParameterRecord_Upload 刚生成的本机记录。
  * @param hall 已完成标定的霍尔对象，包含当前有效系数及最后一次结果。
  */
-void Param_StoreLinearHall(InterfaceParam *param, const LinearHall *hall);
+void ParameterRecord_StoreLinearHall(InterfaceParam *param, const LinearHall *hall);
 
 /**
  * @brief 从完成基本记录校验的本机参数中恢复 Hall 系数及最后一次标定结果。
  * @param param 与已装载节点匹配的有效记录。
  * @param hall 已初始化的轴对象；旧记录或系数非法时保留初值。
  */
-void Param_RestoreLinearHall(const InterfaceParam *param, LinearHall *hall);
+void ParameterRecord_RestoreLinearHall(const InterfaceParam *param, LinearHall *hall);
 
 /**
  * @brief 将编译期默认配置应用到指定对象。
  * @param configuration 启动或受理 DEFAULTS 的独占配置，含编码器标定。
  * @note 调用方保证停机和独占配置；不写 Flash、不修改模式。
  */
-void Param_Return_Default(MotorConfiguration *configuration);
+void ParameterRecord_ApplyDefaults(MotorConfiguration *configuration);
 
 /**
  * @brief 为工装建立未确认、无编码器标定的 AT32F456 产品配置。
@@ -163,11 +163,11 @@ void Param_Return_Default(MotorConfiguration *configuration);
  * @param configuration 输出配置，失败时不能用于运行。
  * @return 成功返回 true。
  */
-bool Param_CreateAxis(uint8_t node_id,
-                      float minimum_rad,
-                      float maximum_rad,
-                      float speed_rad_s,
-                      MotorConfiguration *configuration);
+bool ParameterRecord_CreateAxis(uint8_t node_id,
+                                float minimum_rad,
+                                float maximum_rad,
+                                float speed_rad_s,
+                                MotorConfiguration *configuration);
 
 /**
  * @brief 导出含配置确认、识别字与整条 CRC32 的 schema14 参数记录。
@@ -175,7 +175,7 @@ bool Param_CreateAxis(uint8_t node_id,
  * @param configuration 稳定的电机、应用、设备配置及编码器标定。
  * @note 仅启动或停机前台使用；不保留指针，包含表校验。
  */
-void Param_Upload(InterfaceParam *param, const MotorConfiguration *configuration);
+void ParameterRecord_Upload(InterfaceParam *param, const MotorConfiguration *configuration);
 
 /**
  * @brief 装载schema14记录；其他版本不受支持。
@@ -184,7 +184,9 @@ void Param_Upload(InterfaceParam *param, const MotorConfiguration *configuration
  * @param configuration 中断启动前的独占配置，含编码器标定。
  * @note 仅启动调用；其他版本清除标定资格，不自动转换或写Flash。
  */
-void Param_Download(const void *record, uint32_t size_bytes, MotorConfiguration *configuration);
+void ParameterRecord_Download(const void *record,
+                              uint32_t size_bytes,
+                              MotorConfiguration *configuration);
 
 /**
  * @brief 计算当前schema14记录CRC32，跳过record_crc32槽。
@@ -192,5 +194,5 @@ void Param_Download(const void *record, uint32_t size_bytes, MotorConfiguration 
  * @return 标准反射 CRC32，首块种子为零。
  * @note 启动或停机前台调用；不修改输入，不在快慢环计算。
  */
-uint32_t Param_RecordCrc(const InterfaceParam *param);
+uint32_t ParameterRecord_RecordCrc(const InterfaceParam *param);
 #endif

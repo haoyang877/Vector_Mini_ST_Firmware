@@ -7,10 +7,17 @@
 #include "motor_profile_config.h"
 #include <stdbool.h>
 
-/* AT32 正式工程的应用装配。 */
+/* AT32 正式工程的应用装配与目标描述选择。 */
 #if defined(FIRMWARE_TARGET_AT32_OFF)
 #define APP_TARGET_AT32_F456 1
 #endif
+#if defined(APP_TARGET_AT32_F456) && APP_TARGET_AT32_F456
+#define APP_USE_BRINGUP_TARGET_PROFILE 1
+#else
+#define APP_USE_BRINGUP_TARGET_PROFILE 0
+#endif
+/* 产品轴节点表与未装配节点默认禁用策略。 */
+#define APP_ENABLED_PRODUCT_AXIS_PROFILES (BSP_BOARD == BSP_BOARD_AT32F456)
 
 #define CONFIG_TWO_PI  6.2831853072f
 
@@ -153,6 +160,9 @@
 
 #ifndef MOTOR_FIVE_PROTECTIONS_ENABLED
 #define MOTOR_FIVE_PROTECTIONS_ENABLED  (BSP_BOARD == BSP_BOARD_AT32F456)
+#endif
+#ifndef MOTOR_POSITION_STOP_SHAPER_ENABLED
+#define MOTOR_POSITION_STOP_SHAPER_ENABLED (BSP_BOARD == BSP_BOARD_AT32F456)
 #endif
 
 #if MOTOR_FIVE_PROTECTIONS_ENABLED

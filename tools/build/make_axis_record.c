@@ -36,15 +36,16 @@ int main(int argc, char **argv)
                         : strtof(argv[2], NULL) * ratio;
     float maximum =
         strcmp(argv[3], "default") == 0 ? maximum_travel : strtof(argv[3], NULL) * ratio;
-    if (!Param_CreateAxis(node, minimum, maximum, strtof(argv[4], NULL) * ratio, &configuration))
+    if (!ParameterRecord_CreateAxis(
+            node, minimum, maximum, strtof(argv[4], NULL) * ratio, &configuration))
     {
         fputs("invalid travel or speed configuration\n", stderr);
         return 2;
     }
     configuration.configuration_confirmed = argv[5][0] == '1';
     InterfaceParam record;
-    Param_Upload(&record, &configuration);
-    Param_Download(&record, sizeof(record), &configuration);
+    ParameterRecord_Upload(&record, &configuration);
+    ParameterRecord_Download(&record, sizeof(record), &configuration);
     if (configuration.preset != p || configuration.device.node_id != node ||
         configuration.device.encoder.reverse != 0U || record.encoder_reverse != 0U ||
         configuration.configuration_confirmed != (argv[5][0] == '1'))

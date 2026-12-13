@@ -22,7 +22,7 @@ def main() -> None:
         "    memcpy(&record.output,expected,sizeof expected);\n"
         "    OutputEncoder legacy; OutputEncoder_Init(&legacy,8);\n"
         "    LinearHall hall; LinearHall_Init(&hall);\n"
-        "    assert(Param_RestoreOutputEncoder(&record,&legacy,&hall));\n"
+        "    assert(ParameterRecord_RestoreOutputEncoder(&record,&legacy,&hall));\n"
         "    assert(!memcmp(&legacy.params,&output.params,sizeof output.params));\n"
         "    assert(hall.lut_status==0 && hall.lut_q15[0]==0);\n"
         "    direct_drive();",
@@ -36,17 +36,17 @@ def main() -> None:
         "    static const unsigned char expected_v2[]={" + expected_v2 + "};\n"
         "    memcpy(&record.output,expected_v2,sizeof expected_v2);\n"
         "    hall.calibration_success=true;\n"
-        "    assert(Param_RestoreOutputEncoder(&record,&legacy,&hall));\n"
+        "    assert(ParameterRecord_RestoreOutputEncoder(&record,&legacy,&hall));\n"
         "    assert(hall.lut_q15[0]==32 && hall.lut_q15[1016]==-16);\n"
         "    assert(hall.lut_q15[1]==28 && hall.lut_q15[1023]==26);\n"
         "    record.output.hall_lut_q15[1]=-479;\n"
         "    uint32_t narrow_crc=Crc32_Compute(&record.output,288,0);\n"
         "    memcpy((uint8_t *)&record.output+288,&narrow_crc,4);\n"
-        "    assert(!Param_RestoreOutputEncoder(&record,&legacy,&hall));\n"
+        "    assert(!ParameterRecord_RestoreOutputEncoder(&record,&legacy,&hall));\n"
         "    record.output.hall_lut_q15[1]=-472;\n"
         "    narrow_crc=Crc32_Compute(&record.output,288,0);\n"
         "    memcpy((uint8_t *)&record.output+288,&narrow_crc,4);\n"
-        "    assert(Param_RestoreOutputEncoder(&record,&legacy,&hall));\n"
+        "    assert(ParameterRecord_RestoreOutputEncoder(&record,&legacy,&hall));\n"
         "    assert(LinearHall_LutIsMonotonic(hall.lut_q15));\n"
         "    direct_drive();",
     )
@@ -60,10 +60,10 @@ def main() -> None:
         "    memset(hall.lut_q15,0,sizeof hall.lut_q15);\n"
         "    hall.calibration_success=true; hall.lut_status=LINEAR_HALL_LUT_OK;\n"
         "    hall.lut_q15[0]=32; hall.lut_q15[1023]=-16;\n"
-        "    Param_StoreOutputEncoder(&record,&output,&hall);\n"
+        "    ParameterRecord_StoreOutputEncoder(&record,&output,&hall);\n"
         "    assert(sizeof expected_v3==sizeof record.output);\n"
         "    assert(!memcmp(&record.output,expected_v3,sizeof expected_v3));\n"
-        "    assert(Param_RestoreOutputEncoder(&record,&legacy,&hall));\n"
+        "    assert(ParameterRecord_RestoreOutputEncoder(&record,&legacy,&hall));\n"
         "    direct_drive();",
     )
     extra = [

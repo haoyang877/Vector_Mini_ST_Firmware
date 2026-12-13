@@ -9,7 +9,7 @@
 | motor_axis_profile.c/h | AXS 轴记录创建、校验和关节控制包络解析 |
 
 默认输入统一在 `firmware/config`；活动 `MotorConfiguration` 由 MotorAxis 持有。
-启动时 MotorAxis 从 BSP Flash 读取记录并交给 Param_Download；其他版本或无效记录回退默认值。
+启动时 MotorAxis 从 BSP Flash 读取记录并交给 ParameterRecord_Download；其他版本或无效记录回退默认值。
 schema14 基础记录和输出轴扩展共同组成 `MotorAxisRecord`。
 
 当前 APP 接入启动装载和配置校验；Keil调试命令已删除，在线修订号由每轴独立维护，保存同步返回实际结果。

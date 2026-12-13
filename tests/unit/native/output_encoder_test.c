@@ -28,27 +28,27 @@ static void roundtrip(OutputEncoder *encoder)
     MotorAxisRecord record = {0};
     MotorConfiguration config;
 #if BSP_BOARD == 2
-    assert(Param_CreateAxis(3, 0, 0, 2, &config));
+    assert(ParameterRecord_CreateAxis(3, 0, 0, 2, &config));
 #else
-    Param_Return_Default(&config);
+    ParameterRecord_ApplyDefaults(&config);
 #endif
-    Param_Upload(&record.motor, &config);
-    Param_StoreOutputEncoder(&record, encoder, NULL);
+    ParameterRecord_Upload(&record.motor, &config);
+    ParameterRecord_StoreOutputEncoder(&record, encoder, NULL);
     OutputEncoder reboot;
     OutputEncoder_Init(&reboot, encoder->params.gear_ratio);
-    assert(Param_RestoreOutputEncoder(&record, &reboot, NULL));
+    assert(ParameterRecord_RestoreOutputEncoder(&record, &reboot, NULL));
     assert(!OutputEncoder_IsReady(&reboot));
     assert(memcmp(&reboot.params, &encoder->params, sizeof(reboot.params)) == 0);
     record.motor.record_crc32 ^= 1;
-    assert(!Param_RestoreOutputEncoder(&record, &reboot, NULL));
+    assert(!ParameterRecord_RestoreOutputEncoder(&record, &reboot, NULL));
     record.motor.record_crc32 ^= 1;
     record.output.params.phase_rad += .1f;
-    assert(!Param_RestoreOutputEncoder(&record, &reboot, NULL));
-    Param_StoreOutputEncoder(&record, encoder, NULL);
+    assert(!ParameterRecord_RestoreOutputEncoder(&record, &reboot, NULL));
+    ParameterRecord_StoreOutputEncoder(&record, encoder, NULL);
     OutputEncoder_Init(&reboot, encoder->params.gear_ratio + 1);
-    assert(!Param_RestoreOutputEncoder(&record, &reboot, NULL));
+    assert(!ParameterRecord_RestoreOutputEncoder(&record, &reboot, NULL));
     memset(&record.output, 0xff, sizeof(record.output));
-    assert(!Param_RestoreOutputEncoder(&record, &reboot, NULL));
+    assert(!ParameterRecord_RestoreOutputEncoder(&record, &reboot, NULL));
 }
 
 static void direct_drive(void)
@@ -219,22 +219,22 @@ static void nonlinear_hall(int direction, int rotation, float phase, bool skew, 
 
     /* 冷启动恢复幅值和扩展，禁止损坏的表改变已经恢复的对象。 */
     MotorAxisRecord record = {0};
-    Param_StoreLinearHall(&record.motor, &hall);
-    Param_StoreOutputEncoder(&record, &encoder, &hall);
+    ParameterRecord_StoreLinearHall(&record.motor, &hall);
+    ParameterRecord_StoreOutputEncoder(&record, &encoder, &hall);
     LinearHall restored;
     LinearHall_Init(&restored);
-    Param_RestoreLinearHall(&record.motor, &restored);
+    ParameterRecord_RestoreLinearHall(&record.motor, &restored);
     OutputEncoder reboot;
     OutputEncoder_Init(&reboot, 8);
-    assert(Param_RestoreOutputEncoder(&record, &reboot, &restored));
+    assert(ParameterRecord_RestoreOutputEncoder(&record, &reboot, &restored));
     assert(restored.lut_status == LINEAR_HALL_LUT_OK);
     assert(!memcmp(restored.lut_q15, hall.lut_q15, sizeof hall.lut_q15));
     record.output.hall_lut_q15[40] ^= 1;
-    assert(!Param_RestoreOutputEncoder(&record, &reboot, &restored));
+    assert(!ParameterRecord_RestoreOutputEncoder(&record, &reboot, &restored));
     memset(record.output.hall_lut_q15, 0, sizeof record.output.hall_lut_q15);
     record.output.hall_lut_q15[LINEAR_HALL_LUT_SIZE - 1U] = 64;
     record.output.crc32 = Crc32_Compute(&record.output, offsetof(OutputEncoderRecord, crc32), 0);
-    assert(!Param_RestoreOutputEncoder(&record, &reboot, &restored));
+    assert(!ParameterRecord_RestoreOutputEncoder(&record, &reboot, &restored));
 
     /* 缺覆盖与原曲线折返失败；失败后的角度仍能输出，旧表不能残留。 */
     cal.count = 10;

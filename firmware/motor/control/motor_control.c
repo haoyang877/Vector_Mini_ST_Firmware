@@ -137,7 +137,7 @@ static bool position_plan_sample(MotorOuterLoop *outer,
     return true;
 }
 
-#if BSP_BOARD == BSP_BOARD_AT32F456
+#if MOTOR_POSITION_STOP_SHAPER_ENABLED
 /** @brief 延迟参考在离散整形序列中的查找位置和系数。 */
 typedef struct
 {
@@ -321,7 +321,7 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
         return false;
     }
     *reference = otg->reference;
-#if BSP_BOARD == BSP_BOARD_AT32F456
+#if MOTOR_POSITION_STOP_SHAPER_ENABLED
     if (preset != NULL && (preset->joint == MOTOR_JOINT_PITCH || preset->joint == MOTOR_JOINT_YAW))
     {
         const bool was_shaping = outer->stop_shaper.tail_ticks != 0U;
@@ -485,7 +485,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         outer->plan.state = PLAN_IDLE;
         outer->plan.tick = 0U;
         outer->plan.missed_deadline = false;
-#if BSP_BOARD == BSP_BOARD_AT32F456
+#if MOTOR_POSITION_STOP_SHAPER_ENABLED
         outer->stop_shaper.armed = false;
         outer->stop_shaper.tail_ticks = 0U;
         outer->stop_shaper.count = 0U;
@@ -548,7 +548,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         m->position_target_reached = outer->position_otg.finished &&
                                      outer->position_otg.target_rad == m->position_target_rad &&
                                      output.target_reached;
-#if BSP_BOARD == BSP_BOARD_AT32F456
+#if MOTOR_POSITION_STOP_SHAPER_ENABLED
         m->position_target_reached =
             m->position_target_reached && outer->stop_shaper.tail_ticks == 0U;
 #endif

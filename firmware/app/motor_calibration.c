@@ -218,20 +218,20 @@ void MotorCalibration_ProcessPublication(MotorCalibration *calibration)
         }
     }
 #endif
-    Param_Upload(&calibration->record->motor, calibration->drive.configuration);
+    ParameterRecord_Upload(&calibration->record->motor, calibration->drive.configuration);
 #if BSP_ENABLED_LINEAR_HALL
     if (MotorAxisPreset_HasLinearHall(calibration->drive.configuration->preset))
     {
-        Param_StoreLinearHall(&calibration->record->motor, hall);
+        ParameterRecord_StoreLinearHall(&calibration->record->motor, hall);
     }
-    Param_StoreOutputEncoder(calibration->record, &output, hall);
+    ParameterRecord_StoreOutputEncoder(calibration->record, &output, hall);
     if (hall->lut_status == LINEAR_HALL_LUT_DIAGNOSTIC)
     {
         memset(hall->lut_q15, 0, sizeof(hall->lut_q15));
         hall->lut_status = 0U;
     }
 #else
-    Param_StoreOutputEncoder(calibration->record, &output, NULL);
+    ParameterRecord_StoreOutputEncoder(calibration->record, &output, NULL);
 #endif
     mask = BspSystem_EnterCritical();
     uint32_t pending_epoch;

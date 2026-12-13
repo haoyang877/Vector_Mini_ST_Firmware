@@ -38,7 +38,7 @@ typedef struct
     bool missed_deadline;
 } PositionPlanQueue;
 
-#if BSP_BOARD == BSP_BOARD_AT32F456
+#if MOTOR_POSITION_STOP_SHAPER_ENABLED
 /** @brief 延迟线按 1 kHz 保留参考；外环按原节拍读取插值后的抽头。 */
 enum
 {
@@ -74,7 +74,7 @@ typedef struct
     SpeedFeedforwardState speed_feedforward;
     PositionCascadeState cascade;
     PositionPlanQueue plan;
-#if BSP_BOARD == BSP_BOARD_AT32F456
+#if MOTOR_POSITION_STOP_SHAPER_ENABLED
     PositionStopShaper stop_shaper; /**< 仅 AT32F456 的 Pitch/Yaw 位置模式使用。 */
 #endif
     uint32_t plan_serial;

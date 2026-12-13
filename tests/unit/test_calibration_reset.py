@@ -228,7 +228,7 @@ int main(int argc, char **argv) {
     InterfaceParam param;
     CHECK(fread(&param, 1, sizeof(param), input) == sizeof(param)); fclose(input);
     MotorConfiguration configuration = {0};
-    Param_Download(&param, sizeof(param), &configuration);
+    ParameterRecord_Download(&param, sizeof(param), &configuration);
     CHECK(configuration.configuration_source == MOTOR_CONFIGURATION_STORED);
     CHECK(!configuration.configuration_confirmed && configuration.device.encoder.calib_flag == (preserved ? 3 : 0));
     CHECK(configuration.device.encoder.electrical_zero_q15 == (preserved ? 1234 : 0));

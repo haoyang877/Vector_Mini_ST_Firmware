@@ -58,7 +58,7 @@ static bool build_candidate(const ProtocolMotorConfigurationRequest *request,
                             MotorConfiguration *candidate)
 {
     float travel = preset->output_travel_limit_rad * preset->gear_ratio;
-    if (!Param_CreateAxis(
+    if (!ParameterRecord_CreateAxis(
             request->node, -travel, travel, request->speed_mrad_s * 0.001f, candidate))
     {
         return false;
@@ -187,7 +187,7 @@ static void configure(void *context,
         }
         service->previous_revision = service->saved_request.revision;
         candidate->device.can_bitrate_profile = axis->configuration.device.can_bitrate_profile;
-        Param_Upload(&axis->calibration.storage.record.motor, candidate);
+        ParameterRecord_Upload(&axis->calibration.storage.record.motor, candidate);
         memset(&axis->calibration.storage.record.output,
                0,
                sizeof(axis->calibration.storage.record.output));

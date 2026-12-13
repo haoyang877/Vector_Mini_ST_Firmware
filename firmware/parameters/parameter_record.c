@@ -21,7 +21,7 @@ static uint32_t record_crc(const void *record, uint32_t bytes)
     return Crc32_Compute((const uint8_t *)record + tail, bytes - tail, crc);
 }
 
-uint32_t Param_RecordCrc(const InterfaceParam *param)
+uint32_t ParameterRecord_RecordCrc(const InterfaceParam *param)
 {
     return record_crc(param, sizeof(*param));
 }
@@ -42,7 +42,7 @@ typedef char
 #define PARAM_HALL_V1 0x48410100U
 #define PARAM_HALL_SUCCESS 0x80U
 
-void Param_StoreLinearHall(InterfaceParam *param, const LinearHall *hall)
+void ParameterRecord_StoreLinearHall(InterfaceParam *param, const LinearHall *hall)
 {
     if (!hall->calibration_success && hall->calibration_faults == 0U)
     {
@@ -54,10 +54,10 @@ void Param_StoreLinearHall(InterfaceParam *param, const LinearHall *hall)
     param->hall_cos_amp = hall->cos_amp;
     param->hall_tag_status = PARAM_HALL_V1 | hall->calibration_faults |
                              (hall->calibration_success ? PARAM_HALL_SUCCESS : 0U);
-    param->record_crc32 = Param_RecordCrc(param);
+    param->record_crc32 = ParameterRecord_RecordCrc(param);
 }
 
-void Param_RestoreLinearHall(const InterfaceParam *param, LinearHall *hall)
+void ParameterRecord_RestoreLinearHall(const InterfaceParam *param, LinearHall *hall)
 {
     uint32_t status = param->hall_tag_status;
     bool success = (status & PARAM_HALL_SUCCESS) != 0U;
@@ -87,9 +87,9 @@ typedef char OutputEncoderLayout[(sizeof(OutputEncoderRecord) == 2084U &&
                                      ? 1
                                      : -1];
 
-void Param_StoreOutputEncoder(MotorAxisRecord *record,
-                              const OutputEncoder *encoder,
-                              const LinearHall *hall)
+void ParameterRecord_StoreOutputEncoder(MotorAxisRecord *record,
+                                        const OutputEncoder *encoder,
+                                        const LinearHall *hall)
 {
     /* 维护区由前台独占；原位编码，避免完整OEN3记录成为栈临时量。 */
     memset(&record->output, 0, sizeof(record->output));
@@ -104,9 +104,9 @@ void Param_StoreOutputEncoder(MotorAxisRecord *record,
     record->output.crc32 = Crc32_Compute(&record->output, offsetof(OutputEncoderRecord, crc32), 0U);
 }
 
-bool Param_RestoreOutputEncoder(const MotorAxisRecord *record,
-                                OutputEncoder *encoder,
-                                LinearHall *hall)
+bool ParameterRecord_RestoreOutputEncoder(const MotorAxisRecord *record,
+                                          OutputEncoder *encoder,
+                                          LinearHall *hall)
 {
     const OutputEncoderRecord *r = &record->output;
     const OutputEncoderParams *p = &r->params;
@@ -242,7 +242,7 @@ static void bind_preset(MotorConfiguration *configuration, const MotorAxisPreset
     model->id_ki = model->iq_ki = m->id_ki;
 }
 
-void Param_Return_Default(MotorConfiguration *configuration)
+void ParameterRecord_ApplyDefaults(MotorConfiguration *configuration)
 {
     configuration->preset = NULL;
     configuration->application.speed_feedforward =
@@ -254,11 +254,11 @@ void Param_Return_Default(MotorConfiguration *configuration)
     configuration->configuration_confirmed = false;
     configuration->configuration_source = MOTOR_CONFIGURATION_DEFAULTS;
     configuration->device.can_bitrate_profile =
-        BSP_BOARD == BSP_BOARD_AT32F456 ? CAN_BITRATE_DEFAULT_PROFILE : 0U;
+        BSP_ENABLED_CAN_BITRATE_CONFIG ? CAN_BITRATE_DEFAULT_PROFILE : 0U;
     /* 未装配的产品板不注册整车 CAN 地址。 */
     configuration->device.node_id =
-        BSP_BOARD == BSP_BOARD_AT32F456 ? UINT8_MAX : PARAM_DEVICE_CAN_NODE_ID;
-    configuration->application.axis_profile_valid = BSP_BOARD != BSP_BOARD_AT32F456;
+        APP_ENABLED_PRODUCT_AXIS_PROFILES ? UINT8_MAX : PARAM_DEVICE_CAN_NODE_ID;
+    configuration->application.axis_profile_valid = !APP_ENABLED_PRODUCT_AXIS_PROFILES;
     configuration->application.speed_ceiling_rad_s = PARAM_APP_SPEED_CEILING_RAD_S;
 
     configuration->device.phase_a_offset_counts = PARAM_HW_CURRENT_OFFSET_A_COUNTS;
@@ -300,17 +300,17 @@ void Param_Return_Default(MotorConfiguration *configuration)
     configuration->application.cascade_position_kd = PARAM_APP_CASCADE_POSITION_KD;
 }
 
-bool Param_CreateAxis(uint8_t node_id,
-                      float minimum_rad,
-                      float maximum_rad,
-                      float speed_rad_s,
-                      MotorConfiguration *configuration)
+bool ParameterRecord_CreateAxis(uint8_t node_id,
+                                float minimum_rad,
+                                float maximum_rad,
+                                float speed_rad_s,
+                                MotorConfiguration *configuration)
 {
     if (configuration == NULL)
     {
         return false;
     }
-    Param_Return_Default(configuration);
+    ParameterRecord_ApplyDefaults(configuration);
     const MotorAxisPreset *p = MotorAxisProfile_ForNode(node_id);
     MotorAxisProfile axis;
     if (p == NULL ||
@@ -343,13 +343,13 @@ bool Param_CreateAxis(uint8_t node_id,
     return true;
 }
 
-void Param_Upload(InterfaceParam *param, const MotorConfiguration *configuration)
+void ParameterRecord_Upload(InterfaceParam *param, const MotorConfiguration *configuration)
 {
     uint32_t lut_index;
 
     memset(param, 0, sizeof(*param));
     param->node_id = (float)configuration->device.node_id;
-    if (BSP_BOARD == BSP_BOARD_AT32F456 &&
+    if (BSP_ENABLED_CAN_BITRATE_CONFIG &&
         configuration->device.can_bitrate_profile != CAN_BITRATE_DEFAULT_PROFILE)
     {
         param->can_bitrate_record =
@@ -403,12 +403,12 @@ void Param_Upload(InterfaceParam *param, const MotorConfiguration *configuration
         configuration->application.speed_feedforward.jerk_limit_rad_s3;
     param->speed_feedforward_current_limit_a =
         configuration->application.speed_feedforward.current_limit_a;
-    param->record_crc32 = Param_RecordCrc(param);
+    param->record_crc32 = ParameterRecord_RecordCrc(param);
 }
 
 static void fallback_default(MotorConfiguration *configuration, MotorConfigurationSource source)
 {
-    Param_Return_Default(configuration);
+    ParameterRecord_ApplyDefaults(configuration);
     configuration->configuration_source = source;
 }
 
@@ -474,7 +474,9 @@ static inline void apply_preset_download_rules(MotorConfiguration *configuration
               fminf(app->speed_acceleration_rad_s2, app->speed_deceleration_rad_s2));
 }
 
-void Param_Download(const void *record, uint32_t size_bytes, MotorConfiguration *configuration)
+void ParameterRecord_Download(const void *record,
+                              uint32_t size_bytes,
+                              MotorConfiguration *configuration)
 {
     const InterfaceParam *param = record;
     bool current_sense_profile_changed;
@@ -493,7 +495,7 @@ void Param_Download(const void *record, uint32_t size_bytes, MotorConfiguration 
                              : MOTOR_CONFIGURATION_UNSUPPORTED);
         return;
     }
-    if (size_bytes < sizeof(*param) || param->record_crc32 != Param_RecordCrc(param) ||
+    if (size_bytes < sizeof(*param) || param->record_crc32 != ParameterRecord_RecordCrc(param) ||
         param->configuration_flags > 1U || !isfinite(param->motor_pole_pairs) ||
         param->motor_pole_pairs < 1.0f || param->motor_pole_pairs >= 2147483648.0f ||
         !isfinite(param->node_id) || param->node_id < 1.0f || param->node_id >= 255.0f ||
@@ -506,7 +508,7 @@ void Param_Download(const void *record, uint32_t size_bytes, MotorConfiguration 
     const MotorAxisPreset *preset = NULL;
     bool restore_geared_speed = false;
     MotorAxisProfile *axis = &configuration->application.axis_profile;
-    if (BSP_BOARD == BSP_BOARD_AT32F456)
+    if (APP_ENABLED_PRODUCT_AXIS_PROFILES)
     {
         preset = MotorAxisProfile_ForNode((uint8_t)param->node_id);
         restore_geared_speed = preset != NULL && (preset->joint == MOTOR_JOINT_PITCH ||
@@ -559,7 +561,7 @@ void Param_Download(const void *record, uint32_t size_bytes, MotorConfiguration 
     /* 与 Loader 共用 node_id 字段；应用轴身份不能改写设备地址。 */
     configuration->device.node_id = (uint8_t)param->node_id;
     configuration->device.can_bitrate_profile =
-        BSP_BOARD == BSP_BOARD_AT32F456 ? CanBitrate_FromRecord(param->can_bitrate_record) : 0U;
+        BSP_ENABLED_CAN_BITRATE_CONFIG ? CanBitrate_FromRecord(param->can_bitrate_record) : 0U;
     configuration->application.axis_profile_valid =
         preset != NULL || MotorAxisProfile_Load(&param->axis_profile, axis);
     configuration->application.speed_ceiling_rad_s = application_speed_ceiling_rad_s(
@@ -693,7 +695,7 @@ void Param_Download(const void *record, uint32_t size_bytes, MotorConfiguration 
     }
 }
 
-uint32_t Param_CoordinateCrc(const MotorAxisRecord *record)
+uint32_t ParameterRecord_CoordinateCrc(const MotorAxisRecord *record)
 {
     const InterfaceParam *motor = &record->motor;
     uint32_t crc = Crc32_Compute(&motor->motor_pole_pairs, sizeof(motor->motor_pole_pairs), 0U);

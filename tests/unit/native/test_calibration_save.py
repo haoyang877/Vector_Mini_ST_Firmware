@@ -102,7 +102,7 @@ BspResult BspFlash_Write(const void *data, size_t length) {
  assert(critical && released && ((state == MOTOR_STATE_IDLE && stopped) || machine.calibration_handoff==MOTOR_CALIBRATION_AWAITING_PUBLICATION));
  assert(s_motor_state.fault_code == MOTOR_FAULT_NONE);
  assert(data == &s_axis_record && length == sizeof(MotorAxisRecord));
- assert(s_axis_record.motor.record_crc32 == Param_RecordCrc(&s_axis_record.motor));
+ assert(s_axis_record.motor.record_crc32 == ParameterRecord_RecordCrc(&s_axis_record.motor));
  ++writes;
  if (write_result == BSP_OK) {
   memcpy(&stored_record, data, sizeof stored_record);
@@ -112,7 +112,7 @@ BspResult BspFlash_Write(const void *data, size_t length) {
 }
 void observed_upload(InterfaceParam *record, const MotorConfiguration *configuration) {
  ++uploads;
- Param_Upload(record, configuration);
+ ParameterRecord_Upload(record, configuration);
  if (cancel_during_upload) { machine.calibration_handoff=MOTOR_CALIBRATION_NO_HANDOFF; }
  if (inject_fault) { s_motor_state.fault_code = MOTOR_FAULT_ENCODER; }
  if (inject_start) { stopped = false; }
@@ -120,7 +120,7 @@ void observed_upload(InterfaceParam *record, const MotorConfiguration *configura
  if (change_kind_during_upload) { kind=MOTOR_CALIBRATION_ELECTRICAL_ZERO; }
 }
 """
-        + "\n#define Param_Upload observed_upload\n"
+        + "\n#define ParameterRecord_Upload observed_upload\n"
         + "\n#if BSP_ENABLED_LINEAR_HALL\n"
         + function_source(axis, "request_lut_install")
         + "\n#endif\n"
@@ -128,7 +128,7 @@ void observed_upload(InterfaceParam *record, const MotorConfiguration *configura
         + "\n"
         + function_source(axis, "MotorCalibration_ProcessPublication")
         + r"""
-#undef Param_Upload
+#undef ParameterRecord_Upload
 static void reset(void) {
  static const MotorPowerOutput power = {.disable = disable_output};
  machine.drive.power = &power;
@@ -138,9 +138,9 @@ static void reset(void) {
 #endif
 
 #if BSP_BOARD == BSP_BOARD_AT32F456
- assert(Param_CreateAxis(3, 0, 0, 2, &s_motor_configuration));
+ assert(ParameterRecord_CreateAxis(3, 0, 0, 2, &s_motor_configuration));
 #else
- Param_Return_Default(&s_motor_configuration);
+ ParameterRecord_ApplyDefaults(&s_motor_configuration);
 #endif
  s_motor_configuration.device.phase_a_offset_counts = 2048.0f;
  s_motor_configuration.device.phase_b_offset_counts = 2048.0f;
@@ -169,10 +169,10 @@ int main(void) {
  reset();
  for (unsigned flags = 1U; flags <= 7U; ++flags) {
   s_motor_configuration.device.encoder.calib_flag = flags;
-  Param_Upload(&stored_record, &s_motor_configuration);
+  ParameterRecord_Upload(&stored_record, &s_motor_configuration);
   MotorConfiguration loaded;
-  Param_Return_Default(&loaded);
-  Param_Download(&stored_record, sizeof(stored_record), &loaded);
+  ParameterRecord_ApplyDefaults(&loaded);
+  ParameterRecord_Download(&stored_record, sizeof(stored_record), &loaded);
   assert(loaded.configuration_source == MOTOR_CONFIGURATION_STORED && loaded.configuration_confirmed);
   assert(loaded.device.encoder.calib_flag == flags && loaded.device.encoder.reverse == 1U);
   assert(loaded.device.encoder.electrical_zero_q15 == 12345U);
@@ -183,9 +183,9 @@ int main(void) {
  }
  /* 未定义位仍拒绝，即使整条CRC正确。 */
  stored_record.encoder_calib_flag = 8U;
- stored_record.record_crc32 = Param_RecordCrc(&stored_record);
+ stored_record.record_crc32 = ParameterRecord_RecordCrc(&stored_record);
  MotorConfiguration loaded;
- Param_Download(&stored_record, sizeof(stored_record), &loaded);
+ ParameterRecord_Download(&stored_record, sizeof(stored_record), &loaded);
  assert(loaded.configuration_source == MOTOR_CONFIGURATION_CORRUPT);
 
  /* 两板普通轴均须等 ADC 安装 LUT，重复邮箱不能再次安装或提前保存。 */
@@ -282,7 +282,7 @@ int main(void) {
  const float moving_speeds[] = {1.0f,-1.0f,NAN,INFINITY};
  for(unsigned i=0;i<sizeof(moving_speeds)/sizeof(moving_speeds[0]);++i) {
   reset();
-  assert(Param_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
+  assert(ParameterRecord_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
   kind=MOTOR_CALIBRATION_ENCODER_LINEARIZATION;
   machine.calibration_handoff=MOTOR_CALIBRATION_AWAITING_PUBLICATION; released=false;
   s_rotor_encoder.mechanical_velocity_continuous_rad_s=moving_speeds[i];
@@ -295,7 +295,7 @@ int main(void) {
   assert(publication_failures==1 && !writes);
  }
  /* 任一超速拍重新计时；200 ms 恰好允许请求。 */
- reset(); assert(Param_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
+ reset(); assert(ParameterRecord_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
  kind=MOTOR_CALIBRATION_ENCODER_LINEARIZATION;
  machine.calibration_handoff=MOTOR_CALIBRATION_AWAITING_PUBLICATION; released=false;
  MotorCalibration_ProcessPublication(&calibration);
@@ -307,7 +307,7 @@ int main(void) {
  now_ms=399; MotorCalibration_ProcessPublication(&calibration);
  assert(calibration.lut_request_epoch==session_epoch && !writes);
  /* 无符号差值跨毫秒计数回绕仍维持同一稳定窗口。 */
- reset(); assert(Param_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
+ reset(); assert(ParameterRecord_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
  kind=MOTOR_CALIBRATION_ENCODER_LINEARIZATION;
  machine.calibration_handoff=MOTOR_CALIBRATION_AWAITING_PUBLICATION; released=false;
  now_ms=UINT32_MAX-100U; MotorCalibration_ProcessPublication(&calibration);
@@ -318,7 +318,7 @@ int main(void) {
 
  /* 同一条 Flash 记录同时保存编码器和四个 Hall 系数；模拟重启及后续零位标定。 */
  reset();
- assert(Param_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
+ assert(ParameterRecord_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
  s_motor_configuration.configuration_confirmed=true;
  LinearHall_Init(&s_linear_hall);
  const float ratio = s_motor_configuration.preset->gear_ratio;
@@ -356,14 +356,14 @@ int main(void) {
  assert(stored_record.hall_tag_status==0x48410180U && stored_record.encoder_calib_flag==ENC_CALIB_ALL);
  assert(stored_axis.output.hall_lut_status==LINEAR_HALL_LUT_OK);
  assert(!memcmp((uint8_t *)&stored_record+HALL_OFFSET,successful,sizeof successful));
- Param_Download(&stored_record,sizeof stored_record,&loaded);
+ ParameterRecord_Download(&stored_record,sizeof stored_record,&loaded);
  assert(loaded.configuration_source==MOTOR_CONFIGURATION_STORED && loaded.device.node_id==6);
- LinearHall_Init(&hall); Param_RestoreLinearHall(&stored_record,&hall);
+ LinearHall_Init(&hall); ParameterRecord_RestoreLinearHall(&stored_record,&hall);
  assert(hall.calibration_success && hall.calibration_faults==0 && hall.sin_amp==1600 && hall.cos_amp==1500);
  assert(hall.sin_off_counts==1800 && hall.cos_off_counts==2100);
  OutputEncoder reboot;
  OutputEncoder_Init(&reboot,loaded.preset->gear_ratio);
- assert(Param_RestoreOutputEncoder(&stored_axis,&reboot,&hall));
+ assert(ParameterRecord_RestoreOutputEncoder(&stored_axis,&reboot,&hall));
  assert(reboot.params.status==OUTPUT_ENCODER_CAL_OK && hall.lut_status==LINEAR_HALL_LUT_OK);
  kind=MOTOR_CALIBRATION_ELECTRICAL_ZERO; machine.calibration_handoff=MOTOR_CALIBRATION_AWAITING_PUBLICATION;
  s_motor_configuration.device.encoder.calib_flag=ENC_CALIB_ALL;
@@ -374,7 +374,7 @@ int main(void) {
  MotorCalibration_ProcessPublication(&calibration);
  assert(writes==3 && saved_publications==3 && machine.calibration_saved_epoch==session_epoch && s_motor_state.fault_code==MOTOR_FAULT_LINEAR_HALL_CALIBRATION);
  assert(!memcmp((uint8_t *)&stored_record+HALL_OFFSET,no_samples,sizeof no_samples));
- LinearHall_Init(&hall); Param_RestoreLinearHall(&stored_record,&hall);
+ LinearHall_Init(&hall); ParameterRecord_RestoreLinearHall(&stored_record,&hall);
  assert(!hall.calibration_success && hall.calibration_faults==LINEAR_HALL_CAL_FAULT_NO_SAMPLES);
  assert(hall.sin_amp==1600 && hall.cos_off_counts==2100);
  s_motor_state.fault_code=MOTOR_FAULT_NONE; machine.calibration_handoff=MOTOR_CALIBRATION_AWAITING_PUBLICATION; kind=MOTOR_CALIBRATION_MECHANICAL_ZERO;
@@ -383,10 +383,10 @@ int main(void) {
  s_motor_state.fault_code=MOTOR_FAULT_NONE; write_result=BSP_OK;
  machine.calibration_handoff=MOTOR_CALIBRATION_AWAITING_PUBLICATION; cancel_during_upload=true; MotorCalibration_ProcessPublication(&calibration);
  assert(machine.calibration_handoff!=MOTOR_CALIBRATION_AWAITING_PUBLICATION && writes==4 && saved_publications==3 && s_motor_state.fault_code==MOTOR_FAULT_NONE);
- stored_record.hall_tag_status=1U; LinearHall_Init(&hall); Param_RestoreLinearHall(&stored_record,&hall);
+ stored_record.hall_tag_status=1U; LinearHall_Init(&hall); ParameterRecord_RestoreLinearHall(&stored_record,&hall);
  assert(!hall.calibration_success && !hall.calibration_faults && hall.sin_amp==1829.5f);
  stored_record.hall_tag_status=0x48410180U; stored_record.hall_cos_amp=NAN;
- Param_RestoreLinearHall(&stored_record,&hall); assert(!hall.calibration_success && hall.sin_amp==1829.5f);
+ ParameterRecord_RestoreLinearHall(&stored_record,&hall); assert(!hall.calibration_success && hall.sin_amp==1829.5f);
 
  /* 编码期间允许中断；取消、新会话、故障和启相均不得写入旧结果。 */
  for(unsigned mode=0;mode<5;++mode) {
@@ -411,7 +411,7 @@ int main(void) {
  }
  /* 限幅相位可分辨时保存诊断表；两路同拍平台仍拒绝。 */
  for(unsigned plateau=0;plateau<2U;++plateau) {
-  reset(); assert(Param_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
+  reset(); assert(ParameterRecord_CreateAxis(6,0,0,0.5f,&s_motor_configuration));
   s_motor_configuration.device.encoder.calib_flag=ENC_CALIB_ALL;
   LinearHall_Init(&s_linear_hall);
   OutputEncoder_Init(&s_output_encoder,ratio);
@@ -443,9 +443,9 @@ int main(void) {
    assert(nonzero && s_linear_hall.lut_status==0U);
   }
   for(unsigned i=0;i<LINEAR_HALL_LUT_SIZE;++i) assert(s_linear_hall.lut_q15[i]==0);
-  LinearHall_Init(&hall); Param_RestoreLinearHall(&stored_record,&hall);
+  LinearHall_Init(&hall); ParameterRecord_RestoreLinearHall(&stored_record,&hall);
   OutputEncoder_Init(&reboot,ratio);
-  assert(Param_RestoreOutputEncoder(&stored_axis,&reboot,&hall)==(plateau!=0U));
+  assert(ParameterRecord_RestoreOutputEncoder(&stored_axis,&reboot,&hall)==(plateau!=0U));
   assert(!hall.calibration_success && !OutputEncoder_IsReady(&reboot));
  }
 #endif

@@ -1,4 +1,5 @@
 #include "motor_axis.h"
+#include "control_math.h"
 #include "application_config.h"
 #include "bsp_encoder.h"
 #include "bsp_adc.h"
@@ -290,11 +291,7 @@ __attribute__((noinline)) static void update_outer_telemetry(MotorAxis *axis)
     output->speed_rad_s = output_speed_rad_s;
     flags |= ((output->params.status & OUTPUT_ENCODER_ZERO_SET) != 0U) ? (1U << 2) : 0U;
     flags |= ((output->params.status & OUTPUT_ENCODER_CAL_OK) != 0U) ? (1U << 3) : 0U;
-    float angle = fmodf(axis->linear_hall.val.angle_rad - output->params.zero_rad, 6.283185307f);
-    if (angle < 0.0f)
-    {
-        angle += 6.283185307f;
-    }
+    float angle = Math_Wrap2Pi(axis->linear_hall.val.angle_rad - output->params.zero_rad);
     MotorOutputTelemetry *fb = &axis->output_feedback;
     fb->hall_position_rad = angle;
     fb->tracked_position_rad = output->position_rad;

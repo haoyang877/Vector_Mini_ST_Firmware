@@ -379,7 +379,7 @@ def main() -> None:
         "at32_hardware_irqs",
         at32_hardware_fixture(),
         2,
-        ["-I", ROOT / "projects/at32f456/application"],
+        ["-I", ROOT / "projects/at32f456/application", "-DAPP_ENABLE_RTT=1"],
     )
     run_c(
         args,

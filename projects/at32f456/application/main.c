@@ -68,7 +68,9 @@ void MCU_ADC_IRQ_HANDLER(void)
     {
         MotorAxis_SampleFast(&g_app.axis);
         MotorAxis_ControlFast(&g_app.axis);
+#if defined(APP_ENABLE_RTT) && APP_ENABLE_RTT
         RTT_Sampling(g_app.axis.state_machine.fast_sample_ticks);
+#endif
         if (AppHardwareCheck_IsCapturing(&s_hardware_check))
         {
             AppHardwareCheck_CaptureFast(&s_hardware_check);
@@ -120,7 +122,9 @@ int main(void)
     }
     g_app.endpoint.hardware_check = AppHardwareCheck_Bind(&s_hardware_check, &g_app.axis);
     App_Init(&g_app);
+#if defined(APP_ENABLE_RTT) && APP_ENABLE_RTT
     RTT_Init();
+#endif
     BspSystem_StartCycleCounter();
     if (Bsp_Start() != BSP_OK)
     {

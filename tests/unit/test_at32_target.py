@@ -14,11 +14,12 @@ from check_project_layout import check_project  # noqa: E402
 
 
 def check_target_options(tree: ET.ElementTree, target: str) -> None:
-    """工程只选择板卡和应用构建；不再解析已删除的逐项功能配置。"""
+    """工程只选择板卡和应用构建；AT32 APP 启用 AC6 空间优化与板级预包含。"""
     options = tree.findtext(".//Cads/VariousControls/MiscControls").replace("\\", "/")
     expected = (
-        f"--diag_suppress=1 -DFIRMWARE_TARGET_{target} "
-        + "--preinclude ../../../firmware/config/board_config.h"
+        f"-DFIRMWARE_TARGET_{target} "
+        + "-include ../../../firmware/config/board_config.h "
+        + "-Oz -fno-math-errno -fno-trapping-math"
     )
     if options != expected:
         raise AssertionError(f"Unexpected target configuration entry: {options}")
@@ -79,61 +80,39 @@ class At32TargetTests(unittest.TestCase):
             tree = ET.parse(project)
             with self.subTest(target=name):
                 actual = files_by_group(tree, project)
-                self.assertEqual(list(actual), [*group_names, "RTT"])
-                self.assertEqual(
-                    [path.as_posix() for path, _ in actual["RTT"]],
-                    ["firmware/third_party/segger_rtt/SEGGER_RTT.c"],
-                )
-                self.assertIn(
+                self.assertEqual(list(actual), group_names)
+                self.assertNotIn(
                     Path("firmware/app/app_rtt.c"),
                     [path for path, _ in actual["00_App"]],
                 )
-                for setting in ("ToolsetNumber", "ToolsetName", "pCCUsed", "uAC6"):
-                    self.assertEqual(tree.findtext(f".//{setting}"), old.findtext(f".//{setting}"))
+                self.assertEqual(tree.findtext(".//uAC6"), "1")
+                self.assertEqual(tree.findtext(".//TargetArmAds/Cads/Optim"), "7")
+                self.assertEqual(tree.findtext(".//TargetArmAds/Aads/ClangAsOpt"), "4")
                 for group in shared_groups:
-                    # 文件显示顺序可因板工程整理不同；共享源码和编译选项必须一致。
+                    # 文件显示顺序可因板工程整理不同；共享便携源码清单必须一致。
                     self.assertEqual(
                         sorted(
-                            (path, shared_options(path, options))
-                            for path, options in actual[group]
+                            path
+                            for path, _ in actual[group]
                             if path
                             not in {
-                                Path("firmware/app/app_rtt.c"),
                                 Path("firmware/app/diagnostics/app_hardware_check.c"),
                                 Path("firmware/app/diagnostics/app_hardware_check_stages.c"),
                             }
                         ),
-                        sorted(
-                            (path, shared_options(path, options))
-                            for path, options in baseline[group]
-                        ),
+                        sorted(path for path, _ in baseline[group]),
                     )
+                hot_files = {
+                    "foc.c",
+                    "foc_output.c",
+                    "pi_controller.c",
+                    "flux_observer.c",
+                    "encoder_feedback.c",
+                    "control_math.c",
+                }
                 for file in tree.findall(".//File"):
-                    if file.findtext("FileName") in ("motor_state_machine.c",):
-                        self.assertEqual(file.findtext(".//Cads/Optim"), "4")
-                        self.assertEqual(file.findtext(".//Cads/oTime"), "1")
-                old_cads = old.find(".//TargetArmAds/Cads")
-                new_cads = tree.find(".//TargetArmAds/Cads")
-                # AT32快环实机时限要求O3；其余公共设置仍必须和STM32一致。
-                self.assertEqual(new_cads.findtext("Optim"), "4")
-                self.assertEqual(new_cads.findtext("oTime"), "1")
-                board_optimization = {"VariousControls", "Optim", "oTime"}
-                self.assertEqual(
-                    [
-                        (item.tag, item.text)
-                        for item in new_cads
-                        if item.tag not in board_optimization
-                    ],
-                    [
-                        (item.tag, item.text)
-                        for item in old_cads
-                        if item.tag not in board_optimization
-                    ],
-                )
-                self.assertEqual(
-                    canonical(tree.find(".//TargetArmAds/Aads")),
-                    canonical(old.find(".//TargetArmAds/Aads")),
-                )
+                    if file.findtext("FileName") in hot_files:
+                        self.assertEqual(file.findtext(".//Cads/Optim"), "3")
                 for path, _ in actual["40_Platform"]:
                     self.assertTrue(
                         path.as_posix().startswith(
@@ -236,8 +215,8 @@ class At32TargetTests(unittest.TestCase):
                 ):
                     self.assertIn(f"{obj} (+RO)", fast)
                 self.assertIn("ScatterAssert(ImageLimit(RW_IRAM1) <= 0x2000FFE0)", text)
-                self.assertIn("encoder_calibration.o (i.EncoderCalibration_PublishLut)", flash)
-                self.assertIn("motor_state_machine.o (i.MotorStateMachine_NextState)", fast)
+                self.assertIn("encoder_calibration.o (.text.EncoderCalibration_PublishLut)", flash)
+                self.assertIn("motor_state_machine.o (.text.MotorStateMachine_NextState)", fast)
 
     def test_app_stack_is_separate_from_vendor(self):
         base = ROOT / "projects/at32f456/application"

@@ -11,6 +11,22 @@ typedef char PositionOtgRequiresBinary32[(sizeof(float) == sizeof(uint32_t) && F
                                              ? 1
                                              : -1];
 
+static float fast_cbrtf(float x)
+{
+    if (x <= 0.0f)
+    {
+        return 0.0f;
+    }
+    uint32_t bits;
+    memcpy(&bits, &x, sizeof(bits));
+    bits = bits / 3U + 0x2a517d3cU;
+    float y;
+    memcpy(&y, &bits, sizeof(y));
+    y = (2.0f * y + x / (y * y)) * (1.0f / 3.0f);
+    y = (2.0f * y + x / (y * y)) * (1.0f / 3.0f);
+    return (2.0f * y + x / (y * y)) * (1.0f / 3.0f);
+}
+
 /* 从当前参考的相对位移开始建表，逐段保留累加丢失的距离。 */
 typedef struct
 {
@@ -274,7 +290,7 @@ static bool build_segments(PositionOtg *plan, float target_rad, const PositionOt
             /* 从静止补齐剩余位移。三段 jerk 为 +j/-j/+j，时长 t/2t/t，
              * 总位移 2jt³，峰值速度 jt²、加速度 jt。制动与修正共至多六段。 */
             float distance = fabsf(cruise_displacement_rad);
-            float time_s = fmaxf(cbrtf(distance) / cbrtf(limits->jerk_rad_s3),
+            float time_s = fmaxf(fast_cbrtf(distance) / fast_cbrtf(limits->jerk_rad_s3),
                                  fmaxf(sqrtf(distance) / sqrtf(limits->acceleration_rad_s2),
                                        distance / limits->speed_rad_s));
             float jerk = ((cruise_displacement_rad / time_s) / time_s) / (2.0f * time_s);

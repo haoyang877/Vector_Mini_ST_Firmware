@@ -117,9 +117,9 @@ bool ParameterRecord_RestoreOutputEncoder(const MotorAxisRecord *record,
     if ((!legacy && !small && r->magic != PARAM_OUTPUT_ENCODER_V3) ||
         r->motor_crc32 != record->motor.record_crc32 || crc != Crc32_Compute(r, bytes, 0U) ||
         p->gear_ratio != encoder->params.gear_ratio || p->gear_ratio < 1.0f ||
-        p->gear_ratio != floorf(p->gear_ratio) || !isfinite(p->phase_rad) ||
-        fabsf(p->phase_rad) > _PI || !isfinite(p->zero_rad) || p->zero_rad < 0.0f ||
-        p->zero_rad >= _2PI || (p->direction != 1 && p->direction != -1) ||
+        p->gear_ratio > 1000000.0f || p->gear_ratio != (float)(int32_t)p->gear_ratio ||
+        !isfinite(p->phase_rad) || fabsf(p->phase_rad) > _PI || !isfinite(p->zero_rad) ||
+        p->zero_rad < 0.0f || p->zero_rad >= _2PI || (p->direction != 1 && p->direction != -1) ||
         ((p->status & 0x7fU) > OUTPUT_ENCODER_CAL_RELATION) || (p->status & ~0x183U) != 0U ||
         ((p->status & OUTPUT_ENCODER_CAL_OK) != 0U && (p->status & 0x7fU) != 0U))
     {

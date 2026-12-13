@@ -1,6 +1,8 @@
 #ifndef CONTROL_MATH_H
 #define CONTROL_MATH_H
 
+#include <stdint.h>
+
 /* 通用数学工具：纯函数，无硬件依赖与可变全局。 */
 
 #define _PI 3.1415926536f
@@ -78,5 +80,40 @@ float Math_Sqrt(float x);
  * @return x < 0 返回 -1，否则返回 1（含 0 与 NaN 返回 1）。
  */
 float Math_Sign(float x);
+
+/**
+ * @brief  把角度折算到 [0, 2pi) 范围，不依赖库函数 fmodf。
+ * @param  angle 输入角度，单位 rad。
+ * @return 归一化到 [0, 2pi) 的角度，单位 rad。
+ */
+float Math_Wrap2Pi(float angle);
+
+/**
+ * @brief  向最近整数四舍五入（远离零进位）。
+ * @param  x 处于 int32 范围内的有限浮点数。
+ * @return 四舍五入后的 32 位整数。
+ */
+int32_t Math_RoundInt(float x);
+
+/**
+ * @brief  向下取整为 32 位整数。
+ * @param  x 处于 int32 范围内的有限浮点数。
+ * @return 不大于 x 的最大整数。
+ */
+int32_t Math_FloorInt(float x);
+
+/**
+ * @brief  向上取整为 32 位整数。
+ * @param  x 处于 int32 范围内的有限浮点数。
+ * @return 不小于 x 的最小整数。
+ */
+int32_t Math_CeilInt(float x);
+
+/**
+ * @brief  非负单精度立方根近似，相对误差低于 1e-6。
+ * @param  x 非负有限输入。
+ * @return x 的立方根；x <= 0 返回 0。
+ */
+float Math_Cbrt(float x);
 
 #endif

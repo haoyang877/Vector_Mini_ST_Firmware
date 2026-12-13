@@ -250,7 +250,7 @@ uint8_t PhaseResistance_Step(PhaseResistance *state,
         return mask;
     }
     float delta_turns = turns - state->last_turns;
-    delta_turns -= roundf(delta_turns);
+    delta_turns -= (float)(int32_t)(delta_turns >= 0.0f ? delta_turns + 0.5f : delta_turns - 0.5f);
     state->last_turns = turns;
     ++state->ticks;
     float sign = (state->excitation & 1U) == 0U ? 1.0f : -1.0f;

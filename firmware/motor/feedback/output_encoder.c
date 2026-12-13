@@ -5,8 +5,7 @@
 
 static float wrap(float angle)
 {
-    angle = fmodf(angle, _2PI);
-    return angle < 0.0f ? angle + _2PI : angle;
+    return Math_Wrap2Pi(angle);
 }
 
 static float delta(float angle)
@@ -30,8 +29,8 @@ void OutputEncoder_Locate(OutputEncoder *encoder, uint16_t motor_q15, float hall
     float turns = 0.0f;
     if (p->gear_ratio != 1.0f)
     {
-        turns = roundf(((float)p->direction * p->gear_ratio * hall_rad + p->phase_rad - motor_rad) /
-                       _2PI);
+        turns = (float)Math_RoundInt(
+            ((float)p->direction * p->gear_ratio * hall_rad + p->phase_rad - motor_rad) / _2PI);
     }
     encoder->position_rad =
         wrap((float)p->direction * (motor_rad + turns * _2PI - p->phase_rad) / p->gear_ratio -
@@ -108,7 +107,7 @@ void OutputEncoder_CalibSample(OutputEncoderCalib *cal,
         OutputEncoder_CalibSetSample(
             cal,
             cal->count++,
-            (OutputEncoderCalibSample){(int32_t)lroundf((float)cal->motor_sum_counts / (float)n),
+            (OutputEncoderCalibSample){Math_RoundInt((float)cal->motor_sum_counts / (float)n),
                                        (uint16_t)((cal->sin_sum_counts + n / 2U) / n),
                                        (uint16_t)((cal->cos_sum_counts + n / 2U) / n)});
         cal->motor_sum_counts = 0;
@@ -159,7 +158,7 @@ static int32_t read_filtered_pair(const OutputEncoderCalib *cal,
         cos_sum += sample->cos_counts * weights[k];
     }
     LinearHall_Update(hall, (float)sin_sum / 256.0f, (float)cos_sum / 256.0f);
-    return corrected_counts((int32_t)lroundf(motor_sum / 256.0f), motor);
+    return corrected_counts(Math_RoundInt(motor_sum / 256.0f), motor);
 }
 
 static uint32_t build_hall_lut(const OutputEncoderCalib *cal,
@@ -202,8 +201,8 @@ static uint32_t build_hall_lut(const OutputEncoderCalib *cal,
             float filtered = (older_error + 2.0f * previous_error + error) * 0.25f;
             if (i > 2U)
             {
-                int begin_node = (int)ceilf(fminf(filtered_angle, unwrapped) / step);
-                int end_node = (int)floorf(fmaxf(filtered_angle, unwrapped) / step);
+                int begin_node = (int)Math_CeilInt(fminf(filtered_angle, unwrapped) / step);
+                int end_node = (int)Math_FloorInt(fmaxf(filtered_angle, unwrapped) / step);
                 for (int node = begin_node; node <= end_node; ++node)
                 {
                     float fraction =
@@ -212,9 +211,9 @@ static uint32_t build_hall_lut(const OutputEncoderCalib *cal,
                     uint8_t bit = (uint8_t)(1U << (index & 7U));
                     if ((covered[index >> 3U] & bit) == 0U)
                     {
-                        long correction =
-                            lroundf((filtered_error + fraction * (filtered - filtered_error)) *
-                                    (65536.0f / _2PI));
+                        int32_t correction = Math_RoundInt(
+                            (filtered_error + fraction * (filtered - filtered_error)) *
+                            (65536.0f / _2PI));
                         if (correction < INT16_MIN || correction > INT16_MAX)
                         {
                             return LINEAR_HALL_LUT_MAPPING;
@@ -238,7 +237,7 @@ static uint32_t build_hall_lut(const OutputEncoderCalib *cal,
     {
         return LINEAR_HALL_LUT_COVERAGE;
     }
-    int32_t mean = (int32_t)lroundf((float)sum / (float)LINEAR_HALL_LUT_SIZE);
+    int32_t mean = Math_RoundInt((float)sum / (float)LINEAR_HALL_LUT_SIZE);
     for (unsigned i = 0U; i < LINEAR_HALL_LUT_SIZE; ++i)
     {
         int32_t correction = hall->lut_q15[i] - mean;
@@ -259,8 +258,8 @@ bool OutputEncoder_CalibEnd(OutputEncoder *encoder,
     encoder->ready = false;
     memset(hall->lut_q15, 0, sizeof(hall->lut_q15));
     hall->lut_status = 0U;
-    if (encoder->params.gear_ratio < 1.0f ||
-        encoder->params.gear_ratio != floorf(encoder->params.gear_ratio))
+    if (encoder->params.gear_ratio < 1.0f || encoder->params.gear_ratio > 1000000.0f ||
+        encoder->params.gear_ratio != (float)(int32_t)encoder->params.gear_ratio)
     {
         encoder->params.status = OUTPUT_ENCODER_CAL_RELATION;
         return false;
@@ -313,10 +312,12 @@ bool OutputEncoder_CalibEnd(OutputEncoder *encoder,
     {
         OutputEncoderCalibSample value = OutputEncoder_CalibGetSample(cal, i);
         float phase = sample_phase(&value, hall, motor, ratio, direction);
-        sine += sinf(phase);
-        cosine += cosf(phase);
+        float s, c;
+        Math_SinCos(phase, &s, &c);
+        sine += s;
+        cosine += c;
     }
-    float phase = atan2f(sine, cosine);
+    float phase = Math_Atan2(sine, cosine);
     float peak_error = 0.0f;
     for (uint16_t i = 0U; i < OUTPUT_ENCODER_CAL_SAMPLES; ++i)
     {

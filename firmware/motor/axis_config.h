@@ -82,8 +82,7 @@ static inline bool MotorAxisProfile_UsesPositionLimits(const MotorAxisProfile *p
         profile->identity.numeric.config_revision == MOTOR_PRODUCT_AXIS_REVISION)
     {
         uint32_t joint = profile->identity.numeric.joint_type;
-        if ((MotorAxisProfile_IsContinuousWheel(profile) || joint == MOTOR_JOINT_ROLL ||
-             joint == MOTOR_JOINT_PITCH || joint == MOTOR_JOINT_YAW) &&
+        if (joint >= MOTOR_JOINT_ROLL && joint <= MOTOR_JOINT_WHEEL_LEFT &&
             profile->minimum_position_rad == 0.0f && profile->maximum_position_rad == 0.0f)
         {
             return false;
@@ -128,22 +127,31 @@ static inline bool MotorAxisProfile_AllowsPosition(const MotorAxisProfile *profi
                                                    float actual,
                                                    float target)
 {
+    if (profile == NULL || !valid || !isfinite(actual) || !isfinite(target))
+    {
+        return false;
+    }
     if (!MotorAxisProfile_UsesPositionLimits(profile))
     {
-        return valid && isfinite(actual) && isfinite(target);
+        return true;
     }
-    return profile != NULL && valid && isfinite(actual) && isfinite(target) &&
-           (profile->magic != MOTOR_AXIS_PROFILE_NUMERIC_MAGIC ||
-            (profile->identity.numeric.config_revision == MOTOR_JOINT_CONFIG_REVISION &&
-             (profile->identity.numeric.joint_type == MOTOR_JOINT_ROLL ||
-              profile->identity.numeric.joint_type == MOTOR_JOINT_PITCH)) ||
-            (profile->identity.numeric.config_revision == MOTOR_PRODUCT_AXIS_REVISION &&
-             ((profile->identity.numeric.joint_type >= MOTOR_JOINT_ROLL &&
-               profile->identity.numeric.joint_type <= MOTOR_JOINT_YAW) ||
-              profile->identity.numeric.joint_type == MOTOR_JOINT_LIFT))) &&
-           (profile->magic == 0U ||
-            (actual > profile->minimum_position_rad && actual < profile->maximum_position_rad &&
-             MotorAxisProfile_TargetWithinBounds(profile, target)));
+    if (profile->magic == MOTOR_AXIS_PROFILE_NUMERIC_MAGIC)
+    {
+        uint32_t rev = profile->identity.numeric.config_revision;
+        uint32_t joint = profile->identity.numeric.joint_type;
+        bool rev1_ok = rev == MOTOR_JOINT_CONFIG_REVISION &&
+                       (joint == MOTOR_JOINT_ROLL || joint == MOTOR_JOINT_PITCH);
+        bool rev2_ok =
+            rev == MOTOR_PRODUCT_AXIS_REVISION &&
+            ((joint >= MOTOR_JOINT_ROLL && joint <= MOTOR_JOINT_YAW) || joint == MOTOR_JOINT_LIFT);
+        if (!rev1_ok && !rev2_ok)
+        {
+            return false;
+        }
+    }
+    return profile->magic == 0U ||
+           (actual > profile->minimum_position_rad && actual < profile->maximum_position_rad &&
+            target >= profile->minimum_position_rad && target <= profile->maximum_position_rad);
 }
 
 /**

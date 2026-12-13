@@ -126,6 +126,10 @@ void observed_upload(InterfaceParam *record, const MotorConfiguration *configura
         + "\n#endif\n"
         + function_source(axis, "MotorCalibration_PublishLutFast")
         + "\n"
+        + function_source(axis, "queue_lut_publication")
+        + "\n"
+        + function_source(axis, "commit_calibration_record")
+        + "\n"
         + function_source(axis, "MotorCalibration_ProcessPublication")
         + r"""
 #undef ParameterRecord_Upload

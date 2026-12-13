@@ -374,7 +374,7 @@ static void print_fault_feedback(const char *name, uint32_t bits)
     assert(ProtocolMotor_HandleTarget(&endpoint, &exchange) == YG_PROTOCOL_OK);
     assert(YgProtocol_ReadU16Le(exchange.reply.data) == result);
     assert(endpoint.messages.feedback_pending);
-    assert(queue_pending_feedback(&endpoint) == YG_PROTOCOL_OK);
+    assert(ProtocolMotor_QueuePendingFeedback(&endpoint) == YG_PROTOCOL_OK);
     BspCanFrame frame;
     assert(queue_pop(&endpoint.tx_queue, &frame));
     yg_protocol_message_t feedback;
@@ -532,7 +532,7 @@ int main(void)
                                                  .message_type = parameter_types[i],
                                                  .payload = bytes,
                                                  .payload_length = i == 1U ? 12U : 4U}};
-        assert(handle_parameter_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
+        assert(ProtocolService_HandleParameter(&endpoint, &exchange) == YG_PROTOCOL_OK);
         print_vector(parameter_names[i], exchange.reply.data, exchange.reply.length);
     }
     ProtocolResponse job_response =

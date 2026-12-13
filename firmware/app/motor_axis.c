@@ -41,19 +41,8 @@ static const MotorAxisHardware s_board_hardware = {
     .write_record = BspFlash_Write,
 };
 
-void MotorAxis_Init(MotorAxis *axis)
+static void load_axis_configuration(MotorAxis *axis)
 {
-    if (axis->hardware == NULL)
-    {
-        axis->hardware = &s_board_hardware;
-    }
-    axis->foc.set_duty = axis->hardware->power.set_duty;
-    axis->calibration.write_record = axis->hardware->write_record;
-    axis->foc.bus_voltage_filter_alpha = 0.05f;
-    axis->foc.bus_current_filter_alpha = 0.05f;
-#if MOTOR_FIVE_PROTECTIONS_ENABLED
-    axis->foc.bus_voltage_filtered_v = NAN;
-#endif
     /* 固定启动暂存区与停机保存共用；装载失败沿用默认值。 */
     if (axis->hardware->read_record(&axis->calibration.storage.record,
                                     sizeof(axis->calibration.storage.record)) == BSP_OK)
@@ -101,6 +90,22 @@ void MotorAxis_Init(MotorAxis *axis)
             ? 1U
             : 0U;
     axis->parameters.save_status = PARAMETER_OK;
+}
+
+void MotorAxis_Init(MotorAxis *axis)
+{
+    if (axis->hardware == NULL)
+    {
+        axis->hardware = &s_board_hardware;
+    }
+    axis->foc.set_duty = axis->hardware->power.set_duty;
+    axis->calibration.write_record = axis->hardware->write_record;
+    axis->foc.bus_voltage_filter_alpha = 0.05f;
+    axis->foc.bus_current_filter_alpha = 0.05f;
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    axis->foc.bus_voltage_filtered_v = NAN;
+#endif
+    load_axis_configuration(axis);
     axis->calibration.parameters = &axis->parameters;
     MotorCurrentOffsets_Init(
         &axis->current_offsets, &axis->configuration, &axis->foc, BSP_ENABLED_BUS_CURRENT != 0);

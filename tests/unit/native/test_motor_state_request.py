@@ -27,7 +27,7 @@ def check_parameter_catalog() -> None:
         actual = (row["value_type"], row["scale"], row["access"])
         if actual != expected:
             raise RuntimeError(f"共享参数目录与生产映射不一致：{parameter_id}")
-    read_cases = source.split("ParameterStatus ParameterValue_Read", 1)[1].split(
+    read_cases = source.split("static ParameterStatus read_discrete_parameter", 1)[1].split(
         "static float speed_ceiling", 1
     )[0]
     special_ids = {

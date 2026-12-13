@@ -212,26 +212,80 @@ const char *MotorJointType_Name(uint32_t joint_type)
 }
 
 /** 记录 CRC 与齿槽表共用 common/crc32 的单一实现；只覆盖 crc32 字段之前的字节。 */
-static uint32_t record_crc(const MotorAxisProfile *p)
+static __attribute__((noinline)) uint32_t record_crc(const MotorAxisProfile *p)
 {
     return Crc32_Compute(p, (uint32_t)offsetof(MotorAxisProfile, crc32), 0U);
+}
+
+static inline bool
+load_product_profile(const MotorAxisProfile *stored, MotorAxisProfile *output, bool restore)
+{
+    const MotorAxisPreset *p = product_joint(stored->identity.numeric.joint_type);
+    if (p == NULL || !isfinite(stored->maximum_speed_rad_s) || stored->maximum_speed_rad_s <= 0.0f)
+    {
+        return false;
+    }
+    if (stored->maximum_speed_rad_s > p->speed_ceiling_rad_s)
+    {
+        if (!restore)
+        {
+            return false;
+        }
+        output->maximum_speed_rad_s = p->speed_ceiling_rad_s;
+        output->crc32 = record_crc(output);
+    }
+    if (p->output_travel_limit_rad == 0.0f)
+    {
+        if (stored->minimum_position_rad == 0.0f && stored->maximum_position_rad == 0.0f)
+        {
+            return true;
+        }
+        if (!restore || MotorAxisProfile_IsContinuousWheel(stored) ||
+            !isfinite(stored->minimum_position_rad) || !isfinite(stored->maximum_position_rad) ||
+            stored->minimum_position_rad >= stored->maximum_position_rad)
+        {
+            return false;
+        }
+        /* 旧 ROLL/PITCH/YAW 的行程由主控管理，只清除活动记录的上下界。 */
+        output->minimum_position_rad = 0.0f;
+        output->maximum_position_rad = 0.0f;
+        output->crc32 = record_crc(output);
+        return true;
+    }
+    const float limit = p->output_travel_limit_rad * p->gear_ratio;
+    if (!isfinite(stored->minimum_position_rad) || !isfinite(stored->maximum_position_rad))
+    {
+        return false;
+    }
+    if (stored->minimum_position_rad < -limit || stored->maximum_position_rad > limit)
+    {
+        if (!restore)
+        {
+            return false;
+        }
+        /* 原记录CRC已验证；运行时只采用旧设备行程与当前机械范围的交集。 */
+        output->minimum_position_rad = fmaxf(stored->minimum_position_rad, -limit);
+        output->maximum_position_rad = fminf(stored->maximum_position_rad, limit);
+        output->crc32 = record_crc(output);
+    }
+    return output->minimum_position_rad < output->maximum_position_rad;
 }
 
 static bool load_profile(const MotorAxisProfile *stored, MotorAxisProfile *output, bool restore)
 {
     const uint8_t *bytes = (const uint8_t *)stored;
-    bool zero = true, erased = true;
-    unsigned i;
+    uint8_t any_one = 0U;
+    uint8_t all_ones = 0xFFU;
     if (stored == NULL || output == NULL)
     {
         return false;
     }
-    for (i = 0; i < sizeof(*stored); ++i)
+    for (unsigned i = 0U; i < sizeof(*stored); ++i)
     {
-        zero = zero && bytes[i] == 0;
-        erased = erased && bytes[i] == 0xFF;
+        any_one |= bytes[i];
+        all_ones &= bytes[i];
     }
-    if (zero || erased)
+    if (any_one == 0U || all_ones == 0xFFU)
     {
         memset(output, 0, sizeof(*output));
         return true;
@@ -246,58 +300,7 @@ static bool load_profile(const MotorAxisProfile *stored, MotorAxisProfile *outpu
     {
         if (stored->identity.numeric.config_revision == MOTOR_PRODUCT_AXIS_REVISION)
         {
-            const uint32_t role = stored->identity.numeric.joint_type;
-            const MotorAxisPreset *p = product_joint(role);
-            if (p == NULL || !isfinite(stored->maximum_speed_rad_s) ||
-                stored->maximum_speed_rad_s <= 0.0f)
-            {
-                return false;
-            }
-            if (stored->maximum_speed_rad_s > p->speed_ceiling_rad_s)
-            {
-                if (!restore)
-                {
-                    return false;
-                }
-                output->maximum_speed_rad_s = p->speed_ceiling_rad_s;
-                output->crc32 = record_crc(output);
-            }
-            if (p->output_travel_limit_rad == 0.0f)
-            {
-                if (stored->minimum_position_rad == 0.0f && stored->maximum_position_rad == 0.0f)
-                {
-                    return true;
-                }
-                if (!restore || MotorAxisProfile_IsContinuousWheel(stored) ||
-                    !isfinite(stored->minimum_position_rad) ||
-                    !isfinite(stored->maximum_position_rad) ||
-                    stored->minimum_position_rad >= stored->maximum_position_rad)
-                {
-                    return false;
-                }
-                /* 旧 ROLL/PITCH/YAW 的行程由主控管理，只清除活动记录的上下界。 */
-                output->minimum_position_rad = 0.0f;
-                output->maximum_position_rad = 0.0f;
-                output->crc32 = record_crc(output);
-                return true;
-            }
-            const float limit = p->output_travel_limit_rad * p->gear_ratio;
-            if (!isfinite(stored->minimum_position_rad) || !isfinite(stored->maximum_position_rad))
-            {
-                return false;
-            }
-            if (stored->minimum_position_rad < -limit || stored->maximum_position_rad > limit)
-            {
-                if (!restore)
-                {
-                    return false;
-                }
-                /* 原记录CRC已验证；运行时只采用旧设备行程与当前机械范围的交集。 */
-                output->minimum_position_rad = fmaxf(stored->minimum_position_rad, -limit);
-                output->maximum_position_rad = fminf(stored->maximum_position_rad, limit);
-                output->crc32 = record_crc(output);
-            }
-            return output->minimum_position_rad < output->maximum_position_rad;
+            return load_product_profile(stored, output, restore);
         }
         if (stored->identity.numeric.joint_type > MOTOR_JOINT_WHEEL_LEFT ||
             stored->identity.numeric.config_revision > MOTOR_JOINT_CONFIG_REVISION)
@@ -323,7 +326,7 @@ static bool load_profile(const MotorAxisProfile *stored, MotorAxisProfile *outpu
     }
     return isfinite(stored->minimum_position_rad) && isfinite(stored->maximum_position_rad) &&
            stored->minimum_position_rad < stored->maximum_position_rad &&
-           isfinite(stored->maximum_speed_rad_s) && stored->maximum_speed_rad_s > 0;
+           isfinite(stored->maximum_speed_rad_s) && stored->maximum_speed_rad_s > 0.0f;
 }
 
 bool MotorAxisProfile_Load(const MotorAxisProfile *stored, MotorAxisProfile *output)
@@ -343,11 +346,7 @@ bool MotorAxisProfile_Create(MotorAxisProfile *output,
                              float maximum_speed_rad_s)
 {
     MotorAxisProfile candidate;
-    if (output == NULL || name == NULL)
-    {
-        return false;
-    }
-    if (strcmp(name, "roll") != 0 && strcmp(name, "pitch") != 0)
+    if (output == NULL || name == NULL || (strcmp(name, "roll") != 0 && strcmp(name, "pitch") != 0))
     {
         return false;
     }
@@ -398,29 +397,30 @@ bool MotorAxisProfile_CreateJoint(MotorAxisProfile *output,
 
 bool MotorAxisProfile_Resolve(const MotorAxisProfile *profile, MotorJointControlConfig *output)
 {
+    static const MotorJointControlConfig s_v1_defaults = {AXIS_JOINT_V1_POSITION_KP,
+                                                          AXIS_JOINT_V1_POSITION_KD,
+                                                          AXIS_JOINT_V1_SPEED_KP,
+                                                          AXIS_JOINT_V1_ROLL_SPEED_KI,
+                                                          AXIS_JOINT_V1_ACCEL_RAD_S2,
+                                                          AXIS_JOINT_V1_DECEL_RAD_S2,
+                                                          AXIS_JOINT_V1_CURRENT_LIMIT_A};
     MotorAxisProfile checked;
-    MotorJointControlConfig config = {AXIS_JOINT_V1_POSITION_KP,
-                                      AXIS_JOINT_V1_POSITION_KD,
-                                      AXIS_JOINT_V1_SPEED_KP,
-                                      AXIS_JOINT_V1_ROLL_SPEED_KI,
-                                      AXIS_JOINT_V1_ACCEL_RAD_S2,
-                                      AXIS_JOINT_V1_DECEL_RAD_S2,
-                                      AXIS_JOINT_V1_CURRENT_LIMIT_A};
-    float minimum, maximum;
-    if (output != NULL && MotorAxisProfile_Load(profile, &checked) &&
-        checked.magic == MOTOR_AXIS_PROFILE_NUMERIC_MAGIC &&
-        checked.identity.numeric.config_revision == MOTOR_PRODUCT_AXIS_REVISION)
-    {
-        const MotorAxisPreset *p = product_joint(checked.identity.numeric.joint_type);
-        *output = p->control;
-        return true;
-    }
     if (output == NULL || !MotorAxisProfile_Load(profile, &checked) ||
-        checked.magic != MOTOR_AXIS_PROFILE_NUMERIC_MAGIC ||
-        checked.identity.numeric.config_revision != MOTOR_JOINT_CONFIG_REVISION)
+        checked.magic != MOTOR_AXIS_PROFILE_NUMERIC_MAGIC)
     {
         return false;
     }
+    if (checked.identity.numeric.config_revision == MOTOR_PRODUCT_AXIS_REVISION)
+    {
+        *output = product_joint(checked.identity.numeric.joint_type)->control;
+        return true;
+    }
+    if (checked.identity.numeric.config_revision != MOTOR_JOINT_CONFIG_REVISION)
+    {
+        return false;
+    }
+    MotorJointControlConfig config = s_v1_defaults;
+    float minimum, maximum;
     switch (checked.identity.numeric.joint_type)
     {
     case MOTOR_JOINT_ROLL:

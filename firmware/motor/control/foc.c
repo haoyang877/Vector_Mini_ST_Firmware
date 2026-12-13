@@ -41,25 +41,14 @@ void Foc_UpdateCurrentLimits(FocState *foc)
     foc->id_pi.output_max = foc->iq_pi.output_max = maximum_voltage_v;
 }
 
-/* 计算 d/q 轴调制比并按最大调制深度限幅；母线电压无效时清零输出。
- * 返回值只表示本次是否产生有效调制，不表示功率级已使能。 */
-static bool foc_set_voltage_modulation(FocState *foc, float voltage_d, float voltage_q)
+/* 计算 d/q 轴调制比并按最大调制深度限幅；调用方已保证母线电压为正。 */
+static void foc_set_voltage_modulation(FocState *foc, float voltage_d, float voltage_q)
 {
-    float voltage_to_modulation;
-    float modulation_magnitude;
-
-    if (foc->bus_voltage_filtered_v <= 0.0f)
-    {
-        foc->mod_dq.d = 0.0f;
-        foc->mod_dq.q = 0.0f;
-        foc->duty = 0.0f;
-        return false;
-    }
-
-    voltage_to_modulation = 1.5f / foc->bus_voltage_filtered_v;
+    float voltage_to_modulation = 1.5f / foc->bus_voltage_filtered_v;
     foc->mod_dq.d = voltage_to_modulation * voltage_d;
     foc->mod_dq.q = voltage_to_modulation * voltage_q;
-    modulation_magnitude = Math_Sqrt(foc->mod_dq.d * foc->mod_dq.d + foc->mod_dq.q * foc->mod_dq.q);
+    float modulation_magnitude =
+        Math_Sqrt(foc->mod_dq.d * foc->mod_dq.d + foc->mod_dq.q * foc->mod_dq.q);
 
     if (modulation_magnitude > FOC_MAX_MODULATION)
     {
@@ -69,16 +58,9 @@ static bool foc_set_voltage_modulation(FocState *foc, float voltage_d, float vol
         modulation_magnitude = FOC_MAX_MODULATION;
     }
 
-    if (modulation_magnitude > 0.0f)
-    {
-        foc->duty = Math_Sign(foc->mod_dq.q) * modulation_magnitude / FOC_MAX_MODULATION;
-    }
-    else
-    {
-        foc->duty = 0.0f;
-    }
-
-    return true;
+    foc->duty = modulation_magnitude > 0.0f
+                    ? Math_Sign(foc->mod_dq.q) * modulation_magnitude / FOC_MAX_MODULATION
+                    : 0.0f;
 }
 
 /* 变换只组织坐标，不改变单位、相序或现有数值算法。 */
@@ -205,27 +187,27 @@ int32_t Svm_SectorJudge(const AlphaBetaVector *ab, ABCVect *duty)
     return sector;
 }
 
-bool Foc_Prepare(const MotorConfiguration *configuration,
-                 FocState *foc,
-                 MotorControlState *motor,
-                 FocControlLaw law,
-                 float phase,
-                 float phase_vel,
-                 float d_reference,
-                 float q_reference)
+static inline float prepare_foc_references(const MotorConfiguration *configuration,
+                                           MotorControlState *motor,
+                                           FocControlLaw law,
+                                           float phase,
+                                           float phase_vel,
+                                           float *d_reference,
+                                           float *q_reference)
 {
     float limit_a = configuration->application.current_limit_a;
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
-    if ((unsigned)law > FOC_CONTROL_VOLTAGE || !isfinite(d_reference) || !isfinite(q_reference) ||
+    if ((unsigned)law > FOC_CONTROL_VOLTAGE || !isfinite(*d_reference) || !isfinite(*q_reference) ||
         !isfinite(phase) || !isfinite(phase_vel) ||
         !(limit_a > 0.0f && limit_a <= CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A))
 #else
+    (void)phase;
+    (void)phase_vel;
     if ((unsigned)law > FOC_CONTROL_VOLTAGE ||
-        (law == FOC_CONTROL_VOLTAGE && (!isfinite(d_reference) || !isfinite(q_reference))))
+        (law == FOC_CONTROL_VOLTAGE && (!isfinite(*d_reference) || !isfinite(*q_reference))))
 #endif
     {
-        MotorFault_Report(motor, MOTOR_FAULT_INVALID_PARAMETERS);
-        return false;
+        goto invalid;
     }
     bool current_loop = law == FOC_CONTROL_CURRENT;
     /* 标定保持 NONE 控制模式，启动、交接和制动均执行同一矢量预算。 */
@@ -236,33 +218,51 @@ bool Foc_Prepare(const MotorConfiguration *configuration,
         if (!(calibration_limit_a > 0.0f &&
               calibration_limit_a <= CURRENT_SENSE_PROFILE_CALIB_LIMIT_MAX_A))
         {
-            MotorFault_Report(motor, MOTOR_FAULT_INVALID_PARAMETERS);
-            return false;
+            goto invalid;
         }
 #endif
         limit_a = fminf(limit_a, calibration_limit_a);
     }
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
-    if (current_loop && !(fabsf(d_reference) <= 100.0f && fabsf(q_reference) <= 100.0f))
+    if (current_loop && !(fabsf(*d_reference) <= 100.0f && fabsf(*q_reference) <= 100.0f))
 #else
     if (!(limit_a > 0.0f && limit_a <= 100.0f) ||
-        (current_loop && !(fabsf(d_reference) <= 100.0f && fabsf(q_reference) <= 100.0f)))
+        (current_loop && !(fabsf(*d_reference) <= 100.0f && fabsf(*q_reference) <= 100.0f)))
 #endif
     {
-        MotorFault_Report(motor, MOTOR_FAULT_INVALID_PARAMETERS);
-        return false;
+        goto invalid;
     }
     if (current_loop)
     {
-        float current_squared_a2 = d_reference * d_reference + q_reference * q_reference;
+        float current_squared_a2 = *d_reference * *d_reference + *q_reference * *q_reference;
         if (current_squared_a2 > limit_a * limit_a)
         {
             float scale = limit_a / sqrtf(current_squared_a2);
-            d_reference *= scale;
-            q_reference *= scale;
+            *d_reference *= scale;
+            *q_reference *= scale;
         }
     }
+    return limit_a;
+invalid:
+    MotorFault_Report(motor, MOTOR_FAULT_INVALID_PARAMETERS);
+    return -1.0f;
+}
 
+bool Foc_Prepare(const MotorConfiguration *configuration,
+                 FocState *foc,
+                 MotorControlState *motor,
+                 FocControlLaw law,
+                 float phase,
+                 float phase_vel,
+                 float d_reference,
+                 float q_reference)
+{
+    float limit_a = prepare_foc_references(
+        configuration, motor, law, phase, phase_vel, &d_reference, &q_reference);
+    if (limit_a < 0.0f)
+    {
+        return false;
+    }
     /* 各控制律共用实测电流变换。 */
     Clarke_Transform(&foc->phase_current_a, &foc->current_ab_a);
     Park_Transform(&foc->current_ab_a, phase, &foc->current_dq_a);
@@ -273,7 +273,7 @@ bool Foc_Prepare(const MotorConfiguration *configuration,
         return false;
     }
 #else
-    if (!current_loop &&
+    if (law != FOC_CONTROL_CURRENT &&
         !(foc->current_dq_a.d * foc->current_dq_a.d + foc->current_dq_a.q * foc->current_dq_a.q <=
           limit_a * limit_a))
     {

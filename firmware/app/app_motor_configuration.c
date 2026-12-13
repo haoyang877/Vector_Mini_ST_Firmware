@@ -9,19 +9,20 @@
 
 static uint8_t model_id(const MotorAxisPreset *preset)
 {
+    static const char *const s_model_names[] = {
+        HT8115_MODEL_NAME, YQ5708_MODEL_NAME, YQ5740_MODEL_NAME};
     if (preset == NULL)
     {
         return 0U;
     }
-    if (strcmp(preset->model_name, HT8115_MODEL_NAME) == 0)
+    for (unsigned i = 0U; i < sizeof(s_model_names) / sizeof(s_model_names[0]); ++i)
     {
-        return 1U;
+        if (strcmp(preset->model_name, s_model_names[i]) == 0)
+        {
+            return (uint8_t)(i + 1U);
+        }
     }
-    if (strcmp(preset->model_name, YQ5708_MODEL_NAME) == 0)
-    {
-        return 2U;
-    }
-    return strcmp(preset->model_name, YQ5740_MODEL_NAME) == 0 ? 3U : 0U;
+    return 0U;
 }
 
 static bool encode_value(float value, uint32_t scale, int32_t *output)
@@ -99,135 +100,123 @@ static bool stopped(MotorAxis *axis)
            fabsf(status.speed_rad_s) < 0.523598776f;
 }
 
-static void configure(void *context,
-                      const ProtocolMotorConfigurationRequest *request,
-                      ProtocolMotorConfigurationReply *reply)
+static void handle_read(const AppMotorConfiguration *service,
+                        const ProtocolMotorConfigurationRequest *request,
+                        ProtocolMotorConfigurationReply *reply)
 {
-    AppMotorConfiguration *service = context;
-    MotorAxis *axis = service->axis;
-    reply->status = PROTOCOL_DENIED;
-    if (request->operation == 0U)
+    if (request->page == 1U && !service->saved)
     {
-        if (request->page == 1U && !service->saved)
-        {
-            reply->status = PROTOCOL_UNSUPPORTED;
-            return;
-        }
-        uint32_t revision = request->page == 1U ? service->saved_revision
-                            : service->saved    ? service->previous_revision
-                                                : axis->parameters.stored_record_crc;
-        if (request->page == 1U)
-        {
-            describe_pending(service, revision, true, reply);
-            reply->status = PROTOCOL_OK;
-        }
-        else
-        {
-            reply->status = describe(&axis->configuration, revision, service->saved, reply)
-                                ? PROTOCOL_OK
-                                : PROTOCOL_FAILED;
-        }
-        if (service->storage_failed)
-        {
-            reply->flags |= 16U;
-        }
+        reply->status = PROTOCOL_UNSUPPORTED;
         return;
     }
-    if (request->operation >= 2U)
+    uint32_t revision = request->page == 1U ? service->saved_revision
+                        : service->saved    ? service->previous_revision
+                                            : service->axis->parameters.stored_record_crc;
+    if (request->page == 1U)
     {
-        uint8_t actual_uid[BSP_SYSTEM_UID_BYTES];
-        if (BspSystem_ReadUid(actual_uid) != BSP_OK ||
-            memcmp(actual_uid, request->uid, sizeof(actual_uid)) != 0)
-        {
-            return;
-        }
-    }
-    if (request->operation == 3U)
-    {
-        if (service->saved && !service->storage_failed &&
-            request->revision == service->saved_revision && axis->state_machine.starts_locked &&
-            axis->motor.fault_code == MOTOR_FAULT_NONE &&
-            MotorStateMachine_ArePhasesDisabled(&axis->state_machine))
-        {
-            if (!service->restart_requested)
-            {
-                service->restart_at_ms = BspSystem_TimeMs();
-            }
-            service->restart_requested = true;
-            reply->status = PROTOCOL_ACCEPTED;
-        }
-        return;
-    }
-    if (request->operation == 2U)
-    {
-        if (!service->prepared || request->revision != service->prepare_number ||
-            service->storage_failed)
-        {
-            return;
-        }
-        if (service->saved)
-        {
-            describe_pending(service, service->saved_revision, true, reply);
-            reply->status = PROTOCOL_OK;
-            return;
-        }
-        if (!stopped(axis) || service->saved_request.revision != axis->parameters.stored_record_crc)
-        {
-            return;
-        }
-        MotorConfiguration *candidate = &axis->calibration.workspace.parameters;
-        const MotorAxisPreset *preset = MotorAxisProfile_ForNode(service->saved_request.node);
-        if (!build_candidate(&service->saved_request, preset, candidate))
-        {
-            return;
-        }
-        if (!MotorStateMachine_LockStartsAndRequestStop(&axis->state_machine))
-        {
-            return;
-        }
-        service->previous_revision = service->saved_request.revision;
-        candidate->device.can_bitrate_profile = axis->configuration.device.can_bitrate_profile;
-        ParameterRecord_Upload(&axis->calibration.storage.record.motor, candidate);
-        memset(&axis->calibration.storage.record.output,
-               0,
-               sizeof(axis->calibration.storage.record.output));
-        uint32_t expected = Crc32_Compute(
-            &axis->calibration.storage.record, sizeof(axis->calibration.storage.record), 0U);
-        uint32_t mask = BspSystem_EnterCritical();
-        bool off = axis->state_machine.state == MOTOR_STATE_IDLE &&
-                   axis->motor.fault_code == MOTOR_FAULT_NONE &&
-                   axis->hardware->power.phases_disabled();
-        bool stored =
-            off &&
-            axis->hardware->write_record(&axis->calibration.storage.record,
-                                         sizeof(axis->calibration.storage.record)) == BSP_OK &&
-            axis->hardware->read_record(&axis->calibration.storage.record,
-                                        sizeof(axis->calibration.storage.record)) == BSP_OK &&
-            expected == Crc32_Compute(&axis->calibration.storage.record,
-                                      sizeof(axis->calibration.storage.record),
-                                      0U);
-        BspSystem_ExitCritical(mask);
-        if (!stored)
-        {
-            service->storage_failed = true;
-            reply->status = PROTOCOL_FAILED;
-            return;
-        }
-        service->saved = true;
-        service->saved_revision = axis->calibration.storage.record.motor.record_crc32;
-        axis->parameters.stored_record_crc = service->saved_revision;
-        describe_pending(service, service->saved_revision, true, reply);
+        describe_pending(service, revision, true, reply);
         reply->status = PROTOCOL_OK;
+    }
+    else
+    {
+        reply->status = describe(&service->axis->configuration, revision, service->saved, reply)
+                            ? PROTOCOL_OK
+                            : PROTOCOL_FAILED;
+    }
+    if (service->storage_failed)
+    {
+        reply->flags |= 16U;
+    }
+}
+
+static void handle_activate(AppMotorConfiguration *service,
+                            const ProtocolMotorConfigurationRequest *request,
+                            ProtocolMotorConfigurationReply *reply)
+{
+    MotorAxis *axis = service->axis;
+    if (service->saved && !service->storage_failed &&
+        request->revision == service->saved_revision && axis->state_machine.starts_locked &&
+        axis->motor.fault_code == MOTOR_FAULT_NONE &&
+        MotorStateMachine_ArePhasesDisabled(&axis->state_machine))
+    {
+        if (!service->restart_requested)
+        {
+            service->restart_at_ms = BspSystem_TimeMs();
+        }
+        service->restart_requested = true;
+        reply->status = PROTOCOL_ACCEPTED;
+    }
+}
+
+static void handle_commit(AppMotorConfiguration *service,
+                          const ProtocolMotorConfigurationRequest *request,
+                          ProtocolMotorConfigurationReply *reply)
+{
+    MotorAxis *axis = service->axis;
+    if (!service->prepared || request->revision != service->prepare_number ||
+        service->storage_failed)
+    {
         return;
     }
     if (service->saved)
     {
-        reply->status =
-            same_request(request, &service->saved_request) ? PROTOCOL_OK : PROTOCOL_BUSY;
-        if (reply->status == PROTOCOL_OK)
+        describe_pending(service, service->saved_revision, true, reply);
+        reply->status = PROTOCOL_OK;
+        return;
+    }
+    if (!stopped(axis) || service->saved_request.revision != axis->parameters.stored_record_crc)
+    {
+        return;
+    }
+    MotorConfiguration *candidate = &axis->calibration.workspace.parameters;
+    const MotorAxisPreset *preset = MotorAxisProfile_ForNode(service->saved_request.node);
+    if (!build_candidate(&service->saved_request, preset, candidate) ||
+        !MotorStateMachine_LockStartsAndRequestStop(&axis->state_machine))
+    {
+        return;
+    }
+    service->previous_revision = service->saved_request.revision;
+    candidate->device.can_bitrate_profile = axis->configuration.device.can_bitrate_profile;
+    MotorAxisRecord *record = &axis->calibration.storage.record;
+    ParameterRecord_Upload(&record->motor, candidate);
+    memset(&record->output, 0, sizeof(record->output));
+    uint32_t expected = Crc32_Compute(record, sizeof(*record), 0U);
+    uint32_t mask = BspSystem_EnterCritical();
+    bool off = axis->state_machine.state == MOTOR_STATE_IDLE &&
+               axis->motor.fault_code == MOTOR_FAULT_NONE &&
+               axis->hardware->power.phases_disabled();
+    bool stored = off && axis->hardware->write_record(record, sizeof(*record)) == BSP_OK &&
+                  axis->hardware->read_record(record, sizeof(*record)) == BSP_OK &&
+                  expected == Crc32_Compute(record, sizeof(*record), 0U);
+    BspSystem_ExitCritical(mask);
+    if (!stored)
+    {
+        service->storage_failed = true;
+        reply->status = PROTOCOL_FAILED;
+        return;
+    }
+    service->saved = true;
+    service->saved_revision = record->motor.record_crc32;
+    axis->parameters.stored_record_crc = service->saved_revision;
+    describe_pending(service, service->saved_revision, true, reply);
+    reply->status = PROTOCOL_OK;
+}
+
+static void handle_prepare(AppMotorConfiguration *service,
+                           const ProtocolMotorConfigurationRequest *request,
+                           ProtocolMotorConfigurationReply *reply)
+{
+    MotorAxis *axis = service->axis;
+    if (service->saved)
+    {
+        if (same_request(request, &service->saved_request))
         {
             describe_pending(service, service->prepare_number, true, reply);
             reply->status = PROTOCOL_OK;
+        }
+        else
+        {
+            reply->status = PROTOCOL_BUSY;
         }
         return;
     }
@@ -241,8 +230,8 @@ static void configure(void *context,
         return;
     }
     const MotorAxisPreset *preset = MotorAxisProfile_ForNode(request->node);
-    if (request->version != 1U || request->flags != 1U || request->model != model_id(preset) ||
-        preset == NULL)
+    if (request->version != 1U || request->flags != 1U || preset == NULL ||
+        request->model != model_id(preset))
     {
         reply->status = PROTOCOL_INVALID_ARGUMENT;
         return;
@@ -263,20 +252,51 @@ static void configure(void *context,
         reply->status = PROTOCOL_OUT_OF_RANGE;
         return;
     }
-    if (!service->prepared)
+    if (service->prepare_number == UINT32_MAX)
     {
-        if (service->prepare_number == UINT32_MAX)
-        {
-            reply->status = PROTOCOL_BUSY;
-            return;
-        }
-        ++service->prepare_number;
+        reply->status = PROTOCOL_BUSY;
+        return;
     }
+    ++service->prepare_number;
     service->prepared = true;
     service->saved_request = *request;
     describe_pending(service, service->prepare_number, false, reply);
     reply->flags |= 32U;
     reply->status = PROTOCOL_OK;
+}
+
+static void configure(void *context,
+                      const ProtocolMotorConfigurationRequest *request,
+                      ProtocolMotorConfigurationReply *reply)
+{
+    AppMotorConfiguration *service = context;
+    reply->status = PROTOCOL_DENIED;
+    if (request->operation == 0U)
+    {
+        handle_read(service, request, reply);
+        return;
+    }
+    if (request->operation >= 2U)
+    {
+        uint8_t actual_uid[BSP_SYSTEM_UID_BYTES];
+        if (BspSystem_ReadUid(actual_uid) != BSP_OK ||
+            memcmp(actual_uid, request->uid, sizeof(actual_uid)) != 0)
+        {
+            return;
+        }
+    }
+    if (request->operation == 3U)
+    {
+        handle_activate(service, request, reply);
+    }
+    else if (request->operation == 2U)
+    {
+        handle_commit(service, request, reply);
+    }
+    else
+    {
+        handle_prepare(service, request, reply);
+    }
 }
 
 void AppMotorConfiguration_Init(AppMotorConfiguration *service,

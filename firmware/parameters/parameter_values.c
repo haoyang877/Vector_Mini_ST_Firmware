@@ -144,6 +144,84 @@ static ParameterStatus encode_float(float value, uint32_t scale, uint32_t *raw)
     return PARAMETER_OK;
 }
 
+static ParameterStatus read_discrete_parameter(const MotorConfiguration *configuration,
+                                               uint32_t revision,
+                                               uint8_t parameter_id,
+                                               ParameterValue *candidate)
+{
+    switch (parameter_id)
+    {
+    case 0U:
+        candidate->raw_value = revision;
+        break;
+    case 3U:
+        candidate->raw_value = configuration->device.node_id;
+        break;
+    case 4U:
+        candidate->raw_value = 1U;
+        break;
+    case 5U:
+        if (configuration->model.motor_pole_pairs <= 0)
+        {
+            return PARAMETER_OUT_OF_RANGE;
+        }
+        candidate->raw_value = (uint32_t)configuration->model.motor_pole_pairs;
+        break;
+    case 10U:
+        candidate->value_type = PARAMETER_VALUE_I32;
+        if (encode_float((configuration->model.motor_d_inductance_h +
+                          configuration->model.motor_q_inductance_h) *
+                             0.5f,
+                         1000000000.0f,
+                         &candidate->raw_value) != PARAMETER_OK)
+        {
+            return PARAMETER_OUT_OF_RANGE;
+        }
+        break;
+    case 0x40U:
+        candidate->raw_value = configuration->device.encoder.electrical_zero_q15;
+        break;
+    case 0x41U:
+        candidate->raw_value = configuration->device.encoder.mechanical_zero_q15;
+        break;
+    case 0x42U:
+        candidate->raw_value = configuration->device.encoder.reverse;
+        break;
+    case 0x43U:
+        /* 参数目录定义的是完整有效布尔值，不能把部分标志 0x01 解释为有效。 */
+        candidate->raw_value =
+            (configuration->device.encoder.calib_flag & ENC_CALIB_ALL) == ENC_CALIB_ALL ? 1U : 0U;
+        break;
+    case 0x4CU:
+        candidate->raw_value = CURRENT_SENSE_SHUNT_MILLIOHM;
+        break;
+    case 0x4DU:
+        candidate->raw_value = configuration->configuration_confirmed ? 1U : 0U;
+        candidate->access |= PARAMETER_ACCESS_WRITE_IDLE;
+        break;
+#if BSP_ENABLED_CAN_BITRATE_CONFIG
+    case 0x71U:
+        candidate->raw_value = CanBitrate_Value(configuration->device.can_bitrate_profile);
+        candidate->access |= PARAMETER_ACCESS_WRITE_IDLE;
+        break;
+#endif
+    case 0x4EU:
+        candidate->raw_value = (uint32_t)configuration->configuration_source;
+        break;
+    case 0x68U:
+        candidate->raw_value = configuration->application.speed_feedforward.enabled ? 1U : 0U;
+        candidate->access |= PARAMETER_ACCESS_WRITE_IDLE;
+        break;
+    default:
+        return PARAMETER_UNSUPPORTED;
+    }
+    if (parameter_id >= 0x40U && parameter_id <= 0x4BU)
+    {
+        candidate->access |= PARAMETER_ACCESS_CALIBRATION;
+    }
+    return PARAMETER_OK;
+}
+
 ParameterStatus ParameterValue_Read(const MotorConfiguration *configuration,
                                     uint32_t revision,
                                     uint8_t parameter_id,
@@ -175,76 +253,11 @@ ParameterStatus ParameterValue_Read(const MotorConfiguration *configuration,
     }
     else
     {
-        switch (parameter_id)
+        ParameterStatus status =
+            read_discrete_parameter(configuration, revision, parameter_id, &candidate);
+        if (status != PARAMETER_OK)
         {
-        case 0U:
-            candidate.raw_value = revision;
-            break;
-        case 3U:
-            candidate.raw_value = configuration->device.node_id;
-            break;
-        case 4U:
-            candidate.raw_value = 1U;
-            break;
-        case 5U:
-            if (configuration->model.motor_pole_pairs <= 0)
-            {
-                return PARAMETER_OUT_OF_RANGE;
-            }
-            candidate.raw_value = (uint32_t)configuration->model.motor_pole_pairs;
-            break;
-        case 10U:
-            candidate.value_type = PARAMETER_VALUE_I32;
-            if (encode_float((configuration->model.motor_d_inductance_h +
-                              configuration->model.motor_q_inductance_h) *
-                                 0.5f,
-                             1000000000.0f,
-                             &candidate.raw_value) != PARAMETER_OK)
-            {
-                return PARAMETER_OUT_OF_RANGE;
-            }
-            break;
-        case 0x40U:
-            candidate.raw_value = configuration->device.encoder.electrical_zero_q15;
-            break;
-        case 0x41U:
-            candidate.raw_value = configuration->device.encoder.mechanical_zero_q15;
-            break;
-        case 0x42U:
-            candidate.raw_value = configuration->device.encoder.reverse;
-            break;
-        case 0x43U:
-            /* 参数目录定义的是完整有效布尔值，不能把部分标志 0x01 解释为有效。 */
-            candidate.raw_value =
-                (configuration->device.encoder.calib_flag & ENC_CALIB_ALL) == ENC_CALIB_ALL ? 1U
-                                                                                            : 0U;
-            break;
-        case 0x4CU:
-            candidate.raw_value = CURRENT_SENSE_SHUNT_MILLIOHM;
-            break;
-        case 0x4DU:
-            candidate.raw_value = configuration->configuration_confirmed ? 1U : 0U;
-            candidate.access |= PARAMETER_ACCESS_WRITE_IDLE;
-            break;
-#if BSP_ENABLED_CAN_BITRATE_CONFIG
-        case 0x71U:
-            candidate.raw_value = CanBitrate_Value(configuration->device.can_bitrate_profile);
-            candidate.access |= PARAMETER_ACCESS_WRITE_IDLE;
-            break;
-#endif
-        case 0x4EU:
-            candidate.raw_value = (uint32_t)configuration->configuration_source;
-            break;
-        case 0x68U:
-            candidate.raw_value = configuration->application.speed_feedforward.enabled ? 1U : 0U;
-            candidate.access |= PARAMETER_ACCESS_WRITE_IDLE;
-            break;
-        default:
-            return PARAMETER_UNSUPPORTED;
-        }
-        if (parameter_id >= 0x40U && parameter_id <= 0x4BU)
-        {
-            candidate.access |= PARAMETER_ACCESS_CALIBRATION;
+            return status;
         }
     }
     *value = candidate;
@@ -361,20 +374,16 @@ static bool find_bounded_gain_max(uint8_t id, float *maximum)
     return false;
 }
 
-ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
-                                     const ParameterWriteRequest *request)
+static ParameterStatus apply_discrete_parameter(MotorConfiguration *configuration,
+                                                const ParameterWriteRequest *request)
 {
-    if (configuration == NULL || request == NULL)
-    {
-        return PARAMETER_INVALID_ARGUMENT;
-    }
     uint8_t id = request->parameter_id;
+    if (request->value_type != PARAMETER_VALUE_U32)
+    {
+        return PARAMETER_BAD_TYPE;
+    }
     if (BSP_ENABLED_CAN_BITRATE_CONFIG && id == CAN_BITRATE_PARAMETER_ID)
     {
-        if (request->value_type != PARAMETER_VALUE_U32)
-        {
-            return PARAMETER_BAD_TYPE;
-        }
         uint8_t profile = CanBitrate_Profile(request->raw_value);
         if (profile == UINT8_MAX)
         {
@@ -383,49 +392,30 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
         configuration->device.can_bitrate_profile = profile;
         return PARAMETER_OK;
     }
-    if (id == 0x4DU || id == 0x68U)
-    {
-        if (request->value_type != PARAMETER_VALUE_U32)
-        {
-            return PARAMETER_BAD_TYPE;
-        }
-        bool enable = request->raw_value == 1U;
-        bool valid = id == 0x4DU
-                         ? (!enable || ParameterValue_ConfigurationValid(configuration))
-                         : SpeedFeedforward_IsValid(&configuration->application.speed_feedforward);
-        if (request->raw_value > 1U || !valid)
-        {
-            return PARAMETER_OUT_OF_RANGE;
-        }
-        if (id == 0x4DU)
-        {
-            configuration->configuration_confirmed = enable;
-            configuration->configuration_source = MOTOR_CONFIGURATION_ACTIVE;
-        }
-        else
-        {
-            configuration->application.speed_feedforward.enabled = enable;
-        }
-        return PARAMETER_OK;
-    }
-    const ScalarField *field = find_field(id);
-    if (field == NULL)
-    {
-        return is_read_only_parameter_id(id) ? PARAMETER_READ_ONLY : PARAMETER_UNSUPPORTED;
-    }
-    if ((field->access & PARAMETER_ACCESS_WRITE_IDLE) == 0U)
-    {
-        return PARAMETER_READ_ONLY;
-    }
-    if (request->value_type != PARAMETER_VALUE_I32)
-    {
-        return PARAMETER_BAD_TYPE;
-    }
-    float si_value;
-    if (!decode_scalar(configuration, field, request->raw_value, &si_value))
+    bool enable = request->raw_value == 1U;
+    bool valid = id == 0x4DU
+                     ? (!enable || ParameterValue_ConfigurationValid(configuration))
+                     : SpeedFeedforward_IsValid(&configuration->application.speed_feedforward);
+    if (request->raw_value > 1U || !valid)
     {
         return PARAMETER_OUT_OF_RANGE;
     }
+    if (id == 0x4DU)
+    {
+        configuration->configuration_confirmed = enable;
+        configuration->configuration_source = MOTOR_CONFIGURATION_ACTIVE;
+    }
+    else
+    {
+        configuration->application.speed_feedforward.enabled = enable;
+    }
+    return PARAMETER_OK;
+}
+
+static ParameterStatus
+apply_scalar_parameter(MotorConfiguration *configuration, const ScalarField *field, float si_value)
+{
+    uint8_t id = field->id;
     if (id >= 0x69U && id <= 0x6CU)
     {
         SpeedFeedforwardConfig candidate = configuration->application.speed_feedforward;
@@ -499,4 +489,38 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
     default:
         return PARAMETER_READ_ONLY;
     }
+}
+
+ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
+                                     const ParameterWriteRequest *request)
+{
+    if (configuration == NULL || request == NULL)
+    {
+        return PARAMETER_INVALID_ARGUMENT;
+    }
+    uint8_t id = request->parameter_id;
+    if ((BSP_ENABLED_CAN_BITRATE_CONFIG && id == CAN_BITRATE_PARAMETER_ID) || id == 0x4DU ||
+        id == 0x68U)
+    {
+        return apply_discrete_parameter(configuration, request);
+    }
+    const ScalarField *field = find_field(id);
+    if (field == NULL)
+    {
+        return is_read_only_parameter_id(id) ? PARAMETER_READ_ONLY : PARAMETER_UNSUPPORTED;
+    }
+    if ((field->access & PARAMETER_ACCESS_WRITE_IDLE) == 0U)
+    {
+        return PARAMETER_READ_ONLY;
+    }
+    if (request->value_type != PARAMETER_VALUE_I32)
+    {
+        return PARAMETER_BAD_TYPE;
+    }
+    float si_value;
+    if (!decode_scalar(configuration, field, request->raw_value, &si_value))
+    {
+        return PARAMETER_OUT_OF_RANGE;
+    }
+    return apply_scalar_parameter(configuration, field, si_value);
 }

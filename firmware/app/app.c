@@ -67,8 +67,8 @@ static void handle_parameter_request(void *context,
     }
     typedef struct
     {
-        ProtocolStatus status;
-        uint16_t detail;
+        uint8_t status;
+        uint8_t detail;
     } ParameterReplyMap;
     static const ParameterReplyMap s_reply_map[] = {
         [PARAMETER_OK] = {PROTOCOL_OK, 0U},
@@ -82,16 +82,12 @@ static void handle_parameter_request(void *context,
     };
     ParameterReplyMap mapped = {PROTOCOL_FAILED, 7U};
     if ((unsigned)result < sizeof(s_reply_map) / sizeof(s_reply_map[0]) &&
-        s_reply_map[result].status != 0)
+        (result == PARAMETER_OK || s_reply_map[result].status != 0U))
     {
         mapped = s_reply_map[result];
     }
-    else if (result == PARAMETER_OK)
-    {
-        mapped = s_reply_map[PARAMETER_OK];
-    }
     *reply = (ProtocolParameterReply){
-        .status = mapped.status,
+        .status = (ProtocolStatus)mapped.status,
         .detail = mapped.detail,
         .id = value.parameter_id,
         .value_type = value.value_type,

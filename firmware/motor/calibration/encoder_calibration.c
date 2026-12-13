@@ -38,7 +38,7 @@ static int16_t delta_q15(uint16_t target_q15, uint16_t source_q15)
     return (int16_t)(uint16_t)(target_q15 - source_q15);
 }
 
-static int32_t unwrap_q15(int32_t value_q15, int32_t reference_q15)
+static __attribute__((noinline)) int32_t unwrap_q15(int32_t value_q15, int32_t reference_q15)
 {
     while (value_q15 - reference_q15 > ENCODER_Q15_HALF_TURN)
     {
@@ -51,7 +51,7 @@ static int32_t unwrap_q15(int32_t value_q15, int32_t reference_q15)
     return value_q15;
 }
 
-static float ramp_ratio(uint32_t ticks, float duration_s)
+static __attribute__((noinline)) float ramp_ratio(uint32_t ticks, float duration_s)
 {
     return Math_Constrain((float)ticks * FOC_TS_S / duration_s, 0.0f, 1.0f);
 }
@@ -321,6 +321,108 @@ static MotorTaskResult run_sensorless(EncoderCalibrationSession *session,
     return (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE};
 }
 
+static MotorFaultCode step_startup(EncoderCalibrationSession *session,
+                                   const EncoderCalibrationControl *drive)
+{
+    EncoderCalibrationStartupState *startup = &session->lut.stage.startup;
+    for (uint16_t count = 0U; count < ENCODER_CALIBRATION_PREPARE_BINS_PER_TICK &&
+                              startup->clear_bin < ENCODER_OFFSET_LUT_SIZE;
+         ++count, ++startup->clear_bin)
+    {
+        session->lut.workspace->error_sum[startup->clear_bin] = 0;
+        session->lut.workspace->bins.samples[startup->clear_bin] = 0U;
+    }
+    if (startup->clear_bin == ENCODER_OFFSET_LUT_SIZE &&
+        drive->startup->state == SENSORLESS_STARTUP_CLOSED_LOOP && speed_is_stable(drive))
+    {
+        if (++startup->stable_ticks >=
+            (uint32_t)(SENSORLESS_ENCODER_CALIB_SPEED_STABLE_TIME_S / FOC_TS_S))
+        {
+            float elec_pos_rad = FluxObserver_GetElecPos(drive->observer);
+            session->lut.stage.sampling = (EncoderCalibrationSamplingState){
+                .start_elec_rad = elec_pos_rad,
+                .q15_per_elec_rad = (float)ENCODER_Q15_CPR /
+                                    (_2PI * (float)drive->configuration->model.motor_pole_pairs),
+                .start_q15 = drive->encoder->directed_q15,
+                .previous_q15 = drive->encoder->directed_q15,
+                .position_epoch = FluxObserver_GetPositionEpoch(drive->observer),
+            };
+            session->lut.phase = CS_OBS_SAMPLE_CW;
+            return MOTOR_FAULT_NONE;
+        }
+    }
+    else
+    {
+        startup->stable_ticks = 0U;
+    }
+    return ++startup->ticks >= (uint32_t)(SENSORLESS_ENCODER_CALIB_STARTUP_TIMEOUT_S / FOC_TS_S)
+               ? MOTOR_FAULT_SENSORLESS
+               : MOTOR_FAULT_NONE;
+}
+
+static MotorFaultCode step_sample_cw(EncoderCalibrationSession *session,
+                                     const EncoderCalibrationControl *drive)
+{
+    EncoderCalibrationSamplingState *sampling = &session->lut.stage.sampling;
+    uint32_t turns = calibration_turns(drive->configuration);
+    if (!tracks_epoch(drive, sampling->position_epoch))
+    {
+        return MOTOR_FAULT_SENSORLESS;
+    }
+    EncoderCalibrationSample sample = {
+        .elec_pos_rad = FluxObserver_GetElecPos(drive->observer),
+        .directed_q15 = drive->encoder->directed_q15,
+        .stable = speed_is_stable(drive),
+    };
+    sample_lut(session->lut.workspace, sampling, &sample);
+    if (sampling->motor_travel_q15 < -(int32_t)ENCODER_Q15_CPR)
+    {
+        return MOTOR_FAULT_ENCODER;
+    }
+    if (sampling->motor_travel_q15 >= (int32_t)(turns * ENCODER_Q15_CPR))
+    {
+        /* 整圈处的观测器参考应回到相同电角相位，丢失电周期的参考不能写表。 */
+        float expected_rad =
+            (float)turns * (_2PI * (float)drive->configuration->model.motor_pole_pairs);
+        if (!(Math_Abs(sample.elec_pos_rad - sampling->start_elec_rad - expected_rad) <= _PI))
+        {
+            return MOTOR_FAULT_SENSORLESS;
+        }
+        uint32_t position_epoch = sampling->position_epoch;
+        session->lut.stage.build = (EncoderCalibrationBuildState){.position_epoch = position_epoch};
+        session->lut.phase = CS_OBS_BUILD_LUT;
+    }
+    else if (++sampling->ticks >= (uint32_t)(SENSORLESS_ENCODER_CALIB_SAMPLE_TIMEOUT_S / FOC_TS_S))
+    {
+        return MOTOR_FAULT_SENSORLESS;
+    }
+    return MOTOR_FAULT_NONE;
+}
+
+static MotorFaultCode step_build_lut(EncoderCalibrationSession *session,
+                                     const EncoderCalibrationControl *drive)
+{
+    EncoderCalibrationBuildState *build = &session->lut.stage.build;
+    if (!tracks_epoch(drive, build->position_epoch))
+    {
+        return MOTOR_FAULT_SENSORLESS;
+    }
+    EncoderCalibrationBuildResult build_result = build_bins(session->lut.workspace, build);
+    if (build_result == ENCODER_CALIBRATION_BUILD_INVALID)
+    {
+        return MOTOR_FAULT_ENCODER;
+    }
+    if (build_result == ENCODER_CALIBRATION_BUILD_COMPLETE)
+    {
+        float stop_rad_s = get_stop_speed(drive->configuration);
+        session->lut.stage.stop = (EncoderCalibrationStopState){
+            .speed_rad_s = fmaxf(drive->motor->speed_ramped_rad_s, stop_rad_s),
+        };
+        session->lut.phase = CS_OBS_STOP_DECEL;
+    }
+    return MOTOR_FAULT_NONE;
+}
+
 /* 采集业务统一运行固定转速，各阶段只消费自己的状态。 */
 static MotorTaskResult step_measure(EncoderCalibrationSession *session,
                                     const EncoderCalibrationControl *drive)
@@ -332,118 +434,23 @@ static MotorTaskResult step_measure(EncoderCalibrationSession *session,
     {
         return result;
     }
-
+    MotorFaultCode fault = MOTOR_FAULT_ENCODER;
     switch (session->lut.phase)
     {
     case CS_OBS_STARTUP:
-    {
-        EncoderCalibrationStartupState *startup = &session->lut.stage.startup;
-        for (uint16_t count = 0U; count < ENCODER_CALIBRATION_PREPARE_BINS_PER_TICK &&
-                                  startup->clear_bin < ENCODER_OFFSET_LUT_SIZE;
-             ++count, ++startup->clear_bin)
-        {
-            session->lut.workspace->error_sum[startup->clear_bin] = 0;
-            session->lut.workspace->bins.samples[startup->clear_bin] = 0U;
-        }
-        if (startup->clear_bin == ENCODER_OFFSET_LUT_SIZE &&
-            drive->startup->state == SENSORLESS_STARTUP_CLOSED_LOOP && speed_is_stable(drive))
-        {
-            if (++startup->stable_ticks >=
-                (uint32_t)(SENSORLESS_ENCODER_CALIB_SPEED_STABLE_TIME_S / FOC_TS_S))
-            {
-                float elec_pos_rad = FluxObserver_GetElecPos(drive->observer);
-                session->lut.stage.sampling = (EncoderCalibrationSamplingState){
-                    .start_elec_rad = elec_pos_rad,
-                    .q15_per_elec_rad =
-                        (float)ENCODER_Q15_CPR /
-                        (_2PI * (float)drive->configuration->model.motor_pole_pairs),
-                    .start_q15 = drive->encoder->directed_q15,
-                    .previous_q15 = drive->encoder->directed_q15,
-                    .position_epoch = FluxObserver_GetPositionEpoch(drive->observer),
-                };
-                session->lut.phase = CS_OBS_SAMPLE_CW;
-                break;
-            }
-        }
-        else
-        {
-            startup->stable_ticks = 0U;
-        }
-        if (++startup->ticks >= (uint32_t)(SENSORLESS_ENCODER_CALIB_STARTUP_TIMEOUT_S / FOC_TS_S))
-        {
-            return fail_lut(session, drive, MOTOR_FAULT_SENSORLESS);
-        }
+        fault = step_startup(session, drive);
         break;
-    }
     case CS_OBS_SAMPLE_CW:
-    {
-        EncoderCalibrationSamplingState *sampling = &session->lut.stage.sampling;
-        uint32_t turns = calibration_turns(drive->configuration);
-        if (!tracks_epoch(drive, sampling->position_epoch))
-        {
-            return fail_lut(session, drive, MOTOR_FAULT_SENSORLESS);
-        }
-        EncoderCalibrationSample sample = {
-            .elec_pos_rad = FluxObserver_GetElecPos(drive->observer),
-            .directed_q15 = drive->encoder->directed_q15,
-            .stable = speed_is_stable(drive),
-        };
-        sample_lut(session->lut.workspace, sampling, &sample);
-        if (sampling->motor_travel_q15 < -(int32_t)ENCODER_Q15_CPR)
-        {
-            return fail_lut(session, drive, MOTOR_FAULT_ENCODER);
-        }
-        if (sampling->motor_travel_q15 >= (int32_t)(turns * ENCODER_Q15_CPR))
-        {
-            /* 整圈处的观测器参考应回到相同电角相位，丢失电周期的参考不能写表。 */
-            float expected_rad =
-                (float)turns * (_2PI * (float)drive->configuration->model.motor_pole_pairs);
-            if (!(Math_Abs(sample.elec_pos_rad - sampling->start_elec_rad - expected_rad) <= _PI))
-            {
-                return fail_lut(session, drive, MOTOR_FAULT_SENSORLESS);
-            }
-            uint32_t position_epoch = sampling->position_epoch;
-            session->lut.stage.build =
-                (EncoderCalibrationBuildState){.position_epoch = position_epoch};
-            session->lut.phase = CS_OBS_BUILD_LUT;
-        }
-        else if (++sampling->ticks >=
-                 (uint32_t)(SENSORLESS_ENCODER_CALIB_SAMPLE_TIMEOUT_S / FOC_TS_S))
-        {
-            return fail_lut(session, drive, MOTOR_FAULT_SENSORLESS);
-        }
+        fault = step_sample_cw(session, drive);
         break;
-    }
     case CS_OBS_BUILD_LUT:
-    {
-        EncoderCalibrationBuildState *build = &session->lut.stage.build;
-        if (!tracks_epoch(drive, build->position_epoch))
-        {
-            return fail_lut(session, drive, MOTOR_FAULT_SENSORLESS);
-        }
-        EncoderCalibrationBuildResult build_result = build_bins(session->lut.workspace, build);
-        if (build_result == ENCODER_CALIBRATION_BUILD_INVALID)
-        {
-            return fail_lut(session, drive, MOTOR_FAULT_ENCODER);
-        }
-        if (build_result == ENCODER_CALIBRATION_BUILD_COMPLETE)
-        {
-            session->lut.stage.stop = (EncoderCalibrationStopState){
-                .speed_rad_s = drive->motor->speed_ramped_rad_s,
-            };
-            float stop_rad_s = get_stop_speed(drive->configuration);
-            if (session->lut.stage.stop.speed_rad_s < stop_rad_s)
-            {
-                session->lut.stage.stop.speed_rad_s = stop_rad_s;
-            }
-            session->lut.phase = CS_OBS_STOP_DECEL;
-        }
+        fault = step_build_lut(session, drive);
+        break;
+    default:
         break;
     }
-    default:
-        return fail_lut(session, drive, MOTOR_FAULT_ENCODER);
-    }
-    return (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE};
+    return fault != MOTOR_FAULT_NONE ? fail_lut(session, drive, fault)
+                                     : (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE};
 }
 
 /* 停止业务在同一处完成低速截止、控制输出和阶段推进。 */

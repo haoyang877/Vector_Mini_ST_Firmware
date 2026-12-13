@@ -129,21 +129,12 @@ static void complete_point(PhaseResistance *state)
     state->zero_ticks = 0U;
 }
 
-uint8_t PhaseResistance_Step(PhaseResistance *state,
-                             const float current_a[3],
-                             float bus_v,
-                             float turns,
-                             float period_s,
-                             float duty[3])
+static bool validate_step_inputs(PhaseResistance *state,
+                                 const float current_a[3],
+                                 float bus_v,
+                                 float turns,
+                                 float *maximum_a_out)
 {
-    unsigned line = state->excitation / 2U;
-    uint8_t first = s_first[line], second = s_second[line];
-    uint8_t mask = (uint8_t)((1U << first) | (1U << second));
-    duty[0] = duty[1] = duty[2] = 0.5f;
-    if (state->done)
-    {
-        return mask;
-    }
     float maximum_a = 0.0f;
     for (unsigned i = 0U; i < 3U; ++i)
     {
@@ -162,47 +153,34 @@ uint8_t PhaseResistance_Step(PhaseResistance *state,
     {
         state->report.failure = 1U;
     }
+    *maximum_a_out = maximum_a;
     if (state->report.failure != 0U)
     {
         state->voltage_v = 0.0f;
         finish(state);
-        return mask;
+        return false;
     }
-    float delta_turns = turns - state->last_turns;
-    delta_turns -= roundf(delta_turns);
-    state->last_turns = turns;
-    ++state->ticks;
-    float sign = (state->excitation & 1U) == 0U ? 1.0f : -1.0f;
-    float measured_a = sign * 0.5f * (current_a[first] - current_a[second]);
-    float desired_a = state->gap ? 0.0f
-                                 : (state->level == 0U ? PHASE_RESISTANCE_LOW_CURRENT_A
-                                                       : PHASE_RESISTANCE_HIGH_CURRENT_A);
-    float maximum_v = fminf(MAX_TEST_VOLTAGE_V, 0.45f * bus_v);
-    /* 新磁场缓升流对齐；已对齐后的同向升档和撤流加快，仍保留稳定判定。 */
-    float ramp_a = (state->gap ? 10.0f : (state->level == 1U ? 5.0f : 2.0f)) * period_s;
-    if (state->target_a < desired_a)
-    {
-        state->target_a = fminf(desired_a, state->target_a + ramp_a);
-    }
-    else
-    {
-        state->target_a = fmaxf(desired_a, state->target_a - ramp_a);
-    }
-    float error_a = state->target_a - measured_a;
-    float resistance = 2.0f * state->report.nominal_ohm;
-    float output = resistance * state->target_a +
-                   2.0f * state->nominal_inductance_h / 0.002f * error_a + state->integral_v;
-    if ((output < maximum_v || error_a < 0.0f) && (output > 0.0f || error_a > 0.0f))
-    {
-        state->integral_v += resistance / 0.002f * error_a * period_s;
-    }
+    return true;
+}
+
+static void advance_step_state(PhaseResistance *state,
+                               unsigned line,
+                               float measured_a,
+                               float maximum_a,
+                               float desired_a,
+                               float error_a,
+                               float delta_turns,
+                               float maximum_v,
+                               float period_s,
+                               float *output)
+{
     if (state->gap)
     {
         state->zero_ticks =
             state->target_a == 0.0f && maximum_a < 0.05f ? state->zero_ticks + 1U : 0U;
         if ((float)state->zero_ticks * period_s >= 0.002f)
         {
-            output = 0.0f;
+            *output = 0.0f;
             if (state->excitation == 5U)
             {
                 finish(state);
@@ -246,9 +224,60 @@ uint8_t PhaseResistance_Step(PhaseResistance *state,
             finish(state);
         }
     }
+}
+
+uint8_t PhaseResistance_Step(PhaseResistance *state,
+                             const float current_a[3],
+                             float bus_v,
+                             float turns,
+                             float period_s,
+                             float duty[3])
+{
+    unsigned line = state->excitation / 2U;
+    uint8_t first = s_first[line], second = s_second[line];
+    uint8_t mask = (uint8_t)((1U << first) | (1U << second));
+    duty[0] = duty[1] = duty[2] = 0.5f;
+    float maximum_a = 0.0f;
+    if (state->done || !validate_step_inputs(state, current_a, bus_v, turns, &maximum_a))
+    {
+        return mask;
+    }
+    float delta_turns = turns - state->last_turns;
+    delta_turns -= roundf(delta_turns);
+    state->last_turns = turns;
+    ++state->ticks;
+    float sign = (state->excitation & 1U) == 0U ? 1.0f : -1.0f;
+    float measured_a = sign * 0.5f * (current_a[first] - current_a[second]);
+    float desired_a = state->gap ? 0.0f
+                                 : (state->level == 0U ? PHASE_RESISTANCE_LOW_CURRENT_A
+                                                       : PHASE_RESISTANCE_HIGH_CURRENT_A);
+    float maximum_v = fminf(MAX_TEST_VOLTAGE_V, 0.45f * bus_v);
+    /* 新磁场缓升流对齐；已对齐后的同向升档和撤流加快，仍保留稳定判定。 */
+    float ramp_a = (state->gap ? 10.0f : (state->level == 1U ? 5.0f : 2.0f)) * period_s;
+    state->target_a = state->target_a < desired_a ? fminf(desired_a, state->target_a + ramp_a)
+                                                  : fmaxf(desired_a, state->target_a - ramp_a);
+    float error_a = state->target_a - measured_a;
+    float resistance = 2.0f * state->report.nominal_ohm;
+    float output = resistance * state->target_a +
+                   2.0f * state->nominal_inductance_h / 0.002f * error_a + state->integral_v;
+    if ((output < maximum_v || error_a < 0.0f) && (output > 0.0f || error_a > 0.0f))
+    {
+        state->integral_v += resistance / 0.002f * error_a * period_s;
+    }
+    advance_step_state(state,
+                       line,
+                       measured_a,
+                       maximum_a,
+                       desired_a,
+                       error_a,
+                       delta_turns,
+                       maximum_v,
+                       period_s,
+                       &output);
     state->voltage_v = state->done ? 0.0f : fminf(maximum_v, fmaxf(0.0f, output));
     /* 与既有SVM和三相采样符号一致：正相电压对应较低CCR占空比。 */
-    duty[first] -= sign * state->voltage_v / (2.0f * bus_v);
-    duty[second] += sign * state->voltage_v / (2.0f * bus_v);
+    float delta_duty = sign * state->voltage_v / (2.0f * bus_v);
+    duty[first] -= delta_duty;
+    duty[second] += delta_duty;
     return mask;
 }

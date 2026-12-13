@@ -227,20 +227,24 @@ static void shape_position_stop(PositionStopShaper *shaper,
     for (unsigned i = 0U; i < tap_count; ++i)
     {
         const unsigned delay = taps[i].delay_samples;
+        const float weight = taps[i].weight;
         const PositionOtgReference *next = stop_shaper_sample(shaper, capacity, delay, &rest);
         const PositionOtgReference *prev =
             phase == 0U ? next : stop_shaper_sample(shaper, capacity, delay + 1U, &rest);
 
         /* SRAM 只保留毫秒历史；相邻样本间插值使参考及限值仍以外环节拍连续推进。 */
-        reference->position_rad +=
-            taps[i].weight * (prev->position_rad - raw.position_rad +
-                              fraction * (next->position_rad - prev->position_rad));
-        reference->speed_rad_s +=
-            taps[i].weight * (prev->speed_rad_s - raw.speed_rad_s +
-                              fraction * (next->speed_rad_s - prev->speed_rad_s));
-        reference->acceleration_rad_s2 +=
-            taps[i].weight * (prev->acceleration_rad_s2 - raw.acceleration_rad_s2 +
-                              fraction * (next->acceleration_rad_s2 - prev->acceleration_rad_s2));
+        const float raw_vals[3] = {raw.position_rad, raw.speed_rad_s, raw.acceleration_rad_s2};
+        const float prev_vals[3] = {
+            prev->position_rad, prev->speed_rad_s, prev->acceleration_rad_s2};
+        const float next_vals[3] = {
+            next->position_rad, next->speed_rad_s, next->acceleration_rad_s2};
+        float *out_vals[3] = {
+            &reference->position_rad, &reference->speed_rad_s, &reference->acceleration_rad_s2};
+        for (unsigned axis = 0U; axis < 3U; ++axis)
+        {
+            *out_vals[axis] += weight * (prev_vals[axis] - raw_vals[axis] +
+                                         fraction * (next_vals[axis] - prev_vals[axis]));
+        }
     }
 
     if (phase == 0U)
@@ -390,49 +394,48 @@ void MotorOuterLoop_RequestReset(MotorOuterLoop *outer)
     outer->ready = false;
 }
 
+static __attribute__((noinline)) bool
+float_in_bounds(float value, float minimum, float maximum, bool open_minimum)
+{
+    return isfinite(value) && (open_minimum ? value > minimum : value >= minimum) &&
+           value <= maximum;
+}
+
 /* 有限反馈、轴边界和原核心增益/电流/速度限值每个慢拍都复核。 */
 static bool motor_outer_loop_inputs_valid(const MotorConfiguration *configuration,
                                           const MotorControlState *motor,
                                           float position_rad,
                                           float speed_rad_s)
 {
-    if (!isfinite(speed_rad_s) || !isfinite(configuration->application.current_limit_a) ||
-        configuration->application.current_limit_a <= 0.0f ||
-        !isfinite(configuration->application.speed_kp) ||
-        configuration->application.speed_kp < 0.0f ||
-        !isfinite(configuration->application.speed_ki) ||
-        configuration->application.speed_ki < 0.0f)
+    const MotorApplicationConfig *app = &configuration->application;
+    if (!isfinite(speed_rad_s) || !isfinite(app->current_limit_a) || app->current_limit_a <= 0.0f ||
+        !isfinite(app->speed_kp) || app->speed_kp < 0.0f || !isfinite(app->speed_ki) ||
+        app->speed_ki < 0.0f)
     {
         return false;
     }
     if (motor->control_mode == MOTOR_CONTROL_SPEED)
     {
-        return isfinite(motor->speed_target_rad_s) &&
-               isfinite(configuration->application.speed_acceleration_rad_s2) &&
-               isfinite(configuration->application.speed_deceleration_rad_s2);
+        return isfinite(motor->speed_target_rad_s) && isfinite(app->speed_acceleration_rad_s2) &&
+               isfinite(app->speed_deceleration_rad_s2);
     }
     float maximum_speed_rad_s = position_mode_maximum_speed(configuration);
-    bool position_allowed =
-        motor->host_position_unlimited
-            ? configuration->application.axis_profile_valid && isfinite(position_rad) &&
-                  isfinite(motor->position_target_rad)
-            : MotorAxisProfile_AllowsPosition(&configuration->application.axis_profile,
-                                              configuration->application.axis_profile_valid,
-                                              position_rad,
-                                              motor->position_target_rad);
-    return position_allowed && isfinite(configuration->application.position_error_window_rad) &&
-           configuration->application.position_error_window_rad > 0.0f &&
-           configuration->application.position_error_window_rad <=
-               POSITION_CASCADE_POSITION_ERROR_WINDOW_MAX_RAD &&
+    bool position_allowed = motor->host_position_unlimited
+                                ? app->axis_profile_valid && isfinite(position_rad) &&
+                                      isfinite(motor->position_target_rad)
+                                : MotorAxisProfile_AllowsPosition(&app->axis_profile,
+                                                                  app->axis_profile_valid,
+                                                                  position_rad,
+                                                                  motor->position_target_rad);
+    return position_allowed &&
+           float_in_bounds(app->position_error_window_rad,
+                           0.0f,
+                           POSITION_CASCADE_POSITION_ERROR_WINDOW_MAX_RAD,
+                           true) &&
            isfinite(maximum_speed_rad_s) && maximum_speed_rad_s > 0.0f &&
-           isfinite(configuration->application.speed_limit_rad_s) &&
-           configuration->application.speed_limit_rad_s >= maximum_speed_rad_s &&
-           isfinite(configuration->application.cascade_position_kp) &&
-           configuration->application.cascade_position_kp >= 0.0f &&
-           configuration->application.cascade_position_kp <= CASCADE_POSITION_KP_MAX_PER_S &&
-           isfinite(configuration->application.cascade_position_kd) &&
-           configuration->application.cascade_position_kd >= 0.0f &&
-           configuration->application.cascade_position_kd <= CASCADE_POSITION_KD_MAX;
+           isfinite(app->speed_limit_rad_s) && app->speed_limit_rad_s >= maximum_speed_rad_s &&
+           float_in_bounds(app->cascade_position_kp, 0.0f, CASCADE_POSITION_KP_MAX_PER_S, false) &&
+           float_in_bounds(app->cascade_position_kd, 0.0f, CASCADE_POSITION_KD_MAX, false);
 }
 
 bool MotorOuterLoop_IsReady(const MotorOuterLoop *outer)
@@ -440,8 +443,81 @@ bool MotorOuterLoop_IsReady(const MotorOuterLoop *outer)
     return outer->ready;
 }
 
+static inline void reset_outer_loop(MotorOuterLoop *outer)
+{
+    outer->position_otg = (PositionOtg){0};
+    outer->plan.state = PLAN_IDLE;
+    outer->plan.tick = 0U;
+    outer->plan.missed_deadline = false;
+#if MOTOR_POSITION_STOP_SHAPER_ENABLED
+    outer->stop_shaper.armed = false;
+    outer->stop_shaper.tail_ticks = 0U;
+    outer->stop_shaper.count = 0U;
+#endif
+    PositionCascade_Reset(&outer->cascade);
+    SpeedFeedforward_Reset(&outer->speed_feedforward);
+    outer->reset_requested = false;
+}
+
+static __attribute__((noinline)) void fail_outer_loop(MotorOuterLoop *outer, MotorControlState *m)
+{
+    MotorFault_Report(m, MOTOR_FAULT_INVALID_PARAMETERS);
+    m->id_target_a = 0.0f;
+    m->iq_target_a = 0.0f;
+    outer->ready = false;
+}
+
+static inline void step_position_outer(MotorOuterLoop *outer,
+                                       const MotorConfiguration *configuration,
+                                       MotorControlState *m,
+                                       bool position_speed_pll,
+                                       float position,
+                                       float speed,
+                                       const EncoderState *encoder)
+{
+    PositionCascadeControlOutput output;
+    PositionOtgReference reference;
+    bool valid =
+        position_mode_update_control(outer,
+                                     configuration,
+                                     m,
+                                     position_speed_pll ? 0.0f : POSITION_SERVO_VELOCITY_FILTER_HZ,
+                                     position,
+                                     speed,
+                                     encoder->linearized_q15,
+                                     &reference,
+                                     &output);
+    if (!valid || !isfinite(output.iq_reference))
+    {
+        if (outer->plan.missed_deadline)
+        {
+            /* 保持当前参考、积分器及虚拟轨迹拍号，等同一份计划完成。 */
+            return;
+        }
+        fail_outer_loop(outer, m);
+        return;
+    }
+    m->id_target_a = 0.0f;
+    /* 实时电流限制下调立即生效。 */
+    m->iq_target_a = fminf(fmaxf(output.iq_reference, -configuration->application.current_limit_a),
+                           configuration->application.current_limit_a);
+    m->position_reference_rad = output.position_reference;
+    m->speed_ramped_rad_s = output.speed_reference;
+    m->position_velocity_filtered_rad_s = output.speed_feedback_rad_s;
+    m->position_target_reached = outer->position_otg.finished &&
+                                 outer->position_otg.target_rad == m->position_target_rad &&
+                                 output.target_reached;
+#if MOTOR_POSITION_STOP_SHAPER_ENABLED
+    m->position_target_reached = m->position_target_reached && outer->stop_shaper.tail_ticks == 0U;
+#endif
+    m->position_trajectory_speed_rad_s = reference.speed_rad_s;
+    m->position_trajectory_acceleration_rad_s2 = reference.acceleration_rad_s2;
+    outer->ready = true;
+}
+
 /**
  * @brief  外环 慢拍：位置级联与速度 PI 直接执行并发布电流参考。
+ * @param outer 外环状态对象。
  * @param configuration 只读活动配置；由调用方保持同拍一致。
  * @param  m 电机控制状态指针。
  * @param  pi 速度环控制器指针（速度模式使用）。
@@ -455,8 +531,6 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
                              PiController *pi,
                              EncoderState *encoder)
 {
-    PositionCascadeControlOutput output;
-    PositionOtgReference reference;
     bool active =
         m->control_mode == MOTOR_CONTROL_POSITION || m->control_mode == MOTOR_CONTROL_SPEED;
     float position = Encoder_GetMechPos(encoder);
@@ -481,18 +555,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
     }
     if (outer->reset_requested)
     {
-        outer->position_otg = (PositionOtg){0};
-        outer->plan.state = PLAN_IDLE;
-        outer->plan.tick = 0U;
-        outer->plan.missed_deadline = false;
-#if MOTOR_POSITION_STOP_SHAPER_ENABLED
-        outer->stop_shaper.armed = false;
-        outer->stop_shaper.tail_ticks = 0U;
-        outer->stop_shaper.count = 0U;
-#endif
-        PositionCascade_Reset(&outer->cascade);
-        SpeedFeedforward_Reset(&outer->speed_feedforward);
-        outer->reset_requested = false;
+        reset_outer_loop(outer);
     }
     if (!active || m->fault_code != MOTOR_FAULT_NONE)
     {
@@ -502,10 +565,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
     }
     if (!motor_outer_loop_inputs_valid(configuration, m, position, speed))
     {
-        MotorFault_Report(m, MOTOR_FAULT_INVALID_PARAMETERS);
-        m->id_target_a = 0.0f;
-        m->iq_target_a = 0.0f;
-        outer->ready = false;
+        fail_outer_loop(outer, m);
         PositionCascade_Reset(&outer->cascade);
         SpeedFeedforward_Reset(&outer->speed_feedforward);
         return;
@@ -513,48 +573,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
 
     if (m->control_mode == MOTOR_CONTROL_POSITION)
     {
-        bool valid = position_mode_update_control(
-            outer,
-            configuration,
-            m,
-            position_speed_pll ? 0.0f : POSITION_SERVO_VELOCITY_FILTER_HZ,
-            position,
-            speed,
-            encoder->linearized_q15,
-            &reference,
-            &output);
-        valid = valid && isfinite(output.iq_reference);
-        if (!valid)
-        {
-            if (outer->plan.missed_deadline)
-            {
-                /* 保持当前参考、积分器及虚拟轨迹拍号，等同一份计划完成。 */
-                return;
-            }
-            MotorFault_Report(m, MOTOR_FAULT_INVALID_PARAMETERS);
-            m->id_target_a = 0.0f;
-            m->iq_target_a = 0.0f;
-            outer->ready = false;
-            return;
-        }
-        m->id_target_a = 0.0f;
-        /* 实时电流限制下调立即生效。 */
-        m->iq_target_a =
-            fminf(fmaxf(output.iq_reference, -configuration->application.current_limit_a),
-                  configuration->application.current_limit_a);
-        m->position_reference_rad = output.position_reference;
-        m->speed_ramped_rad_s = output.speed_reference;
-        m->position_velocity_filtered_rad_s = output.speed_feedback_rad_s;
-        m->position_target_reached = outer->position_otg.finished &&
-                                     outer->position_otg.target_rad == m->position_target_rad &&
-                                     output.target_reached;
-#if MOTOR_POSITION_STOP_SHAPER_ENABLED
-        m->position_target_reached =
-            m->position_target_reached && outer->stop_shaper.tail_ticks == 0U;
-#endif
-        m->position_trajectory_speed_rad_s = reference.speed_rad_s;
-        m->position_trajectory_acceleration_rad_s2 = reference.acceleration_rad_s2;
-        outer->ready = true;
+        step_position_outer(outer, configuration, m, position_speed_pll, position, speed, encoder);
     }
     else
     {
@@ -566,27 +585,18 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
                                                 configuration->application.current_limit_a);
         if (!outer->ready)
         {
-            MotorFault_Report(m, MOTOR_FAULT_INVALID_PARAMETERS);
-            m->id_target_a = 0.0f;
-            m->iq_target_a = 0.0f;
+            fail_outer_loop(outer, m);
             SpeedFeedforward_Reset(&outer->speed_feedforward);
         }
     }
 }
 /* OUTER_RUNTIME_END */
 
-/* 模式只选择角度来源、控制律与参考，共用Foc_Step负责所有调制和PWM。 */
-MotorTaskResult MotorControl_Step(const MotorConfiguration *configuration,
-                                  FocState *foc,
-                                  MotorControlState *motor,
-                                  EncoderState *encoder,
-                                  FluxObserverState *observer)
-{
-    float phase, velocity;
-    float d_reference = motor->id_target_a;
-    float q_reference = motor->iq_target_a;
-    FocControlLaw law = FOC_CONTROL_CURRENT;
 #if !MOTOR_FIVE_PROTECTIONS_ENABLED
+static inline bool roll_phase_overcurrent_tripped(const MotorConfiguration *configuration,
+                                                  const FocState *foc,
+                                                  MotorControlState *motor)
+{
     const MotorAxisPreset *preset = configuration->preset;
     if (motor->control_mode == MOTOR_CONTROL_POSITION && preset != NULL &&
         preset->joint == MOTOR_JOINT_ROLL &&
@@ -601,12 +611,43 @@ MotorTaskResult MotorControl_Step(const MotorConfiguration *configuration,
         if (motor->roll_phase_overlimit_ticks == ROLL_POSITION_PHASE_OVERLIMIT_TICKS)
         {
             MotorFault_Report(motor, MOTOR_FAULT_OVERCURRENT);
-            return (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE};
+            return true;
         }
     }
     else
     {
         motor->roll_phase_overlimit_ticks = 0U;
+    }
+    return false;
+}
+#endif
+
+static inline bool open_loop_inputs_valid(const MotorConfiguration *configuration,
+                                          const MotorControlState *motor)
+{
+    return isfinite(motor->open_loop_frequency_hz) &&
+           fabsf(motor->open_loop_frequency_hz) <=
+               MotorConfiguration_OpenLoopLimitHz(configuration,
+                                                  MOTOR_OPEN_LOOP_MAX_ELECTRICAL_HZ) &&
+           isfinite(motor->open_loop_angle_rad) && motor->open_loop_angle_rad >= 0.0f &&
+           motor->open_loop_angle_rad < _2PI;
+}
+
+/* 模式只选择角度来源、控制律与参考，共用Foc_Step负责所有调制和PWM。 */
+MotorTaskResult MotorControl_Step(const MotorConfiguration *configuration,
+                                  FocState *foc,
+                                  MotorControlState *motor,
+                                  EncoderState *encoder,
+                                  FluxObserverState *observer)
+{
+    float phase, velocity;
+    float d_reference = motor->id_target_a;
+    float q_reference = motor->iq_target_a;
+    FocControlLaw law = FOC_CONTROL_CURRENT;
+#if !MOTOR_FIVE_PROTECTIONS_ENABLED
+    if (roll_phase_overcurrent_tripped(configuration, foc, motor))
+    {
+        return (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE};
     }
 #endif
     switch (motor->control_mode)
@@ -649,12 +690,7 @@ MotorTaskResult MotorControl_Step(const MotorConfiguration *configuration,
         break;
     case MOTOR_CONTROL_OPEN_VOLTAGE:
     case MOTOR_CONTROL_OPEN_CURRENT:
-        if (!isfinite(motor->open_loop_frequency_hz) ||
-            fabsf(motor->open_loop_frequency_hz) >
-                MotorConfiguration_OpenLoopLimitHz(configuration,
-                                                   MOTOR_OPEN_LOOP_MAX_ELECTRICAL_HZ) ||
-            !isfinite(motor->open_loop_angle_rad) || motor->open_loop_angle_rad < 0.0f ||
-            motor->open_loop_angle_rad >= _2PI)
+        if (!open_loop_inputs_valid(configuration, motor))
         {
             MotorFault_Report(motor, MOTOR_FAULT_INVALID_PARAMETERS);
             return (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE};

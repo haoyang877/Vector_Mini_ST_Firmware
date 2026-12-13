@@ -62,8 +62,10 @@ def main() -> None:
         + "\n#endif\n"
     )
     production += function_source(calibration, "MotorCalibration_PublishLutFast")
+    production += function_source(calibration, "queue_lut_publication")
+    production += function_source(calibration, "commit_calibration_record")
     production += function_source(calibration, "MotorCalibration_ProcessPublication")
-    start = production.index("    /* 固定启动暂存区")
+    start = production.index("    load_axis_configuration(axis);")
     end = production.index("    MotorCurrentOffsets_Init(", start)
     production = (
         production[:start] + "    load_parameters(&axis->configuration);\n" + production[end:]

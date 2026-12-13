@@ -141,6 +141,92 @@ void MotorCalibration_PublishLutFast(MotorCalibration *calibration)
 #endif
 }
 
+static void queue_lut_publication(MotorCalibration *calibration, uint32_t epoch)
+{
+    if (MOTOR_FIVE_PROTECTIONS_ENABLED &&
+        !MotorStateMachine_ArePhasesDisabled(calibration->state_machine))
+    {
+        MotorStateMachine_CompleteCalibrationPublication(calibration->state_machine, epoch, false);
+        return;
+    }
+#if BSP_ENABLED_LINEAR_HALL
+    if (MotorAxisPreset_HasLinearHall(calibration->drive.configuration->preset))
+    {
+        if (calibration->lut_request_epoch != epoch)
+        {
+            request_lut_install(calibration, epoch);
+        }
+        return;
+    }
+#endif
+    calibration->lut_request_epoch = epoch;
+}
+
+static void commit_calibration_record(MotorCalibration *calibration,
+                                      uint32_t epoch,
+                                      MotorCalibrationType kind,
+                                      const OutputEncoder *output,
+                                      const LinearHall *hall,
+                                      MotorFaultCode fault)
+{
+    uint32_t mask = BspSystem_EnterCritical();
+    uint32_t pending_epoch;
+    /* 计算期间可被抢占；联合标定可在同一 epoch 内换阶段，提交仍须核对类型。 */
+    if (MotorStateMachine_ReadPendingCalibrationPublication(calibration->state_machine,
+                                                            &pending_epoch) &&
+        pending_epoch == epoch &&
+        MotorStateMachine_GetCalibrationType(calibration->state_machine) == kind)
+    {
+        BspResult save = BSP_REJECTED;
+        if (!MOTOR_FIVE_PROTECTIONS_ENABLED ||
+            MotorStateMachine_ArePhasesDisabled(calibration->state_machine))
+        {
+            *calibration->output = *output;
+#if BSP_ENABLED_LINEAR_HALL
+            *calibration->hall = *hall;
+#else
+            (void)hall;
+#endif
+            save = calibration->write_record(calibration->record, sizeof(*calibration->record));
+        }
+        if (save != BSP_OK)
+        {
+            fault = MOTOR_FAULT_CALIBRATION_STORAGE;
+            if (calibration->parameters != NULL)
+            {
+                calibration->parameters->saved_revision = 0U;
+                calibration->parameters->save_status = PARAMETER_PERSIST_FAILED;
+            }
+        }
+        else
+        {
+            /* 保存失败状态/上次系数也会改写记录，持久效果必须如实登记。 */
+            if (calibration->parameters != NULL)
+            {
+                if (calibration->parameters->revision != UINT32_MAX)
+                {
+                    ++calibration->parameters->revision;
+                }
+                calibration->parameters->saved_revision = calibration->parameters->revision;
+                calibration->parameters->stored_record_crc =
+                    calibration->record->motor.record_crc32;
+                calibration->parameters->save_status = PARAMETER_OK;
+            }
+            MotorStateMachine_CompleteCalibrationPublication(
+                calibration->state_machine, epoch, true);
+        }
+        if (fault != MOTOR_FAULT_NONE)
+        {
+            MotorFault_Report(calibration->drive.motor, fault);
+            if (MOTOR_FIVE_PROTECTIONS_ENABLED)
+            {
+                calibration->state_machine->drive.power->disable();
+            }
+        }
+    }
+    BspSystem_ExitCritical(mask);
+}
+
 void MotorCalibration_ProcessPublication(MotorCalibration *calibration)
 {
     /* 此处只准备候选；完整会话及功率复核集中在 ADC 安装和 Flash 提交边界。 */
@@ -154,27 +240,7 @@ void MotorCalibration_ProcessPublication(MotorCalibration *calibration)
     bool publishing_lut = kind == MOTOR_CALIBRATION_ENCODER_LINEARIZATION;
     if (publishing_lut && calibration->lut_published_epoch != epoch)
     {
-        if (MOTOR_FIVE_PROTECTIONS_ENABLED &&
-            !MotorStateMachine_ArePhasesDisabled(calibration->state_machine))
-        {
-            MotorStateMachine_CompleteCalibrationPublication(
-                calibration->state_machine, epoch, false);
-            BspSystem_ExitControlCritical(mask);
-            return;
-        }
-#if BSP_ENABLED_LINEAR_HALL
-        if (MotorAxisPreset_HasLinearHall(calibration->drive.configuration->preset))
-        {
-            if (calibration->lut_request_epoch != epoch)
-            {
-                request_lut_install(calibration, epoch);
-            }
-        }
-        else
-#endif
-        {
-            calibration->lut_request_epoch = epoch;
-        }
+        queue_lut_publication(calibration, epoch);
         BspSystem_ExitControlCritical(mask);
         return;
     }
@@ -188,8 +254,9 @@ void MotorCalibration_ProcessPublication(MotorCalibration *calibration)
         OutputEncoder_Update(&output, calibration->drive.encoder->linearized_q15);
         OutputEncoder_SetZero(&output);
     }
+    LinearHall *hall = NULL;
 #if BSP_ENABLED_LINEAR_HALL
-    LinearHall *hall = &calibration->workspace.publication_hall;
+    hall = &calibration->workspace.publication_hall;
     *hall = *calibration->hall;
 #endif
     BspSystem_ExitControlCritical(mask);
@@ -233,58 +300,5 @@ void MotorCalibration_ProcessPublication(MotorCalibration *calibration)
 #else
     ParameterRecord_StoreOutputEncoder(calibration->record, &output, NULL);
 #endif
-    mask = BspSystem_EnterCritical();
-    uint32_t pending_epoch;
-    /* 计算期间可被抢占；联合标定可在同一 epoch 内换阶段，提交仍须核对类型。 */
-    if (MotorStateMachine_ReadPendingCalibrationPublication(calibration->state_machine,
-                                                            &pending_epoch) &&
-        pending_epoch == epoch &&
-        MotorStateMachine_GetCalibrationType(calibration->state_machine) == kind)
-    {
-        BspResult save = BSP_REJECTED;
-        if (!MOTOR_FIVE_PROTECTIONS_ENABLED ||
-            MotorStateMachine_ArePhasesDisabled(calibration->state_machine))
-        {
-            *calibration->output = output;
-#if BSP_ENABLED_LINEAR_HALL
-            *calibration->hall = *hall;
-#endif
-            save = calibration->write_record(calibration->record, sizeof(*calibration->record));
-        }
-        if (save != BSP_OK)
-        {
-            fault = MOTOR_FAULT_CALIBRATION_STORAGE;
-            if (calibration->parameters != NULL)
-            {
-                calibration->parameters->saved_revision = 0U;
-                calibration->parameters->save_status = PARAMETER_PERSIST_FAILED;
-            }
-        }
-        else
-        {
-            /* 保存失败状态/上次系数也会改写记录，持久效果必须如实登记。 */
-            if (calibration->parameters != NULL)
-            {
-                if (calibration->parameters->revision != UINT32_MAX)
-                {
-                    ++calibration->parameters->revision;
-                }
-                calibration->parameters->saved_revision = calibration->parameters->revision;
-                calibration->parameters->stored_record_crc =
-                    calibration->record->motor.record_crc32;
-                calibration->parameters->save_status = PARAMETER_OK;
-            }
-            MotorStateMachine_CompleteCalibrationPublication(
-                calibration->state_machine, epoch, true);
-        }
-        if (fault != MOTOR_FAULT_NONE)
-        {
-            MotorFault_Report(calibration->drive.motor, fault);
-            if (MOTOR_FIVE_PROTECTIONS_ENABLED)
-            {
-                calibration->state_machine->drive.power->disable();
-            }
-        }
-    }
-    BspSystem_ExitCritical(mask);
+    commit_calibration_record(calibration, epoch, kind, &output, hall, fault);
 }

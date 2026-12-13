@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "motor_fault.h"
 #include "speed_control.h"
@@ -99,28 +100,54 @@ static bool sensorless_observer_is_usable(const FluxObserverState *flux_observer
      speed_lock_filter_alpha <= 1.0f && observer_lock_ratio > 0.0f &&                              \
      angle_handoff_time_s > 0.0f && lock_timeout_s >= speed_lock_time_s &&                         \
      id_ramp_down_time_s > 0.0f && observer_loss_time_s > 0.0f)
+static bool config_floats_in_bounds(const SensorlessStartupConfig *config,
+                                    const uint8_t *offsets,
+                                    unsigned count,
+                                    bool allow_zero)
+{
+    for (unsigned i = 0U; i < count; ++i)
+    {
+        float value;
+        memcpy(&value, (const uint8_t *)config + offsets[i], sizeof(value));
+        if (!isfinite(value) || (allow_zero ? value < 0.0f : value <= 0.0f))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool sensorless_startup_config_is_valid(const SensorlessStartupConfig *config)
 {
-    return config != NULL && isfinite(config->speed_kp) && config->speed_kp >= 0.0f &&
-           isfinite(config->speed_ki) && config->speed_ki >= 0.0f &&
-           SENSORLESS_STARTUP_VALUES_VALID(config->align_current_ramp_time_s,
-                                           config->align_hold_time_s,
-                                           config->align_current_a,
-                                           config->startup_iq_initial_a,
-                                           config->startup_iq_a,
-                                           config->startup_iq_ramp_time_s,
-                                           config->startup_id_a,
-                                           config->minimum_current_limit_a,
-                                           config->minimum_electrical_velocity_rad_s,
-                                           config->target_electrical_velocity_rad_s,
-                                           config->startup_ramp_time_s,
-                                           config->speed_lock_time_s,
-                                           config->speed_lock_filter_alpha,
-                                           config->observer_lock_ratio,
-                                           config->angle_handoff_time_s,
-                                           config->lock_timeout_s,
-                                           config->id_ramp_down_time_s,
-                                           config->observer_loss_time_s);
+    static const uint8_t s_positive_offsets[] = {
+        offsetof(SensorlessStartupConfig, align_current_ramp_time_s),
+        offsetof(SensorlessStartupConfig, align_current_a),
+        offsetof(SensorlessStartupConfig, startup_iq_ramp_time_s),
+        offsetof(SensorlessStartupConfig, minimum_electrical_velocity_rad_s),
+        offsetof(SensorlessStartupConfig, startup_ramp_time_s),
+        offsetof(SensorlessStartupConfig, speed_lock_time_s),
+        offsetof(SensorlessStartupConfig, speed_lock_filter_alpha),
+        offsetof(SensorlessStartupConfig, observer_lock_ratio),
+        offsetof(SensorlessStartupConfig, angle_handoff_time_s),
+        offsetof(SensorlessStartupConfig, id_ramp_down_time_s),
+        offsetof(SensorlessStartupConfig, observer_loss_time_s),
+    };
+    static const uint8_t s_nonnegative_offsets[] = {
+        offsetof(SensorlessStartupConfig, align_hold_time_s),
+        offsetof(SensorlessStartupConfig, startup_iq_initial_a),
+        offsetof(SensorlessStartupConfig, startup_id_a),
+        offsetof(SensorlessStartupConfig, minimum_current_limit_a),
+        offsetof(SensorlessStartupConfig, speed_kp),
+        offsetof(SensorlessStartupConfig, speed_ki),
+    };
+    return config != NULL &&
+           config_floats_in_bounds(config, s_positive_offsets, sizeof(s_positive_offsets), false) &&
+           config_floats_in_bounds(
+               config, s_nonnegative_offsets, sizeof(s_nonnegative_offsets), true) &&
+           config->startup_iq_a >= config->startup_iq_initial_a &&
+           config->target_electrical_velocity_rad_s >= config->minimum_electrical_velocity_rad_s &&
+           config->speed_lock_filter_alpha <= 1.0f &&
+           config->lock_timeout_s >= config->speed_lock_time_s;
 }
 
 /* 与运行时共用同一谓词；只读内置表在编译时求值，不增加可变许可缓存。 */
@@ -202,26 +229,13 @@ static float sensorless_update_speed_loop(const MotorConfiguration *configuratio
            startup_current_limit(configuration);
 }
 
-/* 正向旋转 dq 分量到观测器坐标系（+delta）；输入输出单位一致。 */
-static void sensorless_rotate_to_observer_frame(float d_component,
-                                                float q_component,
-                                                float phase_sin,
-                                                float phase_cos,
-                                                float *d_out,
-                                                float *q_out)
-{
-    *d_out = d_component * phase_cos - q_component * phase_sin;
-    *q_out = d_component * phase_sin + q_component * phase_cos;
-}
-
-/* 反向旋转观测器坐标系 dq 分量（-delta），用于电流参考及电压积分量。
- * 输入输出单位一致；参数按值传入，原地旋转安全。 */
-static void sensorless_rotate_from_observer_frame(float d_component,
-                                                  float q_component,
-                                                  float phase_sin,
-                                                  float phase_cos,
-                                                  float *d_out,
-                                                  float *q_out)
+/* 按给定 sin/cos 旋转 dq 分量（-delta 方向，传 -sin 即正向旋转）；原地旋转安全。 */
+static void sensorless_rotate_dq(float d_component,
+                                 float q_component,
+                                 float phase_sin,
+                                 float phase_cos,
+                                 float *d_out,
+                                 float *q_out)
 {
     *d_out = d_component * phase_cos + q_component * phase_sin;
     *q_out = -d_component * phase_sin + q_component * phase_cos;
@@ -257,12 +271,12 @@ static void sensorless_begin_handoff(SensorlessStartupRunState *run)
         startup->open_loop_angle_rad, FluxObserver_GetElecPhase(run->flux_observer));
     Math_SinCos(startup->handoff_phase_delta_rad, &phase_sin, &phase_cos);
     /* 开环 dq 系可能带载角；若直接在观测器系复用其 q_component，对准电流会变成转矩。 */
-    sensorless_rotate_to_observer_frame(motor_state->id_target_a,
-                                        motor_state->iq_target_a,
-                                        phase_sin,
-                                        phase_cos,
-                                        &startup->handoff_id_reference_a,
-                                        &observer_iq_a);
+    sensorless_rotate_dq(motor_state->id_target_a,
+                         motor_state->iq_target_a,
+                         -phase_sin,
+                         phase_cos,
+                         &startup->handoff_id_reference_a,
+                         &observer_iq_a);
     startup->speed_feedback_rad_s = startup->lock_speed_feedback_rad_s / run->pole_pairs;
     motor_state->speed_ramped_rad_s = startup->speed_feedback_rad_s;
     startup->speed_loop_ticks = 0U;
@@ -471,22 +485,22 @@ static void sensorless_run_handoff(SensorlessStartupRunState *run)
     observer_id_a = startup->handoff_id_reference_a +
                     blend * (config->startup_id_a - startup->handoff_id_reference_a);
     Math_SinCos(phase_offset_rad, &frame_sin, &frame_cos);
-    sensorless_rotate_from_observer_frame(observer_id_a,
-                                          observer_iq_a,
-                                          frame_sin,
-                                          frame_cos,
-                                          &motor_state->id_target_a,
-                                          &motor_state->iq_target_a);
+    sensorless_rotate_dq(observer_id_a,
+                         observer_iq_a,
+                         frame_sin,
+                         frame_cos,
+                         &motor_state->id_target_a,
+                         &motor_state->iq_target_a);
 
     /* 只旋转刻意的坐标系修正量，不旋转转子正常行进，使电流环存电压无交接阶跃。
      * 统一插值查表保留亚分度步长，避免粗表量化造成旋转误差累积。 */
     Math_SinCos(frame_step_rad, &frame_sin, &frame_cos);
-    sensorless_rotate_from_observer_frame(foc->id_pi.integral_output,
-                                          foc->iq_pi.integral_output,
-                                          frame_sin,
-                                          frame_cos,
-                                          &foc->id_pi.integral_output,
-                                          &foc->iq_pi.integral_output);
+    sensorless_rotate_dq(foc->id_pi.integral_output,
+                         foc->iq_pi.integral_output,
+                         frame_sin,
+                         frame_cos,
+                         &foc->id_pi.integral_output,
+                         &foc->iq_pi.integral_output);
     Foc_RunCurrent(run->configuration, run->foc, motor_state, phase_rad, phase_vel_rad_s);
 
     if (blend >= 1.0f)

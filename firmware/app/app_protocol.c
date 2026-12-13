@@ -428,39 +428,39 @@ static void encode_status_metadata(const MotorStatus *status, ProtocolFeedback *
 static void read_status_metadata(void *context, ProtocolFeedback *values)
 {
     AppProtocol *adapter = context;
-    MotorStatus status;
-    MotorStateMachine_ReadStatusMetadata(adapter->state_machine, &status);
-    encode_status_metadata(&status, values);
+    MotorStatus *status = &adapter->status_scratch;
+    MotorStateMachine_ReadStatusMetadata(adapter->state_machine, status);
+    encode_status_metadata(status, values);
 }
 
 static bool read_feedback(void *context, ProtocolFeedback *values, bool motor_axis)
 {
     AppProtocol *adapter = context;
-    MotorStatus status;
-    if (!MotorStateMachine_ReadStatus(adapter->state_machine, &status))
+    MotorStatus *status = &adapter->status_scratch;
+    if (!MotorStateMachine_ReadStatus(adapter->state_machine, status))
     {
         return false;
     }
-    encode_status_metadata(&status, values);
-    if (!status.measurements_valid)
+    encode_status_metadata(status, values);
+    if (!status->measurements_valid)
     {
         return true;
     }
     uint16_t *valid = &values->valid_bits;
-    float position = status.position_rad;
-    float reference = status.position_reference_rad;
-    float speed_reference = status.speed_reference_rad_s;
-    float speed = status.speed_rad_s;
+    float position = status->position_rad;
+    float reference = status->position_reference_rad;
+    float speed_reference = status->speed_reference_rad_s;
+    float speed = status->speed_rad_s;
     if (!motor_axis)
     {
-        const MotorOutputTelemetry *output = &status.output;
-        bool valid = status.measurements_valid && (output->flags & 2U) != 0U &&
+        const MotorOutputTelemetry *output = &status->output;
+        bool valid = status->measurements_valid && (output->flags & 2U) != 0U &&
                      output_coordinate_valid(
                          output->tracked_position_rad, output->gear_ratio, output->direction);
         float scale = valid ? (float)output->direction / output->gear_ratio : NAN;
         position = isfinite(scale) ? output->tracked_position_rad : NAN;
         /* 参考位置沿用同一输出原点；保留多圈值，不作单圈回绕。 */
-        reference = position + (reference - status.position_rad) * scale;
+        reference = position + (reference - status->position_rad) * scale;
         speed_reference *= scale;
         speed = isfinite(scale) ? output->speed_rad_s : NAN;
     }
@@ -468,9 +468,9 @@ static bool read_feedback(void *context, ProtocolFeedback *values, bool motor_ax
     values->actual_position_mrad = encode_i32_milli(position, 1U << 1U, valid);
     values->reference_speed_mrad_s = encode_i32_milli(speed_reference, 1U << 2U, valid);
     values->actual_speed_mrad_s = encode_i32_milli(speed, 1U << 3U, valid);
-    if (!status.motor_temperature_valid)
+    if (!status->motor_temperature_valid)
     {
-        status.motor_temperature_c = NAN;
+        status->motor_temperature_c = NAN;
     }
     typedef struct
     {
@@ -512,7 +512,7 @@ static bool read_feedback(void *context, ProtocolFeedback *values, bool motor_ax
     for (unsigned i = 0U; i < sizeof(s_i16_maps) / sizeof(s_i16_maps[0]); ++i)
     {
         float raw;
-        memcpy(&raw, (const uint8_t *)&status + s_i16_maps[i].src_offset, sizeof(raw));
+        memcpy(&raw, (const uint8_t *)status + s_i16_maps[i].src_offset, sizeof(raw));
         int16_t encoded = encode_i16_scaled(raw,
                                             s_i16_maps[i].scale_centi ? 100U : 1000U,
                                             (uint16_t)(1U << s_i16_maps[i].bit),
@@ -535,30 +535,30 @@ static bool read_motor_axis(void *context, ProtocolFeedback *values)
 static bool read_output_feedback(void *context, MotorOutputFeedback *feedback)
 {
     AppProtocol *adapter = context;
-    MotorStatus status;
-    if (!MotorStateMachine_ReadStatus(adapter->state_machine, &status))
+    MotorStatus *status = &adapter->status_scratch;
+    if (!MotorStateMachine_ReadStatus(adapter->state_machine, status))
     {
         return false;
     }
     uint16_t valid = 0U;
-    *feedback = (MotorOutputFeedback){.flags = status.output.flags & (uint16_t)~3U,
-                                      .age_ms = status.output_age_ms,
-                                      .sample_counter = status.output.sample_counter,
-                                      .hall_mrad = INT32_MIN,
-                                      .tracked_mrad = INT32_MIN,
-                                      .zero_mrad = INT32_MIN,
-                                      .gear_ratio_milli = INT32_MIN};
-    if ((status.output.flags & 1U) != 0U)
+    feedback->flags = status->output.flags & (uint16_t)~3U;
+    feedback->age_ms = status->output_age_ms;
+    feedback->sample_counter = status->output.sample_counter;
+    feedback->hall_mrad = INT32_MIN;
+    feedback->tracked_mrad = INT32_MIN;
+    feedback->zero_mrad = INT32_MIN;
+    feedback->gear_ratio_milli = INT32_MIN;
+    if ((status->output.flags & 1U) != 0U)
     {
-        feedback->hall_mrad = encode_i32_milli(status.output.hall_position_rad, 1U, &valid);
+        feedback->hall_mrad = encode_i32_milli(status->output.hall_position_rad, 1U, &valid);
     }
-    if ((status.output.flags & 2U) != 0U)
+    if ((status->output.flags & 2U) != 0U)
     {
-        feedback->tracked_mrad = encode_i32_milli(status.output.tracked_position_rad, 2U, &valid);
+        feedback->tracked_mrad = encode_i32_milli(status->output.tracked_position_rad, 2U, &valid);
     }
     feedback->flags |= valid;
-    feedback->zero_mrad = encode_i32_milli(status.output.zero_rad, 0U, &valid);
-    feedback->gear_ratio_milli = encode_i32_milli(status.output.gear_ratio, 0U, &valid);
+    feedback->zero_mrad = encode_i32_milli(status->output.zero_rad, 0U, &valid);
+    feedback->gear_ratio_milli = encode_i32_milli(status->output.gear_ratio, 0U, &valid);
     return true;
 }
 

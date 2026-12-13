@@ -12,6 +12,7 @@ typedef struct
     ProtocolMotorConfigurationRequest saved_request;
     uint32_t previous_revision, saved_revision, restart_at_ms, prepare_number;
     bool prepared, saved, storage_failed, restart_requested;
+    MotorStatus status_scratch;
 } AppMotorConfiguration;
 
 /**

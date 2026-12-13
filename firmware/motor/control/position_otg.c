@@ -83,10 +83,12 @@ static void append_segment(
 
 /* 用至多三段把速度变为 end_speed_rad_s、加速度变为零。先判断消除当前加速度
  * 后的速度，再决定 jerk 方向；因此反向或制动途中均可直接接续。 */
-static void
-ramp_to_speed(RampState *state, PositionOtg *plan, float end_speed_rad_s, PositionOtgLimits limits)
+static void ramp_to_speed(RampState *state,
+                          PositionOtg *plan,
+                          float end_speed_rad_s,
+                          const PositionOtgLimits *limits)
 {
-    float jerk_rad_s3 = limits.jerk_rad_s3;
+    float jerk_rad_s3 = limits->jerk_rad_s3;
     float start_acceleration = state->acceleration_rad_s2;
     float speed_change = end_speed_rad_s - state->speed_rad_s;
     float speed_change_to_zero_accel =
@@ -103,13 +105,13 @@ ramp_to_speed(RampState *state, PositionOtg *plan, float end_speed_rad_s, Positi
                           fmaf(0.5f * start_acceleration, start_acceleration, -half_start_sq) +
                           jerk * sum_error(end_speed_rad_s, -state->speed_rad_s, speed_change);
     float peak_acceleration =
-        fminf(limits.acceleration_rad_s2, sqrtf(fmaxf(0.0f, required_sq + required_tail)));
+        fminf(limits->acceleration_rad_s2, sqrtf(fmaxf(0.0f, required_sq + required_tail)));
     float peak_sq = peak_acceleration * peak_acceleration;
     float excess = required_sq - peak_sq;
     float excess_tail = sum_error(required_sq, -peak_sq, excess) + required_tail -
                         fmaf(peak_acceleration, peak_acceleration, -peak_sq);
     bool has_plateau =
-        peak_acceleration == limits.acceleration_rad_s2 && excess + excess_tail > 0.0f;
+        peak_acceleration == limits->acceleration_rad_s2 && excess + excess_tail > 0.0f;
     /* 达到加速度上限时余量由恒加速段承担；三角形斜坡则修正开方舍入。 */
     float peak_tail = peak_acceleration > 0.0f && !has_plateau
                           ? (excess + excess_tail) / (2.0f * peak_acceleration)
@@ -137,29 +139,32 @@ ramp_to_speed(RampState *state, PositionOtg *plan, float end_speed_rad_s, Positi
     state->acceleration_rad_s2 = 0.0f;
 }
 
-static float ramp_displacement(RampState initial_state, float speed_rad_s, PositionOtgLimits limits)
+static float ramp_displacement(const RampState *initial_state,
+                               float speed_rad_s,
+                               const PositionOtgLimits *limits)
 {
     /* 从恒速到静止的速度斜坡关于时间中点对称，面积为半个速度乘持续时间。 */
     float magnitude = fabsf(speed_rad_s);
-    float accel = limits.acceleration_rad_s2;
-    float jerk_rad_s3 = limits.jerk_rad_s3;
+    float accel = limits->acceleration_rad_s2;
+    float jerk_rad_s3 = limits->jerk_rad_s3;
     float duration_s = magnitude * jerk_rad_s3 <= accel * accel
                            ? 2.0f * sqrtf(magnitude / jerk_rad_s3)
                            : magnitude / accel + accel / jerk_rad_s3;
     float braking_displacement_rad = 0.5f * speed_rad_s * duration_s;
-    if (initial_state.speed_rad_s == 0.0f && initial_state.acceleration_rad_s2 == 0.0f)
+    if (initial_state->speed_rad_s == 0.0f && initial_state->acceleration_rad_s2 == 0.0f)
     {
         return 2.0f * braking_displacement_rad;
     }
-    ramp_to_speed(&initial_state, NULL, speed_rad_s, limits);
-    return (initial_state.displacement_rad + braking_displacement_rad) +
-           initial_state.displacement_tail_rad;
+    RampState work = *initial_state;
+    ramp_to_speed(&work, NULL, speed_rad_s, limits);
+    return (work.displacement_rad + braking_displacement_rad) + work.displacement_tail_rad;
 }
 
 /* 正 IEEE binary32 的位序就是数值序。对可表示的巡航速度二分最多 31 次，
  * 极短行程也具有相对精度；余量由恒速段精确补齐，无收敛等待。 */
-static float
-select_cruise_speed(RampState initial_state, float displacement_rad, PositionOtgLimits limits)
+static float select_cruise_speed(const RampState *initial_state,
+                                 float displacement_rad,
+                                 const PositionOtgLimits *limits)
 {
     float stopping_displacement = ramp_displacement(initial_state, 0.0f, limits);
     /* 接近刹停点时，浮点位移相减已不能可靠判定微小巡航速度的方向。 */
@@ -169,14 +174,14 @@ select_cruise_speed(RampState initial_state, float displacement_rad, PositionOtg
         return 0.0f;
     }
     float direction = displacement_rad > stopping_displacement ? 1.0f : -1.0f;
-    float speed_at_limit = direction * limits.speed_rad_s;
+    float speed_at_limit = direction * limits->speed_rad_s;
     if (direction * (displacement_rad - ramp_displacement(initial_state, speed_at_limit, limits)) >=
         0.0f)
     {
         return speed_at_limit;
     }
     uint32_t low_bits = 0U, high_bits;
-    memcpy(&high_bits, &limits.speed_rad_s, sizeof(high_bits));
+    memcpy(&high_bits, &limits->speed_rad_s, sizeof(high_bits));
     while (high_bits - low_bits > 1U)
     {
         uint32_t mid_bits = low_bits + (high_bits - low_bits) / 2U;
@@ -227,15 +232,15 @@ bool PositionOtg_Reset(PositionOtg *otg, PositionOtgReference initial)
 #pragma Ospace
 #endif
 
-static bool build_segments(PositionOtg *plan, float target_rad, PositionOtgLimits limits)
+static bool build_segments(PositionOtg *plan, float target_rad, const PositionOtgLimits *limits)
 {
     RampState ramp = {0.0f, plan->reference.speed_rad_s, plan->reference.acceleration_rad_s2, 0.0f};
     float speed_at_zero_accel_rad_s =
         ramp.speed_rad_s +
-        0.5f * (ramp.acceleration_rad_s2 / limits.jerk_rad_s3) * fabsf(ramp.acceleration_rad_s2);
-    if (fabsf(ramp.acceleration_rad_s2) > limits.acceleration_rad_s2 ||
-        fabsf(ramp.speed_rad_s) > limits.speed_rad_s || !isfinite(speed_at_zero_accel_rad_s) ||
-        fabsf(speed_at_zero_accel_rad_s) > limits.speed_rad_s * (1.0f + 4.0f * FLT_EPSILON))
+        0.5f * (ramp.acceleration_rad_s2 / limits->jerk_rad_s3) * fabsf(ramp.acceleration_rad_s2);
+    if (fabsf(ramp.acceleration_rad_s2) > limits->acceleration_rad_s2 ||
+        fabsf(ramp.speed_rad_s) > limits->speed_rad_s || !isfinite(speed_at_zero_accel_rad_s) ||
+        fabsf(speed_at_zero_accel_rad_s) > limits->speed_rad_s * (1.0f + 4.0f * FLT_EPSILON))
     {
         return false;
     }
@@ -244,7 +249,7 @@ static bool build_segments(PositionOtg *plan, float target_rad, PositionOtgLimit
     {
         return false;
     }
-    float cruise_speed_rad_s = select_cruise_speed(ramp, displacement_rad, limits);
+    float cruise_speed_rad_s = select_cruise_speed(&ramp, displacement_rad, limits);
     ramp_to_speed(&ramp, plan, cruise_speed_rad_s, limits);
     /* 用相同的实际段时长试算刹停终点，剩余距离才是巡航段的位移。 */
     RampState stopped = ramp;
@@ -269,9 +274,9 @@ static bool build_segments(PositionOtg *plan, float target_rad, PositionOtgLimit
             /* 从静止补齐剩余位移。三段 jerk 为 +j/-j/+j，时长 t/2t/t，
              * 总位移 2jt³，峰值速度 jt²、加速度 jt。制动与修正共至多六段。 */
             float distance = fabsf(cruise_displacement_rad);
-            float time_s = fmaxf(cbrtf(distance) / cbrtf(limits.jerk_rad_s3),
-                                 fmaxf(sqrtf(distance) / sqrtf(limits.acceleration_rad_s2),
-                                       distance / limits.speed_rad_s));
+            float time_s = fmaxf(cbrtf(distance) / cbrtf(limits->jerk_rad_s3),
+                                 fmaxf(sqrtf(distance) / sqrtf(limits->acceleration_rad_s2),
+                                       distance / limits->speed_rad_s));
             float jerk = ((cruise_displacement_rad / time_s) / time_s) / (2.0f * time_s);
             append_segment(&ramp, plan, jerk, time_s, 0.0f);
             append_segment(&ramp, plan, -jerk, 2.0f * time_s, 0.0f);
@@ -295,39 +300,37 @@ static PositionOtgReference scale_reference(PositionOtgReference reference, int 
                                   scalbnf(reference.acceleration_rad_s2, exponent)};
 }
 
-bool PositionOtg_SetTarget(PositionOtg *otg, float target_rad, PositionOtgLimits limits)
+static bool target_unchanged(const PositionOtg *otg, float target_rad, PositionOtgLimits limits)
 {
-    if (otg == NULL || !otg->initialized)
-    {
-        return false;
-    }
-    /* 已接受的目标和限值经过完整校验，普通拍只需比较是否有变化。 */
-    if (otg->has_plan && otg->target_rad == target_rad &&
-        otg->limits.speed_rad_s == limits.speed_rad_s &&
-        otg->limits.acceleration_rad_s2 == limits.acceleration_rad_s2 &&
-        otg->limits.jerk_rad_s3 == limits.jerk_rad_s3)
-    {
-        return true;
-    }
-    if (!isfinite(target_rad) || !isfinite(limits.speed_rad_s) || limits.speed_rad_s <= 0.0f ||
-        !isfinite(limits.acceleration_rad_s2) || limits.acceleration_rad_s2 <= 0.0f ||
-        !isfinite(limits.jerk_rad_s3) || limits.jerk_rad_s3 <= 0.0f)
-    {
-        return false;
-    }
-    PositionOtg plan = {.reference = otg->reference,
-                        .initialized = true,
-                        .has_plan = true,
-                        .limits = limits,
-                        .target_rad = target_rad};
+    return otg->has_plan && otg->target_rad == target_rad &&
+           otg->limits.speed_rad_s == limits.speed_rad_s &&
+           otg->limits.acceleration_rad_s2 == limits.acceleration_rad_s2 &&
+           otg->limits.jerk_rad_s3 == limits.jerk_rad_s3;
+}
+
+static bool limits_valid(float target_rad, PositionOtgLimits limits)
+{
+    return isfinite(target_rad) && isfinite(limits.speed_rad_s) && limits.speed_rad_s > 0.0f &&
+           isfinite(limits.acceleration_rad_s2) && limits.acceleration_rad_s2 > 0.0f &&
+           isfinite(limits.jerk_rad_s3) && limits.jerk_rad_s3 > 0.0f;
+}
+
+static bool build_target_in_place(PositionOtg *plan, float target_rad, PositionOtgLimits limits)
+{
+    const PositionOtgReference origin = plan->reference;
+    memset(plan, 0, sizeof(*plan));
+    plan->reference = origin;
+    plan->initialized = true;
+    plan->has_plan = true;
+    plan->limits = limits;
+    plan->target_rad = target_rad;
     /* 全部角度量同时乘 2 的整数次幂不改变时间或轨迹形状。只在平方可能
      * 上溢或下溢的量级换单位，普通电机参数直接使用 rad。 */
     int exponent = 0;
     float largest =
         fmaxf(limits.speed_rad_s, fmaxf(limits.acceleration_rad_s2, limits.jerk_rad_s3));
     float scaled_target = target_rad;
-    if (largest > 0x1p48f || largest < 0x1p-48f ||
-        !isfinite(target_rad - otg->reference.position_rad))
+    if (largest > 0x1p48f || largest < 0x1p-48f || !isfinite(target_rad - origin.position_rad))
     {
         (void)frexpf(largest, &exponent);
         if (largest > 0x1p48f)
@@ -342,29 +345,29 @@ bool PositionOtg_SetTarget(PositionOtg *otg, float target_rad, PositionOtgLimits
         {
             exponent = 1;
         }
-        if (!isfinite(target_rad - otg->reference.position_rad) && exponent < 1)
+        if (!isfinite(target_rad - origin.position_rad) && exponent < 1)
         {
             exponent = 1;
         }
         scaled_target = scalbnf(target_rad, -exponent);
-        plan.reference = scale_reference(plan.reference, -exponent);
+        plan->reference = scale_reference(plan->reference, -exponent);
         limits.speed_rad_s = scalbnf(limits.speed_rad_s, -exponent);
         limits.acceleration_rad_s2 = scalbnf(limits.acceleration_rad_s2, -exponent);
         limits.jerk_rad_s3 = scalbnf(limits.jerk_rad_s3, -exponent);
-        if (!isfinite(scaled_target) || !isfinite(plan.reference.position_rad) ||
+        if (!isfinite(scaled_target) || !isfinite(plan->reference.position_rad) ||
             !(limits.speed_rad_s > 0.0f && limits.acceleration_rad_s2 > 0.0f &&
               limits.jerk_rad_s3 > 0.0f))
         {
             return false;
         }
     }
-    if (!build_segments(&plan, scaled_target, limits))
+    if (!build_segments(plan, scaled_target, &limits))
     {
         return false;
     }
-    for (unsigned i = 0; i < plan.segment_count; ++i)
+    for (unsigned i = 0; i < plan->segment_count; ++i)
     {
-        PositionOtgSegment *segment = &plan.segments[i];
+        PositionOtgSegment *segment = &plan->segments[i];
         if (exponent != 0)
         {
             segment->start = scale_reference(segment->start, exponent);
@@ -377,14 +380,55 @@ bool PositionOtg_SetTarget(PositionOtg *otg, float target_rad, PositionOtgLimits
             return false;
         }
     }
-    if (plan.segment_count == 0U &&
-        (target_rad != otg->reference.position_rad || otg->reference.speed_rad_s != 0.0f ||
-         otg->reference.acceleration_rad_s2 != 0.0f))
+    if (plan->segment_count == 0U &&
+        (target_rad != origin.position_rad || origin.speed_rad_s != 0.0f ||
+         origin.acceleration_rad_s2 != 0.0f))
     {
         return false;
     }
+    plan->reference = origin;
+    plan->finished = plan->segment_count == 0U;
+    return true;
+}
+
+bool PositionOtg_BuildTarget(PositionOtg *otg, float target_rad, PositionOtgLimits limits)
+{
+    if (otg == NULL || !otg->initialized)
+    {
+        return false;
+    }
+    if (target_unchanged(otg, target_rad, limits))
+    {
+        return true;
+    }
+    if (!limits_valid(target_rad, limits))
+    {
+        return false;
+    }
+    return build_target_in_place(otg, target_rad, limits);
+}
+
+bool PositionOtg_SetTarget(PositionOtg *otg, float target_rad, PositionOtgLimits limits)
+{
+    if (otg == NULL || !otg->initialized)
+    {
+        return false;
+    }
+    /* 已接受的目标和限值经过完整校验，普通拍只需比较是否有变化。 */
+    if (target_unchanged(otg, target_rad, limits))
+    {
+        return true;
+    }
+    if (!limits_valid(target_rad, limits))
+    {
+        return false;
+    }
+    PositionOtg plan;
     plan.reference = otg->reference;
-    plan.finished = plan.segment_count == 0U;
+    if (!build_target_in_place(&plan, target_rad, limits))
+    {
+        return false;
+    }
     *otg = plan;
     return true;
 }

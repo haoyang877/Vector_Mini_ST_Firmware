@@ -709,9 +709,26 @@ struct ProtocolEndpoint
     bool ready, started;
     CanQueue rx_queue, tx_queue;
     BspCanFrame rx_storage[PROTOCOL_QUEUE_CAPACITY], tx_storage[PROTOCOL_QUEUE_CAPACITY];
-    /* 前台单线程独占的帧与交换工作区，避免在主栈上反复压入大结构体。 */
+    /* 前台单线程独占的帧、交换与命令载荷工作区，避免在主栈上反复压入大结构体。 */
     BspCanFrame rx_frame, tx_frame;
     ProtocolExchange exchange;
+    union
+    {
+        ProtocolCommand command;
+        ProtocolFeedback feedback;
+        ProtocolMotorConfigurationRequest config_request;
+        ProtocolCalibrationBlock calibration_block;
+        struct
+        {
+            union
+            {
+                ProtocolHardwareReport report;
+                ProtocolHardwareMeasurement measurement;
+                ProtocolHardwareResistance resistance;
+            } data;
+            uint16_t limits[16];
+        } hardware_check;
+    } scratch;
     DeviceMessages device;
     MotorMessages messages;
     volatile ProtocolReceivedCommand command;

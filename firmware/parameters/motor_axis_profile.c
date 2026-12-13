@@ -258,7 +258,9 @@ load_product_profile(const MotorAxisProfile *stored, MotorAxisProfile *output, b
         output->maximum_position_rad = fminf(stored->maximum_position_rad, limit);
         output->crc32 = record_crc(output);
     }
-    return output->minimum_position_rad < output->maximum_position_rad;
+    return output != NULL && output->minimum_position_rad < output->maximum_position_rad
+               ? true
+               : (output == NULL && stored->minimum_position_rad < stored->maximum_position_rad);
 }
 
 static bool load_profile(const MotorAxisProfile *stored, MotorAxisProfile *output, bool restore)
@@ -266,7 +268,7 @@ static bool load_profile(const MotorAxisProfile *stored, MotorAxisProfile *outpu
     const uint8_t *bytes = (const uint8_t *)stored;
     uint8_t any_one = 0U;
     uint8_t all_ones = 0xFFU;
-    if (stored == NULL || output == NULL)
+    if (stored == NULL || (restore && output == NULL))
     {
         return false;
     }
@@ -277,10 +279,16 @@ static bool load_profile(const MotorAxisProfile *stored, MotorAxisProfile *outpu
     }
     if (any_one == 0U || all_ones == 0xFFU)
     {
-        memset(output, 0, sizeof(*output));
+        if (output != NULL)
+        {
+            memset(output, 0, sizeof(*output));
+        }
         return true;
     }
-    *output = *stored;
+    if (output != NULL)
+    {
+        *output = *stored;
+    }
     if (stored->crc32 != record_crc(stored))
     {
         return false;
@@ -321,7 +329,7 @@ static bool load_profile(const MotorAxisProfile *stored, MotorAxisProfile *outpu
 
 bool MotorAxisProfile_Load(const MotorAxisProfile *stored, MotorAxisProfile *output)
 {
-    return load_profile(stored, output, false);
+    return output != NULL && load_profile(stored, output, false);
 }
 
 bool MotorAxisProfile_Restore(const MotorAxisProfile *stored, MotorAxisProfile *output)
@@ -366,6 +374,63 @@ bool MotorAxisProfile_Create(MotorAxisProfile *output,
     return MotorAxisProfile_Load(&candidate, output);
 }
 
+static bool resolve_joint_config(const MotorAxisProfile *profile, MotorJointControlConfig *output)
+{
+    static const MotorJointControlConfig s_v1_defaults = {AXIS_JOINT_V1_POSITION_KP,
+                                                          AXIS_JOINT_V1_POSITION_KD,
+                                                          AXIS_JOINT_V1_SPEED_KP,
+                                                          AXIS_JOINT_V1_ROLL_SPEED_KI,
+                                                          AXIS_JOINT_V1_ACCEL_RAD_S2,
+                                                          AXIS_JOINT_V1_DECEL_RAD_S2,
+                                                          AXIS_JOINT_V1_CURRENT_LIMIT_A};
+    if (!load_profile(profile, NULL, false) || profile->magic != MOTOR_AXIS_PROFILE_NUMERIC_MAGIC)
+    {
+        return false;
+    }
+    if (profile->identity.numeric.config_revision == MOTOR_PRODUCT_AXIS_REVISION)
+    {
+        if (output != NULL)
+        {
+            *output = product_joint(profile->identity.numeric.joint_type)->control;
+        }
+        return true;
+    }
+    if (profile->identity.numeric.config_revision != MOTOR_JOINT_CONFIG_REVISION)
+    {
+        return false;
+    }
+    float minimum, maximum;
+    bool pitch = false;
+    switch (profile->identity.numeric.joint_type)
+    {
+    case MOTOR_JOINT_ROLL:
+        minimum = AXIS_JOINT_V1_ROLL_MIN_RAD;
+        maximum = AXIS_JOINT_V1_ROLL_MAX_RAD;
+        break;
+    case MOTOR_JOINT_PITCH:
+        minimum = AXIS_JOINT_V1_PITCH_MIN_RAD;
+        maximum = AXIS_JOINT_V1_PITCH_MAX_RAD;
+        pitch = true;
+        break;
+    default:
+        return false;
+    }
+    if (profile->minimum_position_rad < minimum || profile->maximum_position_rad > maximum ||
+        profile->maximum_speed_rad_s > AXIS_JOINT_V1_SPEED_LIMIT_RAD_S)
+    {
+        return false;
+    }
+    if (output != NULL)
+    {
+        *output = s_v1_defaults;
+        if (pitch)
+        {
+            output->speed_ki = AXIS_JOINT_V1_PITCH_SPEED_KI;
+        }
+    }
+    return true;
+}
+
 bool MotorAxisProfile_CreateJoint(MotorAxisProfile *output,
                                   uint32_t joint_type,
                                   uint32_t config_revision,
@@ -374,7 +439,6 @@ bool MotorAxisProfile_CreateJoint(MotorAxisProfile *output,
                                   float maximum_speed_rad_s)
 {
     MotorAxisProfile candidate;
-    MotorJointControlConfig config;
     if (output == NULL)
     {
         return false;
@@ -388,8 +452,8 @@ bool MotorAxisProfile_CreateJoint(MotorAxisProfile *output,
     candidate.identity.numeric.joint_type = joint_type;
     candidate.identity.numeric.config_revision = config_revision;
     candidate.crc32 = record_crc(&candidate);
-    if (!MotorAxisProfile_Load(&candidate, &candidate) ||
-        (config_revision != 0U && !MotorAxisProfile_Resolve(&candidate, &config)))
+    if (!load_profile(&candidate, NULL, false) ||
+        (config_revision != 0U && !resolve_joint_config(&candidate, NULL)))
     {
         return false;
     }
@@ -399,49 +463,5 @@ bool MotorAxisProfile_CreateJoint(MotorAxisProfile *output,
 
 bool MotorAxisProfile_Resolve(const MotorAxisProfile *profile, MotorJointControlConfig *output)
 {
-    static const MotorJointControlConfig s_v1_defaults = {AXIS_JOINT_V1_POSITION_KP,
-                                                          AXIS_JOINT_V1_POSITION_KD,
-                                                          AXIS_JOINT_V1_SPEED_KP,
-                                                          AXIS_JOINT_V1_ROLL_SPEED_KI,
-                                                          AXIS_JOINT_V1_ACCEL_RAD_S2,
-                                                          AXIS_JOINT_V1_DECEL_RAD_S2,
-                                                          AXIS_JOINT_V1_CURRENT_LIMIT_A};
-    MotorAxisProfile checked;
-    if (output == NULL || !MotorAxisProfile_Load(profile, &checked) ||
-        checked.magic != MOTOR_AXIS_PROFILE_NUMERIC_MAGIC)
-    {
-        return false;
-    }
-    if (checked.identity.numeric.config_revision == MOTOR_PRODUCT_AXIS_REVISION)
-    {
-        *output = product_joint(checked.identity.numeric.joint_type)->control;
-        return true;
-    }
-    if (checked.identity.numeric.config_revision != MOTOR_JOINT_CONFIG_REVISION)
-    {
-        return false;
-    }
-    MotorJointControlConfig config = s_v1_defaults;
-    float minimum, maximum;
-    switch (checked.identity.numeric.joint_type)
-    {
-    case MOTOR_JOINT_ROLL:
-        minimum = AXIS_JOINT_V1_ROLL_MIN_RAD;
-        maximum = AXIS_JOINT_V1_ROLL_MAX_RAD;
-        break;
-    case MOTOR_JOINT_PITCH:
-        minimum = AXIS_JOINT_V1_PITCH_MIN_RAD;
-        maximum = AXIS_JOINT_V1_PITCH_MAX_RAD;
-        config.speed_ki = AXIS_JOINT_V1_PITCH_SPEED_KI;
-        break;
-    default:
-        return false;
-    }
-    if (checked.minimum_position_rad < minimum || checked.maximum_position_rad > maximum ||
-        checked.maximum_speed_rad_s > AXIS_JOINT_V1_SPEED_LIMIT_RAD_S)
-    {
-        return false;
-    }
-    *output = config;
-    return true;
+    return output != NULL && resolve_joint_config(profile, output);
 }

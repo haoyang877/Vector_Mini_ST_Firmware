@@ -51,6 +51,7 @@ def main() -> None:
         "MotorAxis_SampleFast",
         "MotorAxis_ControlFast",
         "update_outer_loop_encoder_feedback",
+        "update_outer_telemetry",
         "MotorAxis_OuterTick",
     ):
         production += function_source(axis, name)

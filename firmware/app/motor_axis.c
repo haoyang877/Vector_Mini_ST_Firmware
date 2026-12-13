@@ -261,6 +261,60 @@ static void update_outer_loop_encoder_feedback(MotorAxis *axis)
     }
 }
 
+__attribute__((noinline)) static void update_outer_telemetry(MotorAxis *axis)
+{
+    uint32_t sample_counter = axis->state_machine.fast_sample_ticks;
+    if (sample_counter == axis->output_feedback.sample_counter)
+    {
+        return;
+    }
+    uint16_t flags = 0U;
+#if BSP_ENABLED_LINEAR_HALL
+    if (MotorAxisPreset_HasLinearHall(axis->configuration.preset))
+    {
+        flags |= 1U << 4;
+        const LinearHallSample *hall = &axis->linear_hall.val;
+        if (axis->linear_hall.calibration_success &&
+            (axis->linear_hall.lut_status & LINEAR_HALL_LUT_OK) != 0U &&
+            isfinite(hall->sin_counts) && isfinite(hall->cos_counts) && hall->sin_counts > 0.0f &&
+            hall->sin_counts < 4095.0f && hall->cos_counts > 0.0f && hall->cos_counts < 4095.0f &&
+            (hall->sin_cal != 0.0f || hall->cos_cal != 0.0f) && isfinite(hall->angle_rad))
+        {
+            flags |= 1U;
+        }
+    }
+#endif
+    OutputEncoder *output = &axis->output_encoder;
+    float output_speed_rad_s = NAN;
+    if (output->ready && Encoder_IsOnline(&axis->rotor_encoder) &&
+        (output->params.status & OUTPUT_ENCODER_CAL_OK) != 0U &&
+        (axis->configuration.device.encoder.calib_flag & ENC_CALIB_ALL) == ENC_CALIB_ALL &&
+        axis->state_machine.state != MOTOR_STATE_CALIBRATION)
+    {
+        flags |= 1U << 1;
+        output_speed_rad_s = axis->rotor_encoder.mechanical_velocity_continuous_rad_s *
+                             ((float)output->params.direction / output->params.gear_ratio);
+    }
+    output->speed_rad_s = output_speed_rad_s;
+    flags |= ((output->params.status & OUTPUT_ENCODER_ZERO_SET) != 0U) ? (1U << 2) : 0U;
+    flags |= ((output->params.status & OUTPUT_ENCODER_CAL_OK) != 0U) ? (1U << 3) : 0U;
+    float angle = fmodf(axis->linear_hall.val.angle_rad - output->params.zero_rad, 6.283185307f);
+    if (angle < 0.0f)
+    {
+        angle += 6.283185307f;
+    }
+    MotorOutputTelemetry *fb = &axis->output_feedback;
+    fb->hall_position_rad = angle;
+    fb->tracked_position_rad = output->position_rad;
+    fb->speed_rad_s = output->speed_rad_s;
+    fb->zero_rad = output->params.zero_rad;
+    fb->gear_ratio = output->params.gear_ratio;
+    fb->sample_ms = BspSystem_TimeMs();
+    fb->sample_counter = sample_counter;
+    fb->flags = flags;
+    fb->direction = output->params.direction;
+}
+
 void MotorAxis_OuterTick(MotorAxis *axis)
 {
     update_outer_loop_encoder_feedback(axis);
@@ -274,56 +328,7 @@ void MotorAxis_OuterTick(MotorAxis *axis)
                                 &work->speed_pi,
                                 &axis->rotor_encoder);
     }
-    uint32_t sample_counter = axis->state_machine.fast_sample_ticks;
-    if (sample_counter != axis->output_feedback.sample_counter)
-    {
-        uint16_t flags = 0U;
-#if BSP_ENABLED_LINEAR_HALL
-        if (MotorAxisPreset_HasLinearHall(axis->configuration.preset))
-        {
-            flags |= 1U << 4;
-            const LinearHallSample *hall = &axis->linear_hall.val;
-            if (axis->linear_hall.calibration_success &&
-                (axis->linear_hall.lut_status & LINEAR_HALL_LUT_OK) != 0U &&
-                isfinite(hall->sin_counts) && isfinite(hall->cos_counts) &&
-                hall->sin_counts > 0.0f && hall->sin_counts < 4095.0f && hall->cos_counts > 0.0f &&
-                hall->cos_counts < 4095.0f && (hall->sin_cal != 0.0f || hall->cos_cal != 0.0f) &&
-                isfinite(hall->angle_rad))
-            {
-                flags |= 1U;
-            }
-        }
-#endif
-        OutputEncoder *output = &axis->output_encoder;
-        float output_speed_rad_s = NAN;
-        if (output->ready && Encoder_IsOnline(&axis->rotor_encoder) &&
-            (output->params.status & OUTPUT_ENCODER_CAL_OK) != 0U &&
-            (axis->configuration.device.encoder.calib_flag & ENC_CALIB_ALL) == ENC_CALIB_ALL &&
-            axis->state_machine.state != MOTOR_STATE_CALIBRATION)
-        {
-            flags |= 1U << 1;
-            output_speed_rad_s = axis->rotor_encoder.mechanical_velocity_continuous_rad_s *
-                                 ((float)output->params.direction / output->params.gear_ratio);
-        }
-        output->speed_rad_s = output_speed_rad_s;
-        flags |= ((output->params.status & OUTPUT_ENCODER_ZERO_SET) != 0U) ? (1U << 2) : 0U;
-        flags |= ((output->params.status & OUTPUT_ENCODER_CAL_OK) != 0U) ? (1U << 3) : 0U;
-        float angle =
-            fmodf(axis->linear_hall.val.angle_rad - output->params.zero_rad, 6.283185307f);
-        if (angle < 0.0f)
-        {
-            angle += 6.283185307f;
-        }
-        axis->output_feedback = (MotorOutputTelemetry){.hall_position_rad = angle,
-                                                       .tracked_position_rad = output->position_rad,
-                                                       .speed_rad_s = output->speed_rad_s,
-                                                       .zero_rad = output->params.zero_rad,
-                                                       .gear_ratio = output->params.gear_ratio,
-                                                       .sample_ms = BspSystem_TimeMs(),
-                                                       .sample_counter = sample_counter,
-                                                       .flags = flags,
-                                                       .direction = output->params.direction};
-    }
+    update_outer_telemetry(axis);
     MotorStateMachine_CommitOuterResult(&axis->state_machine, work);
 }
 
@@ -768,15 +773,12 @@ ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *axis, uint32_t expec
     }
     /* 仅控制调参恢复默认。传感器标定、装配几何和模型身份原样保留。 */
     MotorApplicationConfig *app = &axis->configuration.application;
-    const MotorApplicationConfig *base = &defaults->application;
-    MotorAxisProfile saved_profile = app->axis_profile;
-    bool saved_profile_valid = app->axis_profile_valid;
-    float saved_ceiling = app->speed_ceiling_rad_s;
+    MotorApplicationConfig *base = &defaults->application;
+    base->axis_profile = app->axis_profile;
+    base->axis_profile_valid = app->axis_profile_valid;
+    base->speed_ceiling_rad_s = app->speed_ceiling_rad_s;
     *app = *base;
-    app->axis_profile = saved_profile;
-    app->axis_profile_valid = saved_profile_valid;
-    app->speed_ceiling_rad_s = saved_ceiling;
-    app->speed_limit_rad_s = fminf(app->speed_limit_rad_s, saved_ceiling);
+    app->speed_limit_rad_s = fminf(app->speed_limit_rad_s, app->speed_ceiling_rad_s);
     app->position_maximum_speed_rad_s =
         fminf(app->position_maximum_speed_rad_s, app->speed_limit_rad_s);
     app->speed_feedforward.current_limit_a =

@@ -60,7 +60,7 @@ bool MotorOuterLoop_BuildPositionPlan(MotorPositionPlan *work)
     {
         return false;
     }
-    return PositionOtg_SetTarget(&work->trajectory, work->target_rad, work->limits);
+    return PositionOtg_BuildTarget(&work->trajectory, work->target_rad, work->limits);
 }
 
 bool MotorOuterLoop_PublishPositionPlan(MotorOuterLoop *outer,
@@ -79,11 +79,11 @@ bool MotorOuterLoop_PublishPositionPlan(MotorOuterLoop *outer,
     return false;
 }
 
-static bool position_plan_sample(MotorOuterLoop *outer,
-                                 PositionOtg *otg,
-                                 PositionOtgLimits limits,
-                                 float target_rad,
-                                 uint32_t lead_ticks)
+static __attribute__((noinline)) bool position_plan_sample(MotorOuterLoop *outer,
+                                                           PositionOtg *otg,
+                                                           const PositionOtgLimits *limits,
+                                                           float target_rad,
+                                                           uint32_t lead_ticks)
 {
     if (outer->plan.state != PLAN_IDLE && outer->plan.tick == outer->plan.apply_tick)
     {
@@ -98,9 +98,9 @@ static bool position_plan_sample(MotorOuterLoop *outer,
     }
     if (outer->plan.state == PLAN_IDLE &&
         (!otg->has_plan || target_rad != otg->target_rad ||
-         limits.speed_rad_s != otg->limits.speed_rad_s ||
-         limits.acceleration_rad_s2 != otg->limits.acceleration_rad_s2 ||
-         limits.jerk_rad_s3 != otg->limits.jerk_rad_s3))
+         limits->speed_rad_s != otg->limits.speed_rad_s ||
+         limits->acceleration_rad_s2 != otg->limits.acceleration_rad_s2 ||
+         limits->jerk_rad_s3 != otg->limits.jerk_rad_s3))
     {
         outer->plan.apply_tick = outer->plan.tick + lead_ticks;
         MotorPositionPlan *work = &outer->plan.work;
@@ -113,7 +113,7 @@ static bool position_plan_sample(MotorOuterLoop *outer,
                 outer->plan.initial_position_rad +
                 otg->reference.speed_rad_s * (outer->plan.apply_tick * CASCADE_POSITION_LOOP_TS_S);
         }
-        work->limits = limits;
+        work->limits = *limits;
         work->target_rad = target_rad;
         work->serial = ++outer->plan_serial;
         outer->plan.state = PLAN_QUEUED;
@@ -125,7 +125,7 @@ static bool position_plan_sample(MotorOuterLoop *outer,
             outer->plan.initial_position_rad +
             otg->reference.speed_rad_s * (outer->plan.tick * CASCADE_POSITION_LOOP_TS_S);
         return isfinite(otg->reference.position_rad) &&
-               fabsf(otg->reference.speed_rad_s) <= limits.speed_rad_s;
+               fabsf(otg->reference.speed_rad_s) <= limits->speed_rad_s;
     }
     float last_acceleration = otg->reference.acceleration_rad_s2;
     if (!PositionOtg_Sample(otg, CASCADE_POSITION_LOOP_TS_S))
@@ -133,14 +133,14 @@ static bool position_plan_sample(MotorOuterLoop *outer,
         return false;
     }
     /* 新限值在交接前也生效；已接受的同限值段表在建表时已校验。 */
-    if (limits.speed_rad_s < otg->limits.speed_rad_s ||
-        limits.acceleration_rad_s2 < otg->limits.acceleration_rad_s2 ||
-        limits.jerk_rad_s3 < otg->limits.jerk_rad_s3)
+    if (limits->speed_rad_s < otg->limits.speed_rad_s ||
+        limits->acceleration_rad_s2 < otg->limits.acceleration_rad_s2 ||
+        limits->jerk_rad_s3 < otg->limits.jerk_rad_s3)
     {
-        return fabsf(otg->reference.speed_rad_s) <= limits.speed_rad_s &&
-               fabsf(otg->reference.acceleration_rad_s2) <= limits.acceleration_rad_s2 &&
+        return fabsf(otg->reference.speed_rad_s) <= limits->speed_rad_s &&
+               fabsf(otg->reference.acceleration_rad_s2) <= limits->acceleration_rad_s2 &&
                fabsf(otg->reference.acceleration_rad_s2 - last_acceleration) <=
-                   limits.jerk_rad_s3 * CASCADE_POSITION_LOOP_TS_S;
+                   limits->jerk_rad_s3 * CASCADE_POSITION_LOOP_TS_S;
     }
     return true;
 }
@@ -279,15 +279,15 @@ static __attribute__((noinline)) void shape_position_stop(PositionStopShaper *sh
  * @param[out] output 本拍级联输出，包括电流请求和到位状态。
  * @return 规划、实时限值和控制均有效时返回 true；失败时调用方关闭电流请求。
  */
-static bool position_mode_update_control(MotorOuterLoop *outer,
-                                         const MotorConfiguration *configuration,
-                                         const MotorControlState *motor,
-                                         float velocity_filter_hz,
-                                         float position_rad,
-                                         float speed_rad_s,
-                                         uint16_t position_q15,
-                                         PositionOtgReference *reference,
-                                         PositionCascadeControlOutput *output)
+static __attribute__((noinline)) bool
+prepare_position_cascade_config(MotorOuterLoop *outer,
+                                const MotorConfiguration *configuration,
+                                const MotorControlState *motor,
+                                float velocity_filter_hz,
+                                float position_rad,
+                                float speed_rad_s,
+                                uint16_t position_q15,
+                                PositionOtgReference *reference)
 {
     PositionOtg *otg = &outer->position_otg;
     const MotorAxisPreset *preset = configuration->preset;
@@ -319,7 +319,7 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
     }
     if (!position_plan_sample(outer,
                               otg,
-                              limits,
+                              &limits,
                               motor->position_target_rad,
                               config->roll_motion_enabled ? ROLL_PLAN_LEAD_TICKS
                                                           : POSITION_PLAN_LEAD_TICKS) ||
@@ -385,8 +385,7 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
             config->hold_confirm_ticks = ROLL_HOLD_CONFIRM_TICKS;
         }
     }
-    return PositionCascade_UpdateControl(
-        &outer->cascade, config, position_rad, speed_rad_s, output);
+    return true;
 }
 
 /* OUTER_RUNTIME_BEGIN
@@ -473,26 +472,30 @@ static __attribute__((noinline)) void fail_outer_loop(MotorOuterLoop *outer, Mot
     outer->ready = false;
 }
 
-static inline void step_position_outer(MotorOuterLoop *outer,
-                                       const MotorConfiguration *configuration,
-                                       MotorControlState *m,
-                                       bool position_speed_pll,
-                                       float position,
-                                       float speed,
-                                       const EncoderState *encoder)
+static __attribute__((noinline)) void step_position_outer(MotorOuterLoop *outer,
+                                                          const MotorConfiguration *configuration,
+                                                          MotorControlState *m,
+                                                          bool position_speed_pll,
+                                                          float position,
+                                                          float speed,
+                                                          const EncoderState *encoder)
 {
     PositionCascadeControlOutput output;
     PositionOtgReference reference;
-    bool valid =
-        position_mode_update_control(outer,
-                                     configuration,
-                                     m,
-                                     position_speed_pll ? 0.0f : POSITION_SERVO_VELOCITY_FILTER_HZ,
-                                     position,
-                                     speed,
-                                     encoder->linearized_q15,
-                                     &reference,
-                                     &output);
+    bool valid = prepare_position_cascade_config(
+        outer,
+        configuration,
+        m,
+        position_speed_pll ? 0.0f : POSITION_SERVO_VELOCITY_FILTER_HZ,
+        position,
+        speed,
+        encoder->linearized_q15,
+        &reference);
+    if (valid)
+    {
+        valid = PositionCascade_UpdateControl(
+            &outer->cascade, &outer->cascade_config, position, speed, &output);
+    }
     if (!valid || !isfinite(output.iq_reference))
     {
         if (outer->plan.missed_deadline)

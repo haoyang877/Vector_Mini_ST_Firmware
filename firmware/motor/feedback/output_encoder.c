@@ -169,7 +169,8 @@ static uint32_t build_hall_lut(const OutputEncoderCalib *cal,
                                int32_t direction,
                                float travel)
 {
-    uint8_t covered[LINEAR_HALL_LUT_SIZE / 8U] = {0};
+    uint8_t covered[LINEAR_HALL_LUT_SIZE / 8U];
+    memset(covered, 0, sizeof(covered));
     unsigned count = 0U;
     int32_t sum = 0;
     float first_angle = 0.0f, previous_angle = 0.0f, unwrapped = 0.0f, previous_error = 0.0f;

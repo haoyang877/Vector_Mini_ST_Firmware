@@ -48,7 +48,6 @@ static yg_protocol_result_t decode_target_command(const yg_protocol_message_t *m
         [9] = WIRE_FIELD_VQ | WIRE_FIELD_VD,
         [10] = WIRE_FIELD_IQ | WIRE_FIELD_ID,
     };
-    ProtocolCommand decoded = {0};
     if ((message->payload_length != PROTOCOL_CONTROL_SIZE &&
          message->payload_length != PROTOCOL_OPEN_LOOP_SIZE) ||
         message->payload == NULL)
@@ -56,37 +55,42 @@ static yg_protocol_result_t decode_target_command(const yg_protocol_message_t *m
         return YG_PROTOCOL_INVALID_LENGTH;
     }
     const uint8_t *payload = message->payload;
-    decoded.source_node = message->source_node;
-    decoded.sequence = message->sequence;
-    decoded.mode = payload[0];
-    decoded.motor_axis_speed = payload[1] == PROTOCOL_MOTOR_AXIS_SELECTOR;
-    decoded.position_mrad = (int32_t)YgProtocol_ReadU32Le(payload + 4U);
-    decoded.speed_mrad_s = (int32_t)YgProtocol_ReadU32Le(payload + 8U);
-    decoded.iq_mA = (int32_t)YgProtocol_ReadU32Le(payload + 12U);
-    decoded.v_q_mV = (int32_t)YgProtocol_ReadU32Le(payload + 16U);
-    bool open_loop = decoded.mode == 9U || decoded.mode == 10U;
+    uint8_t mode = payload[0];
+    bool motor_axis_speed = payload[1] == PROTOCOL_MOTOR_AXIS_SELECTOR;
+    bool open_loop = mode == 9U || mode == 10U;
     if (message->payload_length != (open_loop ? PROTOCOL_OPEN_LOOP_SIZE : PROTOCOL_CONTROL_SIZE))
     {
         return YG_PROTOCOL_INVALID_LENGTH;
     }
-    if (open_loop)
-    {
-        decoded.electrical_frequency_mHz = (int32_t)YgProtocol_ReadU32Le(payload + 20U);
-        decoded.id_mA = (int32_t)YgProtocol_ReadU32Le(payload + 24U);
-        decoded.vd_mV = (int32_t)YgProtocol_ReadU32Le(payload + 28U);
-    }
-    uint8_t allowed = decoded.mode < sizeof(s_allowed_fields) ? s_allowed_fields[decoded.mode] : 0U;
-    uint8_t nonzero =
-        (decoded.position_mrad != 0 ? WIRE_FIELD_POS : 0U) |
-        (decoded.speed_mrad_s != 0 ? WIRE_FIELD_SPEED : 0U) |
-        (decoded.iq_mA != 0 ? WIRE_FIELD_IQ : 0U) | (decoded.v_q_mV != 0 ? WIRE_FIELD_VQ : 0U) |
-        (decoded.id_mA != 0 ? WIRE_FIELD_ID : 0U) | (decoded.vd_mV != 0 ? WIRE_FIELD_VD : 0U);
-    if (allowed == 0U || (payload[1] != 0U && !(decoded.mode == 2U && decoded.motor_axis_speed)) ||
+    int32_t position_mrad = (int32_t)YgProtocol_ReadU32Le(payload + 4U);
+    int32_t speed_mrad_s = (int32_t)YgProtocol_ReadU32Le(payload + 8U);
+    int32_t iq_mA = (int32_t)YgProtocol_ReadU32Le(payload + 12U);
+    int32_t v_q_mV = (int32_t)YgProtocol_ReadU32Le(payload + 16U);
+    int32_t electrical_frequency_mHz = open_loop ? (int32_t)YgProtocol_ReadU32Le(payload + 20U) : 0;
+    int32_t id_mA = open_loop ? (int32_t)YgProtocol_ReadU32Le(payload + 24U) : 0;
+    int32_t vd_mV = open_loop ? (int32_t)YgProtocol_ReadU32Le(payload + 28U) : 0;
+    uint8_t allowed = mode < sizeof(s_allowed_fields) ? s_allowed_fields[mode] : 0U;
+    uint8_t nonzero = (position_mrad != 0 ? WIRE_FIELD_POS : 0U) |
+                      (speed_mrad_s != 0 ? WIRE_FIELD_SPEED : 0U) |
+                      (iq_mA != 0 ? WIRE_FIELD_IQ : 0U) | (v_q_mV != 0 ? WIRE_FIELD_VQ : 0U) |
+                      (id_mA != 0 ? WIRE_FIELD_ID : 0U) | (vd_mV != 0 ? WIRE_FIELD_VD : 0U);
+    if (allowed == 0U || (payload[1] != 0U && !(mode == 2U && motor_axis_speed)) ||
         payload[2] != 0U || payload[3] != 0U || (nonzero & ~(allowed & 0x3FU)) != 0U)
     {
         return YG_PROTOCOL_INVALID_FIELD;
     }
-    *request = decoded;
+    memset(request, 0, sizeof(*request));
+    request->source_node = message->source_node;
+    request->sequence = message->sequence;
+    request->mode = mode;
+    request->motor_axis_speed = motor_axis_speed;
+    request->position_mrad = position_mrad;
+    request->speed_mrad_s = speed_mrad_s;
+    request->iq_mA = iq_mA;
+    request->v_q_mV = v_q_mV;
+    request->electrical_frequency_mHz = electrical_frequency_mHz;
+    request->id_mA = id_mA;
+    request->vd_mV = vd_mV;
     return YG_PROTOCOL_OK;
 }
 
@@ -230,7 +234,7 @@ static yg_protocol_result_t encode_motor_feedback(const ProtocolFeedback *feedba
     return YG_PROTOCOL_OK;
 }
 
-static yg_protocol_result_t encode_feedback_reply(const ProtocolEndpoint *endpoint,
+static yg_protocol_result_t encode_feedback_reply(ProtocolEndpoint *endpoint,
                                                   const yg_protocol_message_t *request,
                                                   ProtocolCode code,
                                                   ProtocolResponse *response)
@@ -247,29 +251,30 @@ static yg_protocol_result_t encode_feedback_reply(const ProtocolEndpoint *endpoi
     {
         node_id = request->destination_node;
     }
-    ProtocolFeedback feedback = s_empty_feedback;
+    ProtocolFeedback *feedback = &endpoint->scratch.feedback;
+    *feedback = s_empty_feedback;
     if (read_feedback != NULL)
     {
-        bool available = read_feedback(endpoint->motor.context, &feedback);
+        bool available = read_feedback(endpoint->motor.context, feedback);
         if (query && !available && code == PROTOCOL_RESULT_OK)
         {
             /* 旧主控用全空帧识别缺测并保留采样时间。只有显式选择才填入元数据。 */
-            feedback = s_empty_feedback;
+            *feedback = s_empty_feedback;
             if ((selector & PROTOCOL_STATUS_METADATA_SELECTOR) != 0U)
             {
-                endpoint->motor.read_status_metadata(endpoint->motor.context, &feedback);
+                endpoint->motor.read_status_metadata(endpoint->motor.context, feedback);
             }
         }
     }
-    if (feedback.motor_state > 9U || feedback.control_mode > 10U ||
-        (feedback.fault_code & ~PROTOCOL_FAULT_WIRE_MASK) != 0U)
+    if (feedback->motor_state > 9U || feedback->control_mode > 10U ||
+        (feedback->fault_code & ~PROTOCOL_FAULT_WIRE_MASK) != 0U)
     {
         return YG_PROTOCOL_INVALID_FIELD;
     }
-    feedback.node_id = node_id;
-    feedback.result = code;
-    feedback.correlated_seq = query ? 0U : request->sequence;
-    return encode_motor_feedback(&feedback, response);
+    feedback->node_id = node_id;
+    feedback->result = code;
+    feedback->correlated_seq = query ? 0U : request->sequence;
+    return encode_motor_feedback(feedback, response);
 }
 
 yg_protocol_result_t ProtocolMotor_HandleTarget(ProtocolEndpoint *endpoint,
@@ -277,12 +282,12 @@ yg_protocol_result_t ProtocolMotor_HandleTarget(ProtocolEndpoint *endpoint,
 {
     const yg_protocol_message_t *request = &exchange->request;
     ProtocolResponse *response = &exchange->reply;
-    ProtocolCommand command;
+    ProtocolCommand *command = &endpoint->scratch.command;
     ProtocolCode code = PROTOCOL_RESULT_FORBIDDEN;
     if (request->source_node == PROTOCOL_MASTER_ID)
     {
-        yg_protocol_result_t decoded = decode_target_command(request, &command);
-        if (decoded == YG_PROTOCOL_OK && command.motor_axis_speed &&
+        yg_protocol_result_t decoded = decode_target_command(request, command);
+        if (decoded == YG_PROTOCOL_OK && command->motor_axis_speed &&
             (endpoint->device.capabilities.features & PROTOCOL_FEATURE_MOTOR_AXIS_SPEED) == 0U)
         {
             code = PROTOCOL_RESULT_BAD_FIELD;
@@ -291,10 +296,10 @@ yg_protocol_result_t ProtocolMotor_HandleTarget(ProtocolEndpoint *endpoint,
         {
             ProtocolReply reply = {.status = PROTOCOL_FAILED};
             Protocol_RecordCommand(endpoint, request, NULL);
-            endpoint->command.args.motor = command;
+            endpoint->command.args.motor = *command;
             if (endpoint->motor.target != NULL)
             {
-                endpoint->motor.target(endpoint->motor.context, &command, &reply);
+                endpoint->motor.target(endpoint->motor.context, command, &reply);
             }
             else
             {

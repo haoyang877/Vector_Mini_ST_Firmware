@@ -338,16 +338,22 @@ void Protocol_RecordCommand(ProtocolEndpoint *endpoint,
                             const yg_protocol_message_t *request,
                             const ProtocolCommandArgs *args)
 {
-    endpoint->command = (ProtocolReceivedCommand){
-        .type = request->message_type,
-        .sequence = request->sequence,
-        .source_node = request->source_node,
-        .destination_node = request->destination_node,
-        .flags = request->flags,
-    };
+    endpoint->command.type = request->message_type;
+    endpoint->command.sequence = request->sequence;
+    endpoint->command.source_node = request->source_node;
+    endpoint->command.destination_node = request->destination_node;
+    endpoint->command.flags = request->flags;
     if (args != NULL)
     {
         endpoint->command.args = *args;
+    }
+    else
+    {
+        volatile uint8_t *dst = (volatile uint8_t *)&endpoint->command.args;
+        for (size_t i = 0U; i < sizeof(endpoint->command.args); ++i)
+        {
+            dst[i] = 0U;
+        }
     }
 }
 

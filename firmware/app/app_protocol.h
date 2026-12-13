@@ -14,6 +14,7 @@ typedef struct
     ProtocolJobReply job;
     uint32_t job_epoch;
     uint16_t job_start_sequence;
+    MotorStatus status_scratch;
 } AppProtocol;
 
 /**

@@ -90,18 +90,18 @@ static void handle_parameter_request(void *context,
     {
         mapped = s_reply_map[result];
     }
-    *reply = (ProtocolParameterReply){
-        .status = (ProtocolStatus)mapped.status,
-        .detail = mapped.detail,
-        .id = value.parameter_id,
-        .value_type = value.value_type,
-        .access = value.access,
-        .value = value.raw_value,
-        .revision = axis->parameters.revision,
-        .saved_revision = axis->parameters.saved_revision,
-        .flags = (axis->parameters.saved_revision != 0U ? 1U : 0U) |
-                 (axis->parameters.revision != axis->parameters.saved_revision ? 2U : 0U) |
-                 (axis->parameters.save_status == PARAMETER_PERSIST_FAILED ? 4U : 0U)};
+    memset(reply, 0, sizeof(*reply));
+    reply->status = (ProtocolStatus)mapped.status;
+    reply->detail = mapped.detail;
+    reply->id = value.parameter_id;
+    reply->value_type = value.value_type;
+    reply->access = value.access;
+    reply->value = value.raw_value;
+    reply->revision = axis->parameters.revision;
+    reply->saved_revision = axis->parameters.saved_revision;
+    reply->flags = (axis->parameters.saved_revision != 0U ? 1U : 0U) |
+                   (axis->parameters.revision != axis->parameters.saved_revision ? 2U : 0U) |
+                   (axis->parameters.save_status == PARAMETER_PERSIST_FAILED ? 4U : 0U);
 }
 
 static void update_identity_info_page(void *context);

@@ -10,20 +10,14 @@
 
 typedef struct
 {
-    union
-    {
-        ProtocolHardwareReport report;
-        ProtocolHardwareMeasurement measurement;
-        ProtocolHardwareResistance resistance;
-    } data;
     bool read_measurement;
     bool read_resistance;
     bool configured;
-} HardwareCheckReplyContext;
+} HardwareCheckReplyFlags;
 
 static ProtocolCode dispatch_hardware_check(ProtocolEndpoint *endpoint,
                                             const yg_protocol_message_t *request,
-                                            HardwareCheckReplyContext *out)
+                                            HardwareCheckReplyFlags *out)
 {
     const uint8_t *data = request->payload;
     out->read_measurement = request->payload_length == 8U && data[1] == 2U;
@@ -48,18 +42,19 @@ static ProtocolCode dispatch_hardware_check(ProtocolEndpoint *endpoint,
         {
             return PROTOCOL_RESULT_UNSUPPORTED;
         }
-        uint16_t limits[16];
+        uint16_t *limits = endpoint->scratch.hardware_check.limits;
         for (unsigned i = 0U; i < 16U; ++i)
         {
             limits[i] = YgProtocol_ReadU16Le(data + 12U + 2U * i);
         }
-        return endpoint->hardware_check.start_configured(endpoint->hardware_check.context,
-                                                         data[2],
-                                                         request->sequence,
-                                                         YgProtocol_ReadU32Le(data + 4U),
-                                                         YgProtocol_ReadU32Le(data + 8U),
-                                                         limits,
-                                                         &out->data.report);
+        return endpoint->hardware_check.start_configured(
+            endpoint->hardware_check.context,
+            data[2],
+            request->sequence,
+            YgProtocol_ReadU32Le(data + 4U),
+            YgProtocol_ReadU32Le(data + 8U),
+            limits,
+            &endpoint->scratch.hardware_check.data.report);
     }
     if (out->read_resistance)
     {
@@ -71,9 +66,10 @@ static ProtocolCode dispatch_hardware_check(ProtocolEndpoint *endpoint,
         {
             return PROTOCOL_RESULT_UNSUPPORTED;
         }
-        return endpoint->hardware_check.resistance(endpoint->hardware_check.context,
-                                                   YgProtocol_ReadU32Le(data + 4U),
-                                                   &out->data.resistance);
+        return endpoint->hardware_check.resistance(
+            endpoint->hardware_check.context,
+            YgProtocol_ReadU32Le(data + 4U),
+            &endpoint->scratch.hardware_check.data.resistance);
     }
     if (out->read_measurement)
     {
@@ -88,7 +84,7 @@ static ProtocolCode dispatch_hardware_check(ProtocolEndpoint *endpoint,
         return endpoint->hardware_check.measure(endpoint->hardware_check.context,
                                                 data[2],
                                                 YgProtocol_ReadU32Le(data + 4U),
-                                                &out->data.measurement);
+                                                &endpoint->scratch.hardware_check.data.measurement);
     }
     bool start = request->payload_length == 8U;
     if (start && (data[0] != PROTOCOL_HARDWARE_CHECK_VERSION || data[1] != 1U || data[2] < 1U ||
@@ -100,7 +96,7 @@ static ProtocolCode dispatch_hardware_check(ProtocolEndpoint *endpoint,
                                            start ? data[2] : 0U,
                                            request->sequence,
                                            start ? YgProtocol_ReadU32Le(data + 4U) : 0U,
-                                           &out->data.report);
+                                           &endpoint->scratch.hardware_check.data.report);
 }
 
 yg_protocol_result_t ProtocolService_HandleHardwareCheck(ProtocolEndpoint *endpoint,
@@ -111,20 +107,20 @@ yg_protocol_result_t ProtocolService_HandleHardwareCheck(ProtocolEndpoint *endpo
     {
         return YG_PROTOCOL_ROUTE_NOT_FOUND;
     }
-    HardwareCheckReplyContext ctx;
-    ProtocolCode code = dispatch_hardware_check(endpoint, request, &ctx);
+    HardwareCheckReplyFlags flags;
+    ProtocolCode code = dispatch_hardware_check(endpoint, request, &flags);
     ProtocolWriter w;
     ProtocolWriter_BeginResult(&w, &exchange->reply, code, 0U);
     const uint8_t *data = request->payload;
-    if (code == PROTOCOL_RESULT_ACCEPTED && ctx.configured)
+    if (code == PROTOCOL_RESULT_ACCEPTED && flags.configured)
     {
         /* 回显实际受理的完整配置；启动和配置发布在同一前台事务内完成。 */
         ProtocolWriter_PutBytes(&w, data + 8U, 36U);
-        ProtocolWriter_U32(&w, ctx.data.report.run_id);
+        ProtocolWriter_U32(&w, endpoint->scratch.hardware_check.data.report.run_id);
     }
-    else if (code == PROTOCOL_RESULT_OK && ctx.read_resistance)
+    else if (code == PROTOCOL_RESULT_OK && flags.read_resistance)
     {
-        const ProtocolHardwareResistance *res = &ctx.data.resistance;
+        const ProtocolHardwareResistance *res = &endpoint->scratch.hardware_check.data.resistance;
         ProtocolWriter_U8(&w, PROTOCOL_HARDWARE_CHECK_VERSION);
         ProtocolWriter_U8(&w, res->result);
         ProtocolWriter_U8(&w, res->open_phases);
@@ -136,9 +132,10 @@ yg_protocol_result_t ProtocolService_HandleHardwareCheck(ProtocolEndpoint *endpo
         ProtocolWriter_U8(&w, res->valid);
         ProtocolWriter_PutF32Array(&w, res->values, 7U);
     }
-    else if (code == PROTOCOL_RESULT_OK && ctx.read_measurement)
+    else if (code == PROTOCOL_RESULT_OK && flags.read_measurement)
     {
-        const ProtocolHardwareMeasurement *meas = &ctx.data.measurement;
+        const ProtocolHardwareMeasurement *meas =
+            &endpoint->scratch.hardware_check.data.measurement;
         ProtocolWriter_U8(&w, PROTOCOL_HARDWARE_CHECK_VERSION);
         ProtocolWriter_U8(&w, data[2]);
         ProtocolWriter_U8(&w, meas->valid);
@@ -149,7 +146,7 @@ yg_protocol_result_t ProtocolService_HandleHardwareCheck(ProtocolEndpoint *endpo
     }
     else if (code == PROTOCOL_RESULT_OK || code == PROTOCOL_RESULT_ACCEPTED)
     {
-        const ProtocolHardwareReport *rep = &ctx.data.report;
+        const ProtocolHardwareReport *rep = &endpoint->scratch.hardware_check.data.report;
         ProtocolWriter_U8(&w, PROTOCOL_HARDWARE_CHECK_VERSION);
         ProtocolWriter_U8(&w, rep->stage);
         ProtocolWriter_U32(&w, rep->run_id);
@@ -211,24 +208,25 @@ yg_protocol_result_t ProtocolService_HandleCalibrationReadback(ProtocolEndpoint 
     {
         return ProtocolInternal_ReplyCode(response, PROTOCOL_RESULT_BAD_FIELD);
     }
-    ProtocolCalibrationBlock block = {0};
+    ProtocolCalibrationBlock *block = &endpoint->scratch.calibration_block;
+    memset(block, 0, sizeof(*block));
     uint16_t detail = 0U;
     ProtocolCode code = PROTOCOL_RESULT_UNSUPPORTED;
     if (service->read_record != NULL)
     {
-        code = service->read_record(service->context, &request, &block, &detail);
+        code = service->read_record(service->context, &request, block, &detail);
     }
     ProtocolWriter w;
     ProtocolWriter_BeginResult(&w, response, code, detail);
     if (code == PROTOCOL_RESULT_OK)
     {
-        ProtocolWriter_U32(&w, block.revision);
-        ProtocolWriter_U32(&w, block.crc32);
-        ProtocolWriter_U16(&w, block.total);
+        ProtocolWriter_U32(&w, block->revision);
+        ProtocolWriter_U32(&w, block->crc32);
+        ProtocolWriter_U16(&w, block->total);
         ProtocolWriter_U16(&w, request.offset);
         ProtocolWriter_U8(&w, request.count);
         ProtocolWriter_U8(&w, 1U);
-        ProtocolWriter_PutBytes(&w, block.data, request.count);
+        ProtocolWriter_PutBytes(&w, block->data, request.count);
     }
     ProtocolWriter_End(&w);
     return YG_PROTOCOL_OK;
@@ -251,47 +249,46 @@ yg_protocol_result_t ProtocolService_HandleConfiguration(ProtocolEndpoint *endpo
         return ProtocolInternal_ReplyCode(response, PROTOCOL_RESULT_BAD_LENGTH);
     }
     const uint8_t *data = message->payload;
-    ProtocolMotorConfigurationRequest request = {.operation = write      ? 1U
-                                                              : commit   ? 2U
-                                                              : activate ? 3U
-                                                                         : 0U};
+    ProtocolMotorConfigurationRequest *request = &endpoint->scratch.config_request;
+    memset(request, 0, sizeof(*request));
+    request->operation = write ? 1U : commit ? 2U : activate ? 3U : 0U;
     if (write)
     {
-        request.version = data[0];
-        request.model = data[1];
-        request.node = data[2];
-        request.flags = data[3];
-        request.revision = YgProtocol_ReadU32Le(data + 4U);
-        request.speed_mrad_s = (int32_t)YgProtocol_ReadU32Le(data + 8U);
+        request->version = data[0];
+        request->model = data[1];
+        request->node = data[2];
+        request->flags = data[3];
+        request->revision = YgProtocol_ReadU32Le(data + 4U);
+        request->speed_mrad_s = (int32_t)YgProtocol_ReadU32Le(data + 8U);
         /* 保留原 TYPE191 长度，已退役的尾部字段必须为零。 */
-        if (!ProtocolInternal_BytesAllZero(data + 12U, 28U) || request.version != 1U ||
-            request.model < 1U || request.model > 3U || request.flags != 1U)
+        if (!ProtocolInternal_BytesAllZero(data + 12U, 28U) || request->version != 1U ||
+            request->model < 1U || request->model > 3U || request->flags != 1U)
         {
             return ProtocolInternal_ReplyCode(response, PROTOCOL_RESULT_BAD_FIELD);
         }
     }
     else if (activate || commit)
     {
-        memcpy(request.uid, data, 12U);
-        request.revision = YgProtocol_ReadU32Le(data + 12U);
+        memcpy(request->uid, data, 12U);
+        request->revision = YgProtocol_ReadU32Le(data + 12U);
     }
     else
     {
-        request.page = data[0];
+        request->page = data[0];
         if (data[0] > 1U || !ProtocolInternal_BytesAllZero(data + 1U, 3U))
         {
             return ProtocolInternal_ReplyCode(response, PROTOCOL_RESULT_BAD_FIELD);
         }
     }
     Protocol_RecordCommand(endpoint, message, NULL);
-    endpoint->command.args.configuration.revision = request.revision;
-    endpoint->command.args.configuration.operation = request.operation;
-    endpoint->command.args.configuration.model = request.model;
-    endpoint->command.args.configuration.node = request.node;
+    endpoint->command.args.configuration.revision = request->revision;
+    endpoint->command.args.configuration.operation = request->operation;
+    endpoint->command.args.configuration.model = request->model;
+    endpoint->command.args.configuration.node = request->node;
     ProtocolMotorConfigurationReply reply = {.status = PROTOCOL_UNSUPPORTED};
     if (endpoint->configuration.handler != NULL)
     {
-        endpoint->configuration.handler(endpoint->configuration.context, &request, &reply);
+        endpoint->configuration.handler(endpoint->configuration.context, request, &reply);
     }
     ProtocolWriter w;
     ProtocolWriter_BeginResult(&w, response, Protocol_StatusToCode(reply.status), reply.detail);

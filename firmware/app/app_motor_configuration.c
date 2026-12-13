@@ -86,18 +86,19 @@ static bool same_request(const ProtocolMotorConfigurationRequest *left,
            left->node == right->node && left->speed_mrad_s == right->speed_mrad_s;
 }
 
-static bool stopped(MotorAxis *axis)
+static bool stopped(AppMotorConfiguration *service)
 {
-    MotorStatus status;
+    MotorAxis *axis = service->axis;
+    MotorStatus *status = &service->status_scratch;
     return !axis->state_machine.maintenance_capture &&
            axis->state_machine.state == MOTOR_STATE_IDLE && !axis->state_machine.stop_pending &&
            !axis->state_machine.start_pending &&
            axis->state_machine.calibration_handoff == MOTOR_CALIBRATION_NO_HANDOFF &&
            axis->motor.fault_code == MOTOR_FAULT_NONE &&
            MotorStateMachine_ArePhasesDisabled(&axis->state_machine) &&
-           MotorStateMachine_ReadStatus(&axis->state_machine, &status) &&
-           status.measurements_valid && isfinite(status.speed_rad_s) &&
-           fabsf(status.speed_rad_s) < 0.523598776f;
+           MotorStateMachine_ReadStatus(&axis->state_machine, status) &&
+           status->measurements_valid && isfinite(status->speed_rad_s) &&
+           fabsf(status->speed_rad_s) < 0.523598776f;
 }
 
 static void handle_read(const AppMotorConfiguration *service,
@@ -164,7 +165,7 @@ static void handle_commit(AppMotorConfiguration *service,
         reply->status = PROTOCOL_OK;
         return;
     }
-    if (!stopped(axis) || service->saved_request.revision != axis->parameters.stored_record_crc)
+    if (!stopped(service) || service->saved_request.revision != axis->parameters.stored_record_crc)
     {
         return;
     }
@@ -220,7 +221,7 @@ static void handle_prepare(AppMotorConfiguration *service,
         }
         return;
     }
-    if (service->storage_failed || !stopped(axis))
+    if (service->storage_failed || !stopped(service))
     {
         return;
     }

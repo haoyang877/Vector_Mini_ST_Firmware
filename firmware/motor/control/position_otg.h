@@ -58,6 +58,16 @@ bool PositionOtg_Reset(PositionOtg *otg, PositionOtgReference initial);
 bool PositionOtg_SetTarget(PositionOtg *otg, float target_rad, PositionOtgLimits limits);
 
 /**
+ * @brief 在独立草稿实例上就地构建新轨迹计划，避免在调用栈上复制完整段表。
+ * @param otg 调用方独占的草稿实例，须已初始化且保存起点参考。
+ * @param target_rad 有限目标机械位置，rad。
+ * @param limits 速度 rad/s、加速度 rad/s²、jerk rad/s³ 的正绝对上限。
+ * @return 成功或已有相同计划返回 true；失败返回 false 且不保证保留旧计划。
+ * @note 仅用于后台/前台工作副本；需要失败保留旧计划时使用 PositionOtg_SetTarget。
+ */
+bool PositionOtg_BuildTarget(PositionOtg *otg, float target_rad, PositionOtgLimits limits);
+
+/**
  * @brief 采样当前计划并把新参考发布到实例的 reference 字段。
  * @param otg 已接受目标的实例；finished 表示已到达静止终点。
  * @param dt_s 正且有限的推进时间，s。

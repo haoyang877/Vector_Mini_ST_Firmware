@@ -709,6 +709,9 @@ struct ProtocolEndpoint
     bool ready, started;
     CanQueue rx_queue, tx_queue;
     BspCanFrame rx_storage[PROTOCOL_QUEUE_CAPACITY], tx_storage[PROTOCOL_QUEUE_CAPACITY];
+    /* 前台单线程独占的帧与交换工作区，避免在主栈上反复压入大结构体。 */
+    BspCanFrame rx_frame, tx_frame;
+    ProtocolExchange exchange;
     DeviceMessages device;
     MotorMessages messages;
     volatile ProtocolReceivedCommand command;

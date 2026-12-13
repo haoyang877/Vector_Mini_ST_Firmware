@@ -56,7 +56,9 @@ yg_protocol_result_t ProtocolBoot_HandleCommand(ProtocolEndpoint *endpoint,
 {
     const yg_protocol_message_t *request = &exchange->request;
     ProtocolResponse *response = &exchange->reply;
-    ProtocolCommandArgs args = {0};
+    uint32_t confirm_version = 0U;
+    uint32_t confirm_crc = 0U;
+    uint64_t boot_epoch = 0U;
     ProtocolCode code = PROTOCOL_RESULT_OK;
     if (request->source_node != PROTOCOL_MASTER_ID)
     {
@@ -72,20 +74,29 @@ yg_protocol_result_t ProtocolBoot_HandleCommand(ProtocolEndpoint *endpoint,
     }
     else if (request->message_type == PROTOCOL_BOOT_CONFIRM)
     {
-        args.confirm.version = YgProtocol_ReadU32Le(request->payload);
-        args.confirm.image_crc32 = YgProtocol_ReadU32Le(request->payload + 4U);
+        confirm_version = YgProtocol_ReadU32Le(request->payload);
+        confirm_crc = YgProtocol_ReadU32Le(request->payload + 4U);
     }
     else
     {
-        args.boot_epoch = YgProtocol_ReadU64Le(request->payload);
-        if (args.boot_epoch == 0U)
+        boot_epoch = YgProtocol_ReadU64Le(request->payload);
+        if (boot_epoch == 0U)
         {
             code = PROTOCOL_RESULT_BAD_FIELD;
         }
     }
     if (code == PROTOCOL_RESULT_OK)
     {
-        Protocol_RecordCommand(endpoint, request, &args);
+        Protocol_RecordCommand(endpoint, request, NULL);
+        if (request->message_type == PROTOCOL_BOOT_CONFIRM)
+        {
+            endpoint->command.args.confirm.version = confirm_version;
+            endpoint->command.args.confirm.image_crc32 = confirm_crc;
+        }
+        else
+        {
+            endpoint->command.args.boot_epoch = boot_epoch;
+        }
     }
     if (endpoint->loader.request == NULL)
     {
@@ -101,8 +112,8 @@ yg_protocol_result_t ProtocolBoot_HandleCommand(ProtocolEndpoint *endpoint,
         code = PROTOCOL_RESULT_UNSUPPORTED;
         if (endpoint->loader.confirm != NULL)
         {
-            bool confirmed = endpoint->loader.confirm(
-                endpoint->loader.context, args.confirm.version, args.confirm.image_crc32);
+            bool confirmed =
+                endpoint->loader.confirm(endpoint->loader.context, confirm_version, confirm_crc);
             code = confirmed ? PROTOCOL_RESULT_OK : PROTOCOL_RESULT_DENIED;
         }
         Protocol_WriteResult(response, code, 0U);
@@ -119,7 +130,7 @@ yg_protocol_result_t ProtocolBoot_HandleCommand(ProtocolEndpoint *endpoint,
         Protocol_WriteResult(response, PROTOCOL_RESULT_UNSUPPORTED, 0U);
         return YG_PROTOCOL_OK;
     }
-    const BootEntryRequest command = {.boot_epoch = args.boot_epoch,
+    const BootEntryRequest command = {.boot_epoch = boot_epoch,
                                       .source_node = request->source_node,
                                       .sequence = request->sequence};
     BootEntryReply reply = {.result = BOOT_ENTRY_FAILED};
@@ -241,10 +252,9 @@ yg_protocol_result_t ProtocolBoot_SendNext(ProtocolEndpoint *endpoint, CanQueue 
     {
         return YG_PROTOCOL_TRANSPORT_BUSY;
     }
-    BspCanFrame frame;
     bool boot_reply =
         endpoint->boot.tx_state == BOOT_TX_QUEUED && queue->tail == endpoint->boot.tx_slot;
-    if (!queue_peek(queue, &frame))
+    if (queue->produced == queue->consumed)
     {
         if (boot_reply)
         {
@@ -252,14 +262,16 @@ yg_protocol_result_t ProtocolBoot_SendNext(ProtocolEndpoint *endpoint, CanQueue 
         }
         return YG_PROTOCOL_QUEUE_EMPTY;
     }
+    BspSystem_MemoryBarrier();
+    const BspCanFrame *frame = &queue->storage[queue->tail];
     /* 只核对带票据的那一帧；普通回复已经在入队前编码完成。 */
-    if (boot_reply && !is_boot_ready_frame(endpoint, &frame))
+    if (boot_reply && !is_boot_ready_frame(endpoint, frame))
     {
         (void)queue_drop(queue);
         finish_boot_reply(endpoint, false);
         return YG_PROTOCOL_INVALID_CAN_FRAME;
     }
-    if (!BspCan_TrySend(&frame))
+    if (!BspCan_TrySend(frame))
     {
         return YG_PROTOCOL_TRANSPORT_BUSY;
     }

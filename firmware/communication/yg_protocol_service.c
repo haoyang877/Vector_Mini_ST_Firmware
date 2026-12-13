@@ -5,23 +5,16 @@
 
 typedef struct
 {
-    ProtocolHardwareReport report;
-    ProtocolHardwareMeasurement measurement;
-    ProtocolHardwareResistance resistance;
+    union
+    {
+        ProtocolHardwareReport report;
+        ProtocolHardwareMeasurement measurement;
+        ProtocolHardwareResistance resistance;
+    } data;
     bool read_measurement;
     bool read_resistance;
     bool configured;
 } HardwareCheckReplyContext;
-
-static void write_f32_array_le(uint8_t *dst, const float *values, unsigned count)
-{
-    for (unsigned i = 0U; i < count; ++i)
-    {
-        uint32_t bits;
-        memcpy(&bits, &values[i], sizeof(bits));
-        YgProtocol_WriteU32Le(dst + 4U * i, bits);
-    }
-}
 
 static ProtocolCode dispatch_hardware_check(ProtocolEndpoint *endpoint,
                                             const yg_protocol_message_t *request,
@@ -61,7 +54,7 @@ static ProtocolCode dispatch_hardware_check(ProtocolEndpoint *endpoint,
                                                          YgProtocol_ReadU32Le(data + 4U),
                                                          YgProtocol_ReadU32Le(data + 8U),
                                                          limits,
-                                                         &out->report);
+                                                         &out->data.report);
     }
     if (out->read_resistance)
     {
@@ -73,8 +66,9 @@ static ProtocolCode dispatch_hardware_check(ProtocolEndpoint *endpoint,
         {
             return PROTOCOL_RESULT_UNSUPPORTED;
         }
-        return endpoint->hardware_check.resistance(
-            endpoint->hardware_check.context, YgProtocol_ReadU32Le(data + 4U), &out->resistance);
+        return endpoint->hardware_check.resistance(endpoint->hardware_check.context,
+                                                   YgProtocol_ReadU32Le(data + 4U),
+                                                   &out->data.resistance);
     }
     if (out->read_measurement)
     {
@@ -89,7 +83,7 @@ static ProtocolCode dispatch_hardware_check(ProtocolEndpoint *endpoint,
         return endpoint->hardware_check.measure(endpoint->hardware_check.context,
                                                 data[2],
                                                 YgProtocol_ReadU32Le(data + 4U),
-                                                &out->measurement);
+                                                &out->data.measurement);
     }
     bool start = request->payload_length == 8U;
     if (start && (data[0] != PROTOCOL_HARDWARE_CHECK_VERSION || data[1] != 1U || data[2] < 1U ||
@@ -101,7 +95,7 @@ static ProtocolCode dispatch_hardware_check(ProtocolEndpoint *endpoint,
                                            start ? data[2] : 0U,
                                            request->sequence,
                                            start ? YgProtocol_ReadU32Le(data + 4U) : 0U,
-                                           &out->report);
+                                           &out->data.report);
 }
 
 yg_protocol_result_t ProtocolService_HandleHardwareCheck(ProtocolEndpoint *endpoint,
@@ -114,50 +108,50 @@ yg_protocol_result_t ProtocolService_HandleHardwareCheck(ProtocolEndpoint *endpo
     }
     HardwareCheckReplyContext ctx;
     ProtocolCode code = dispatch_hardware_check(endpoint, request, &ctx);
-    ProtocolResponse *reply = &exchange->reply;
+    ProtocolWriter w;
+    ProtocolWriter_BeginResult(&w, &exchange->reply, code, 0U);
     const uint8_t *data = request->payload;
-    Protocol_WriteResult(reply, code, 0U);
     if (code == PROTOCOL_RESULT_ACCEPTED && ctx.configured)
     {
         /* 回显实际受理的完整配置；启动和配置发布在同一前台事务内完成。 */
-        memcpy(reply->data + 4U, data + 8U, 36U);
-        YgProtocol_WriteU32Le(reply->data + 40U, ctx.report.run_id);
-        reply->length = 44U;
+        ProtocolWriter_PutBytes(&w, data + 8U, 36U);
+        ProtocolWriter_U32(&w, ctx.data.report.run_id);
     }
     else if (code == PROTOCOL_RESULT_OK && ctx.read_resistance)
     {
-        reply->data[4] = PROTOCOL_HARDWARE_CHECK_VERSION;
-        reply->data[5] = ctx.resistance.result;
-        reply->data[6] = ctx.resistance.open_phases;
-        reply->data[7] = ctx.resistance.low_phases;
-        YgProtocol_WriteU32Le(reply->data + 8U, ctx.resistance.run_id);
-        reply->data[12] = ctx.resistance.high_phases;
-        reply->data[13] = ctx.resistance.open_lines;
-        reply->data[14] = ctx.resistance.failure;
-        reply->data[15] = ctx.resistance.valid;
-        write_f32_array_le(reply->data + 16U, ctx.resistance.values, 7U);
-        reply->length = 44U;
+        const ProtocolHardwareResistance *res = &ctx.data.resistance;
+        ProtocolWriter_U8(&w, PROTOCOL_HARDWARE_CHECK_VERSION);
+        ProtocolWriter_U8(&w, res->result);
+        ProtocolWriter_U8(&w, res->open_phases);
+        ProtocolWriter_U8(&w, res->low_phases);
+        ProtocolWriter_U32(&w, res->run_id);
+        ProtocolWriter_U8(&w, res->high_phases);
+        ProtocolWriter_U8(&w, res->open_lines);
+        ProtocolWriter_U8(&w, res->failure);
+        ProtocolWriter_U8(&w, res->valid);
+        ProtocolWriter_PutF32Array(&w, res->values, 7U);
     }
     else if (code == PROTOCOL_RESULT_OK && ctx.read_measurement)
     {
-        reply->data[4] = PROTOCOL_HARDWARE_CHECK_VERSION;
-        reply->data[5] = data[2];
-        reply->data[6] = ctx.measurement.valid;
-        reply->data[7] = 0U;
-        YgProtocol_WriteU32Le(reply->data + 8U, ctx.measurement.run_id);
-        YgProtocol_WriteU32Le(reply->data + 12U, ctx.measurement.samples);
-        write_f32_array_le(reply->data + 16U, ctx.measurement.values, 4U);
-        reply->length = 32U;
+        const ProtocolHardwareMeasurement *meas = &ctx.data.measurement;
+        ProtocolWriter_U8(&w, PROTOCOL_HARDWARE_CHECK_VERSION);
+        ProtocolWriter_U8(&w, data[2]);
+        ProtocolWriter_U8(&w, meas->valid);
+        ProtocolWriter_U8(&w, 0U);
+        ProtocolWriter_U32(&w, meas->run_id);
+        ProtocolWriter_U32(&w, meas->samples);
+        ProtocolWriter_PutF32Array(&w, meas->values, 4U);
     }
     else if (code == PROTOCOL_RESULT_OK || code == PROTOCOL_RESULT_ACCEPTED)
     {
-        reply->data[4] = PROTOCOL_HARDWARE_CHECK_VERSION;
-        reply->data[5] = ctx.report.stage;
-        YgProtocol_WriteU32Le(reply->data + 6U, ctx.report.run_id);
-        memcpy(reply->data + 10U, ctx.report.items, sizeof(ctx.report.items));
-        reply->data[20] = ctx.report.directions;
-        reply->length = 21U;
+        const ProtocolHardwareReport *rep = &ctx.data.report;
+        ProtocolWriter_U8(&w, PROTOCOL_HARDWARE_CHECK_VERSION);
+        ProtocolWriter_U8(&w, rep->stage);
+        ProtocolWriter_U32(&w, rep->run_id);
+        ProtocolWriter_PutBytes(&w, rep->items, sizeof(rep->items));
+        ProtocolWriter_U8(&w, rep->directions);
     }
+    ProtocolWriter_End(&w);
     return YG_PROTOCOL_OK;
 }
 
@@ -183,17 +177,18 @@ yg_protocol_result_t ProtocolService_HandleCalibrationReadback(ProtocolEndpoint 
         {
             code = service->read_hall(service->context, &sample);
         }
-        Protocol_WriteResult(response, code, 0U);
+        ProtocolWriter w;
+        ProtocolWriter_BeginResult(&w, response, code, 0U);
         if (code == PROTOCOL_RESULT_OK)
         {
-            YgProtocol_WriteU16Le(response->data + 4U, 1U);
-            YgProtocol_WriteU16Le(response->data + 6U, sample.flags);
-            YgProtocol_WriteU32Le(response->data + 8U, sample.sample_counter);
-            YgProtocol_WriteU32Le(response->data + 12U, sample.read_time_ms);
-            YgProtocol_WriteU16Le(response->data + 16U, sample.sin_counts);
-            YgProtocol_WriteU16Le(response->data + 18U, sample.cos_counts);
-            response->length = 20U;
+            ProtocolWriter_U16(&w, 1U);
+            ProtocolWriter_U16(&w, sample.flags);
+            ProtocolWriter_U32(&w, sample.sample_counter);
+            ProtocolWriter_U32(&w, sample.read_time_ms);
+            ProtocolWriter_U16(&w, sample.sin_counts);
+            ProtocolWriter_U16(&w, sample.cos_counts);
         }
+        ProtocolWriter_End(&w);
         return YG_PROTOCOL_OK;
     }
     if (message->payload_length != 12U || message->payload == NULL)
@@ -218,18 +213,19 @@ yg_protocol_result_t ProtocolService_HandleCalibrationReadback(ProtocolEndpoint 
     {
         code = service->read_record(service->context, &request, &block, &detail);
     }
-    Protocol_WriteResult(response, code, detail);
+    ProtocolWriter w;
+    ProtocolWriter_BeginResult(&w, response, code, detail);
     if (code == PROTOCOL_RESULT_OK)
     {
-        YgProtocol_WriteU32Le(response->data + 4U, block.revision);
-        YgProtocol_WriteU32Le(response->data + 8U, block.crc32);
-        YgProtocol_WriteU16Le(response->data + 12U, block.total);
-        YgProtocol_WriteU16Le(response->data + 14U, request.offset);
-        response->data[16] = request.count;
-        response->data[17] = 1U;
-        memcpy(response->data + 18U, block.data, request.count);
-        response->length = 18U + request.count;
+        ProtocolWriter_U32(&w, block.revision);
+        ProtocolWriter_U32(&w, block.crc32);
+        ProtocolWriter_U16(&w, block.total);
+        ProtocolWriter_U16(&w, request.offset);
+        ProtocolWriter_U8(&w, request.count);
+        ProtocolWriter_U8(&w, 1U);
+        ProtocolWriter_PutBytes(&w, block.data, request.count);
     }
+    ProtocolWriter_End(&w);
     return YG_PROTOCOL_OK;
 }
 
@@ -282,42 +278,41 @@ yg_protocol_result_t ProtocolService_HandleConfiguration(ProtocolEndpoint *endpo
             return ProtocolInternal_ReplyCode(response, PROTOCOL_RESULT_BAD_FIELD);
         }
     }
-    ProtocolCommandArgs args = {0};
-    args.configuration.revision = request.revision;
-    args.configuration.operation = request.operation;
-    args.configuration.model = request.model;
-    args.configuration.node = request.node;
-    Protocol_RecordCommand(endpoint, message, &args);
+    Protocol_RecordCommand(endpoint, message, NULL);
+    endpoint->command.args.configuration.revision = request.revision;
+    endpoint->command.args.configuration.operation = request.operation;
+    endpoint->command.args.configuration.model = request.model;
+    endpoint->command.args.configuration.node = request.node;
     ProtocolMotorConfigurationReply reply = {.status = PROTOCOL_UNSUPPORTED};
     if (endpoint->configuration.handler != NULL)
     {
         endpoint->configuration.handler(endpoint->configuration.context, &request, &reply);
     }
-    Protocol_WriteResult(response, Protocol_StatusToCode(reply.status), reply.detail);
+    ProtocolWriter w;
+    ProtocolWriter_BeginResult(&w, response, Protocol_StatusToCode(reply.status), reply.detail);
     if (reply.status != PROTOCOL_OK)
     {
         return YG_PROTOCOL_OK;
     }
     if (write || commit)
     {
-        response->length = 12U;
-        YgProtocol_WriteU32Le(response->data + 4U, reply.revision);
-        response->data[8] = reply.version;
-        response->data[9] = reply.model;
-        response->data[10] = reply.node;
-        response->data[11] = reply.flags;
+        ProtocolWriter_U32(&w, reply.revision);
+        ProtocolWriter_U8(&w, reply.version);
+        ProtocolWriter_U8(&w, reply.model);
+        ProtocolWriter_U8(&w, reply.node);
+        ProtocolWriter_U8(&w, reply.flags);
     }
     else if (!activate)
     {
-        response->length = 44U;
-        response->data[4] = reply.version;
-        response->data[5] = reply.model;
-        response->data[6] = reply.node;
-        response->data[7] = reply.flags;
-        YgProtocol_WriteU32Le(response->data + 8U, reply.revision);
-        YgProtocol_WriteU32Le(response->data + 12U, (uint32_t)reply.speed_mrad_s);
-        memset(response->data + 16U, 0, 28U);
+        ProtocolWriter_U8(&w, reply.version);
+        ProtocolWriter_U8(&w, reply.model);
+        ProtocolWriter_U8(&w, reply.node);
+        ProtocolWriter_U8(&w, reply.flags);
+        ProtocolWriter_U32(&w, reply.revision);
+        ProtocolWriter_U32(&w, (uint32_t)reply.speed_mrad_s);
+        ProtocolWriter_PutZeros(&w, 28U);
     }
+    ProtocolWriter_End(&w);
     return YG_PROTOCOL_OK;
 }
 
@@ -344,44 +339,44 @@ yg_protocol_result_t ProtocolService_HandleParameter(ProtocolEndpoint *endpoint,
         Protocol_WriteResult(reply, PROTOCOL_RESULT_BAD_FIELD, 6U);
         return YG_PROTOCOL_OK;
     }
-    ProtocolCommandArgs args = {0};
+    ProtocolParameterRequest command = {.type = request->message_type};
     if (request->message_type == PROTOCOL_SAVE_PARAMETER ||
         request->message_type == PROTOCOL_RESTORE_CONTROL_DEFAULTS)
     {
-        args.parameter.expected_revision = YgProtocol_ReadU32Le(data);
+        command.expected_revision = YgProtocol_ReadU32Le(data);
     }
     else
     {
-        args.parameter.id = data[0];
+        command.id = data[0];
         if (write)
         {
-            args.parameter.value_type = data[1];
-            args.parameter.expected_revision = YgProtocol_ReadU32Le(data + 4U);
-            args.parameter.value = YgProtocol_ReadU32Le(data + 8U);
+            command.value_type = data[1];
+            command.expected_revision = YgProtocol_ReadU32Le(data + 4U);
+            command.value = YgProtocol_ReadU32Le(data + 8U);
         }
     }
-    Protocol_RecordCommand(endpoint, request, &args);
-    ProtocolParameterRequest command = {.type = request->message_type,
-                                        .id = args.parameter.id,
-                                        .value_type = args.parameter.value_type,
-                                        .value = args.parameter.value,
-                                        .expected_revision = args.parameter.expected_revision};
+    Protocol_RecordCommand(endpoint, request, NULL);
+    endpoint->command.args.parameter.id = command.id;
+    endpoint->command.args.parameter.value_type = command.value_type;
+    endpoint->command.args.parameter.value = command.value;
+    endpoint->command.args.parameter.expected_revision = command.expected_revision;
     ProtocolParameterReply result = {.status = PROTOCOL_UNSUPPORTED};
     if (endpoint->parameters.handler != NULL)
     {
         endpoint->parameters.handler(endpoint->parameters.context, &command, &result);
     }
-    Protocol_WriteResult(reply, Protocol_StatusToCode(result.status), result.detail);
+    ProtocolWriter w;
+    ProtocolWriter_BeginResult(&w, reply, Protocol_StatusToCode(result.status), result.detail);
     if (result.status == PROTOCOL_OK)
     {
-        reply->data[4] = result.id;
-        reply->data[5] = result.value_type;
-        reply->data[6] = result.access;
-        reply->data[7] = result.flags;
-        YgProtocol_WriteU32Le(reply->data + 8U, result.value);
-        YgProtocol_WriteU32Le(reply->data + 12U, result.revision);
-        YgProtocol_WriteU32Le(reply->data + 16U, result.saved_revision);
-        reply->length = 20U;
+        ProtocolWriter_U8(&w, result.id);
+        ProtocolWriter_U8(&w, result.value_type);
+        ProtocolWriter_U8(&w, result.access);
+        ProtocolWriter_U8(&w, result.flags);
+        ProtocolWriter_U32(&w, result.value);
+        ProtocolWriter_U32(&w, result.revision);
+        ProtocolWriter_U32(&w, result.saved_revision);
     }
+    ProtocolWriter_End(&w);
     return YG_PROTOCOL_OK;
 }

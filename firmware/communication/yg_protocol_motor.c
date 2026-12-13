@@ -115,8 +115,8 @@ yg_protocol_result_t ProtocolMotor_HandleState(ProtocolEndpoint *endpoint,
             return ProtocolInternal_ReplyCode(response, PROTOCOL_RESULT_BAD_FIELD);
         }
         /* enable=0 等同停机；enable=1 保持不支持，不能映射为启动。 */
-        ProtocolCommandArgs args = {.enable = payload[0]};
-        Protocol_RecordCommand(endpoint, request, &args);
+        Protocol_RecordCommand(endpoint, request, NULL);
+        endpoint->command.args.enable = payload[0];
         if (payload[0] == 1U)
         {
             return ProtocolInternal_ReplyCode(response, PROTOCOL_RESULT_UNSUPPORTED);
@@ -172,7 +172,8 @@ yg_protocol_result_t ProtocolMotor_HandleStart(ProtocolEndpoint *endpoint,
                                      .sequence = request->sequence,
                                      .mode = mode,
                                      .start_flags = payload[1]};
-    Protocol_RecordCommand(endpoint, request, &(ProtocolCommandArgs){.motor = command});
+    Protocol_RecordCommand(endpoint, request, NULL);
+    endpoint->command.args.motor = command;
     ProtocolReply reply = {.status = PROTOCOL_FAILED};
     if (endpoint->motor.start != NULL)
     {
@@ -193,33 +194,34 @@ yg_protocol_result_t ProtocolMotor_HandleStart(ProtocolEndpoint *endpoint,
 static yg_protocol_result_t encode_motor_feedback(const ProtocolFeedback *feedback,
                                                   ProtocolResponse *response)
 {
-    uint8_t *payload = response->data;
     if (feedback->node_id == 0U || feedback->node_id == YG_PROTOCOL_BROADCAST_NODE_ID)
     {
         return YG_PROTOCOL_INVALID_FIELD;
     }
-    YgProtocol_WriteU16Le(payload, feedback->result);
-    YgProtocol_WriteU16Le(payload + 2U, feedback->correlated_seq);
-    YgProtocol_WriteU32Le(payload + 4U, feedback->fault_code);
-    YgProtocol_WriteU32Le(payload + 8U, (uint32_t)feedback->reference_position_mrad);
-    YgProtocol_WriteU32Le(payload + 12U, (uint32_t)feedback->actual_position_mrad);
-    YgProtocol_WriteU32Le(payload + 16U, (uint32_t)feedback->reference_speed_mrad_s);
-    YgProtocol_WriteU32Le(payload + 20U, (uint32_t)feedback->actual_speed_mrad_s);
+    ProtocolWriter w;
+    ProtocolWriter_BeginRaw(&w, response);
+    ProtocolWriter_U16(&w, feedback->result);
+    ProtocolWriter_U16(&w, feedback->correlated_seq);
+    ProtocolWriter_U32(&w, feedback->fault_code);
+    ProtocolWriter_U32(&w, (uint32_t)feedback->reference_position_mrad);
+    ProtocolWriter_U32(&w, (uint32_t)feedback->actual_position_mrad);
+    ProtocolWriter_U32(&w, (uint32_t)feedback->reference_speed_mrad_s);
+    ProtocolWriter_U32(&w, (uint32_t)feedback->actual_speed_mrad_s);
     /* 有效位8和告警位12、13、14已退役，所有反馈入口均清零。 */
-    YgProtocol_WriteU16Le(payload + 24U, feedback->valid_bits & (uint16_t)~0x7100U);
-    YgProtocol_WriteU16Le(payload + 26U, (uint16_t)feedback->bus_voltage_cV);
-    YgProtocol_WriteU16Le(payload + 28U, (uint16_t)feedback->bus_current_mA);
-    YgProtocol_WriteU16Le(payload + 30U, (uint16_t)feedback->reference_iq_mA);
-    YgProtocol_WriteU16Le(payload + 32U, (uint16_t)feedback->actual_iq_mA);
+    ProtocolWriter_U16(&w, feedback->valid_bits & (uint16_t)~0x7100U);
+    ProtocolWriter_U16(&w, (uint16_t)feedback->bus_voltage_cV);
+    ProtocolWriter_U16(&w, (uint16_t)feedback->bus_current_mA);
+    ProtocolWriter_U16(&w, (uint16_t)feedback->reference_iq_mA);
+    ProtocolWriter_U16(&w, (uint16_t)feedback->actual_iq_mA);
     /* 已退役遥测槽保留布局，不再发布测量值。 */
-    YgProtocol_WriteU16Le(payload + 34U, (uint16_t)INT16_MIN);
-    YgProtocol_WriteU16Le(payload + 36U, (uint16_t)feedback->motor_temperature_centi_c);
-    YgProtocol_WriteU16Le(payload + 38U, (uint16_t)feedback->v_q_mV);
-    YgProtocol_WriteU16Le(payload + 40U, (uint16_t)feedback->v_d_mV);
-    payload[42] = feedback->node_id;
-    payload[43] = feedback->motor_state;
-    payload[44] = feedback->control_mode;
-    response->length = PROTOCOL_FEEDBACK_SIZE;
+    ProtocolWriter_U16(&w, (uint16_t)INT16_MIN);
+    ProtocolWriter_U16(&w, (uint16_t)feedback->motor_temperature_centi_c);
+    ProtocolWriter_U16(&w, (uint16_t)feedback->v_q_mV);
+    ProtocolWriter_U16(&w, (uint16_t)feedback->v_d_mV);
+    ProtocolWriter_U8(&w, feedback->node_id);
+    ProtocolWriter_U8(&w, feedback->motor_state);
+    ProtocolWriter_U8(&w, feedback->control_mode);
+    ProtocolWriter_End(&w);
     return YG_PROTOCOL_OK;
 }
 
@@ -283,7 +285,8 @@ yg_protocol_result_t ProtocolMotor_HandleTarget(ProtocolEndpoint *endpoint,
         else if (decoded == YG_PROTOCOL_OK)
         {
             ProtocolReply reply = {.status = PROTOCOL_FAILED};
-            Protocol_RecordCommand(endpoint, request, &(ProtocolCommandArgs){.motor = command});
+            Protocol_RecordCommand(endpoint, request, NULL);
+            endpoint->command.args.motor = command;
             if (endpoint->motor.target != NULL)
             {
                 endpoint->motor.target(endpoint->motor.context, &command, &reply);
@@ -372,17 +375,17 @@ yg_protocol_result_t ProtocolMotor_HandleOutputFeedback(ProtocolEndpoint *endpoi
     {
         return ProtocolInternal_ReplyCode(reply, PROTOCOL_RESULT_BUSY);
     }
-    Protocol_WriteResult(reply, PROTOCOL_RESULT_OK, 0U);
-    uint8_t *data = reply->data;
-    YgProtocol_WriteU16Le(data + 4U, 1U);
-    YgProtocol_WriteU16Le(data + 6U, values.flags);
-    YgProtocol_WriteU32Le(data + 8U, values.age_ms);
-    YgProtocol_WriteU32Le(data + 12U, (uint32_t)values.hall_mrad);
-    YgProtocol_WriteU32Le(data + 16U, (uint32_t)values.tracked_mrad);
-    YgProtocol_WriteU32Le(data + 20U, (uint32_t)values.zero_mrad);
-    YgProtocol_WriteU32Le(data + 24U, (uint32_t)values.gear_ratio_milli);
-    YgProtocol_WriteU32Le(data + 28U, values.sample_counter);
-    reply->length = 32U;
+    ProtocolWriter w;
+    ProtocolWriter_BeginResult(&w, reply, PROTOCOL_RESULT_OK, 0U);
+    ProtocolWriter_U16(&w, 1U);
+    ProtocolWriter_U16(&w, values.flags);
+    ProtocolWriter_U32(&w, values.age_ms);
+    ProtocolWriter_U32(&w, (uint32_t)values.hall_mrad);
+    ProtocolWriter_U32(&w, (uint32_t)values.tracked_mrad);
+    ProtocolWriter_U32(&w, (uint32_t)values.zero_mrad);
+    ProtocolWriter_U32(&w, (uint32_t)values.gear_ratio_milli);
+    ProtocolWriter_U32(&w, values.sample_counter);
+    ProtocolWriter_End(&w);
     return YG_PROTOCOL_OK;
 }
 
@@ -403,7 +406,8 @@ yg_protocol_result_t ProtocolMotor_HandleRenewMotion(ProtocolEndpoint *endpoint,
     ProtocolCommand command = {.source_node = request->source_node,
                                .sequence = request->sequence,
                                .renewal_counter = YgProtocol_ReadU32Le(request->payload)};
-    Protocol_RecordCommand(endpoint, request, &(ProtocolCommandArgs){.motor = command});
+    Protocol_RecordCommand(endpoint, request, NULL);
+    endpoint->command.args.motor = command;
     if (endpoint->motor.renew != NULL)
     {
         endpoint->motor.renew(endpoint->motor.context, &command, &reply);
@@ -482,7 +486,6 @@ static yg_protocol_result_t decode_job_command(const yg_protocol_message_t *mess
 static yg_protocol_result_t encode_job_reply(const ProtocolJobReply *reply,
                                              ProtocolResponse *response)
 {
-    uint8_t *payload = response->data;
     if (reply->phase > PROTOCOL_JOB_PHASE_FAILED || reply->effects > PROTOCOL_JOB_EFFECT_COMMITTED)
     {
         return YG_PROTOCOL_INVALID_FIELD;
@@ -499,22 +502,23 @@ static yg_protocol_result_t encode_job_reply(const ProtocolJobReply *reply,
             return YG_PROTOCOL_INVALID_FIELD;
         }
     }
-    YgProtocol_WriteU16Le(payload, Protocol_StatusToCode(reply->status));
-    YgProtocol_WriteU16Le(payload + 2U, reply->detail);
-    YgProtocol_WriteU32Le(payload + 4U, reply->token);
-    YgProtocol_WriteU16Le(payload + 8U, reply->kind);
-    payload[10] = reply->phase;
-    payload[11] = reply->effects;
-    response->length = PROTOCOL_JOB_REPLY_SIZE;
+    ProtocolWriter w;
+    ProtocolWriter_BeginResult(&w, response, Protocol_StatusToCode(reply->status), reply->detail);
+    ProtocolWriter_U32(&w, reply->token);
+    ProtocolWriter_U16(&w, reply->kind);
+    ProtocolWriter_U8(&w, reply->phase);
+    ProtocolWriter_U8(&w, reply->effects);
+    ProtocolWriter_End(&w);
     return YG_PROTOCOL_OK;
 }
 
 static yg_protocol_result_t
 write_job_error_reply(ProtocolResponse *response, ProtocolCode code, uint16_t detail)
 {
-    Protocol_WriteResult(response, code, detail);
-    memset(response->data + 4U, 0, PROTOCOL_JOB_REPLY_SIZE - 4U);
-    response->length = PROTOCOL_JOB_REPLY_SIZE;
+    ProtocolWriter w;
+    ProtocolWriter_BeginResult(&w, response, code, detail);
+    ProtocolWriter_PutZeros(&w, PROTOCOL_JOB_REPLY_SIZE - 4U);
+    ProtocolWriter_End(&w);
     return YG_PROTOCOL_OK;
 }
 
@@ -537,7 +541,8 @@ yg_protocol_result_t ProtocolMotor_HandleJob(ProtocolEndpoint *endpoint, Protoco
                                          : PROTOCOL_RESULT_BAD_FIELD,
                                      PROTOCOL_JOB_DETAIL_BAD_FIELD);
     }
-    Protocol_RecordCommand(endpoint, request, &(ProtocolCommandArgs){.job = command});
+    Protocol_RecordCommand(endpoint, request, NULL);
+    endpoint->command.args.job = command;
     if (endpoint->jobs.handler != NULL)
     {
         endpoint->jobs.handler(endpoint->jobs.context, &command, &reply);

@@ -5,6 +5,8 @@
 #include "bsp_system.h"
 #include <limits.h>
 #include <math.h>
+#include <stddef.h>
+#include <string.h>
 
 /* 线上编号与内部枚举独立。0 表示没有可启动的模式。 */
 static const uint8_t s_wire_modes[] = {
@@ -466,14 +468,57 @@ static bool read_feedback(void *context, ProtocolFeedback *values, bool motor_ax
     values->actual_position_mrad = encode_i32_milli(position, 1U << 1U, valid);
     values->reference_speed_mrad_s = encode_i32_milli(speed_reference, 1U << 2U, valid);
     values->actual_speed_mrad_s = encode_i32_milli(speed, 1U << 3U, valid);
-    values->bus_voltage_cV = encode_i16_scaled(status.bus_voltage_v, 100U, 1U << 4U, valid);
-    values->bus_current_mA = encode_i16_scaled(status.bus_current_a, 1000U, 1U << 5U, valid);
-    values->reference_iq_mA = encode_i16_scaled(status.iq_reference_a, 1000U, 1U << 6U, valid);
-    values->actual_iq_mA = encode_i16_scaled(status.iq_a, 1000U, 1U << 7U, valid);
-    values->motor_temperature_centi_c = encode_i16_scaled(
-        status.motor_temperature_valid ? status.motor_temperature_c : NAN, 100U, 1U << 9U, valid);
-    values->v_q_mV = encode_i16_scaled(status.vq_v, 1000U, 1U << 10U, valid);
-    values->v_d_mV = encode_i16_scaled(status.vd_v, 1000U, 1U << 11U, valid);
+    if (!status.motor_temperature_valid)
+    {
+        status.motor_temperature_c = NAN;
+    }
+    typedef struct
+    {
+        uint16_t src_offset;
+        uint16_t dst_offset;
+        uint8_t bit;
+        uint8_t scale_centi;
+    } FeedbackI16Map;
+    static const FeedbackI16Map s_i16_maps[] = {
+        {(uint16_t)offsetof(MotorStatus, bus_voltage_v),
+         (uint16_t)offsetof(ProtocolFeedback, bus_voltage_cV),
+         4U,
+         1U},
+        {(uint16_t)offsetof(MotorStatus, bus_current_a),
+         (uint16_t)offsetof(ProtocolFeedback, bus_current_mA),
+         5U,
+         0U},
+        {(uint16_t)offsetof(MotorStatus, iq_reference_a),
+         (uint16_t)offsetof(ProtocolFeedback, reference_iq_mA),
+         6U,
+         0U},
+        {(uint16_t)offsetof(MotorStatus, iq_a),
+         (uint16_t)offsetof(ProtocolFeedback, actual_iq_mA),
+         7U,
+         0U},
+        {(uint16_t)offsetof(MotorStatus, motor_temperature_c),
+         (uint16_t)offsetof(ProtocolFeedback, motor_temperature_centi_c),
+         9U,
+         1U},
+        {(uint16_t)offsetof(MotorStatus, vq_v),
+         (uint16_t)offsetof(ProtocolFeedback, v_q_mV),
+         10U,
+         0U},
+        {(uint16_t)offsetof(MotorStatus, vd_v),
+         (uint16_t)offsetof(ProtocolFeedback, v_d_mV),
+         11U,
+         0U},
+    };
+    for (unsigned i = 0U; i < sizeof(s_i16_maps) / sizeof(s_i16_maps[0]); ++i)
+    {
+        float raw;
+        memcpy(&raw, (const uint8_t *)&status + s_i16_maps[i].src_offset, sizeof(raw));
+        int16_t encoded = encode_i16_scaled(raw,
+                                            s_i16_maps[i].scale_centi ? 100U : 1000U,
+                                            (uint16_t)(1U << s_i16_maps[i].bit),
+                                            valid);
+        memcpy((uint8_t *)values + s_i16_maps[i].dst_offset, &encoded, sizeof(encoded));
+    }
     return true;
 }
 

@@ -2,6 +2,127 @@
 #define YG_PROTOCOL_INTERNAL_H
 
 #include "yg_protocol.h"
+#include <string.h>
+
+/** @brief 零开销顺序小端写入游标：编译为 Cortex-M4 后变址存储，消除手写偏移算术。 */
+typedef struct
+{
+    uint8_t *cursor;
+    ProtocolResponse *response;
+} ProtocolWriter;
+
+/**
+ * @brief 初始化回复游标并写入结果码与明细码（游标置于偏移 4）。
+ * @param writer 游标对象。
+ * @param response 目标回复缓冲。
+ * @param code 线路结果码。
+ * @param detail 附加明细码。
+ */
+static inline void ProtocolWriter_BeginResult(ProtocolWriter *writer,
+                                              ProtocolResponse *response,
+                                              ProtocolCode code,
+                                              uint16_t detail)
+{
+    Protocol_WriteResult(response, code, detail);
+    writer->response = response;
+    writer->cursor = response->data + 4U;
+}
+
+/**
+ * @brief 初始化无结果头原始回复游标（游标置于偏移 0）。
+ * @param writer 游标对象。
+ * @param response 目标回复缓冲。
+ */
+static inline void ProtocolWriter_BeginRaw(ProtocolWriter *writer, ProtocolResponse *response)
+{
+    writer->response = response;
+    writer->cursor = response->data;
+}
+
+/**
+ * @brief 提交当前游标位置为回复长度。
+ * @param writer 游标对象。
+ */
+static inline void ProtocolWriter_End(const ProtocolWriter *writer)
+{
+    writer->response->length = (size_t)(writer->cursor - writer->response->data);
+}
+
+/**
+ * @brief 追加 1 字节无符号整数。
+ * @param writer 游标对象。
+ * @param value 待写入字节。
+ */
+static inline void ProtocolWriter_U8(ProtocolWriter *writer, uint8_t value)
+{
+    *writer->cursor++ = value;
+}
+
+/**
+ * @brief 按小端序追加 2 字节无符号整数。
+ * @param writer 游标对象。
+ * @param value 待写入半字。
+ */
+static inline void ProtocolWriter_U16(ProtocolWriter *writer, uint16_t value)
+{
+    YgProtocol_WriteU16Le(writer->cursor, value);
+    writer->cursor += 2U;
+}
+
+/**
+ * @brief 按小端序追加 4 字节无符号整数。
+ * @param writer 游标对象。
+ * @param value 待写入字。
+ */
+static inline void ProtocolWriter_U32(ProtocolWriter *writer, uint32_t value)
+{
+    YgProtocol_WriteU32Le(writer->cursor, value);
+    writer->cursor += 4U;
+}
+
+/**
+ * @brief 追加连续原始字节并推进游标。
+ * @param writer 游标对象。
+ * @param data 源数据地址。
+ * @param count 字节数。
+ */
+static inline void ProtocolWriter_PutBytes(ProtocolWriter *writer, const void *data, size_t count)
+{
+    memcpy(writer->cursor, data, count);
+    writer->cursor += count;
+}
+
+/**
+ * @brief 追加连续零字节并推进游标。
+ * @param writer 游标对象。
+ * @param count 零字节数。
+ */
+static inline void ProtocolWriter_PutZeros(ProtocolWriter *writer, size_t count)
+{
+    memset(writer->cursor, 0, count);
+    writer->cursor += count;
+}
+
+/**
+ * @brief 按小端序写入连续 IEEE-754 单精度浮点数组并返回推进后的游标。
+ * @param dst 目标字节地址。
+ * @param values 浮点数组首地址。
+ * @param count 元素个数。
+ * @return 写入结束后的下一个字节地址。
+ */
+uint8_t *ProtocolInternal_WriteF32Array(uint8_t *dst, const float *values, unsigned count);
+
+/**
+ * @brief 按小端序追加连续 IEEE-754 单精度浮点数组并推进游标。
+ * @param writer 游标对象。
+ * @param values 浮点数组首地址。
+ * @param count 元素个数。
+ */
+static inline void
+ProtocolWriter_PutF32Array(ProtocolWriter *writer, const float *values, unsigned count)
+{
+    writer->cursor = ProtocolInternal_WriteF32Array(writer->cursor, values, count);
+}
 
 /**
  * @brief 写入零明细的结果码回复并结束当前命令处理。

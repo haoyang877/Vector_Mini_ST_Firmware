@@ -43,6 +43,8 @@ typedef struct
     volatile uint8_t hall_read_slot, hall_published_slot;
 #endif
 
+    /* 外环单线程独占的工作副本，置于大数组前以保持 Thumb-2 短偏移寻址。 */
+    MotorOuterWork outer_work;
     MotorOuterLoop outer;
     MotorStateMachine state_machine;
     MotorCalibration calibration;

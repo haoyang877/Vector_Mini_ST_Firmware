@@ -25,6 +25,10 @@
 
 /* 应用组合层：前台组织通信与Loader事务，中断仅推进电机及进展计数。
  * 硬件操作经BSP，运行准入和停机判定归MotorStateMachine，协议业务与状态换算归AppProtocol。 */
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
+#pragma O2
+#pragma Ospace
+#endif
 
 static bool configure_protocol_device_info(AppContext *app);
 

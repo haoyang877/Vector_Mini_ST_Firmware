@@ -1,6 +1,11 @@
 #include "yg_protocol.h"
 #include <string.h>
 
+#if defined(__CC_ARM)
+#pragma O2
+#pragma Ospace
+#endif
+
 /* Loader 通信：命令、READY 票据、超时和物理发送确认集中于此。 */
 #define BOOT_TX_TIMEOUT_MS 100U
 

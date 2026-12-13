@@ -167,8 +167,8 @@ static EncoderCalibrationBuildResult build_bins(EncoderCalibrationWorkspace *wor
 
 void EncoderCalibration_Cancel(EncoderCalibrationSession *session)
 {
-    session->lut = (EncoderLutSession){0};
-    session->zero = (EncoderZeroSession){0};
+    memset(&session->lut, 0, sizeof(session->lut));
+    memset(&session->zero, 0, sizeof(session->zero));
 }
 
 bool EncoderCalibration_IsIdle(const EncoderCalibrationSession *session)
@@ -519,7 +519,9 @@ MotorTaskResult EncoderCalibration_StepLut(EncoderCalibrationSession *session,
     switch (session->lut.phase)
     {
     case CS_NULL:
-        session->lut = (EncoderLutSession){.workspace = workspace, .phase = CS_OBS_STARTUP};
+        memset(&session->lut, 0, sizeof(session->lut));
+        session->lut.workspace = workspace;
+        session->lut.phase = CS_OBS_STARTUP;
         SensorlessStartup_Reset(drive->startup);
         /* 首拍仅建立会话，下一拍由无感启动统一复位 FOC 和速度 PI。 */
         return (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE};
@@ -570,7 +572,7 @@ MotorTaskResult EncoderCalibration_StepElecZero(EncoderCalibrationSession *sessi
         motor->id_target_a = 0.0f;
         motor->iq_target_a = 0.0f;
         Foc_ResetCurrent(foc);
-        session->zero = (EncoderZeroSession){0};
+        memset(&session->zero, 0, sizeof(session->zero));
         if (!calibrated)
         {
             MotorFault_Report(motor, MOTOR_FAULT_ENCODER);

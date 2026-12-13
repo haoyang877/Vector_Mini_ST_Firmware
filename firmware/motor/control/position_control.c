@@ -8,6 +8,12 @@
 #include "pi_controller.h"
 #include "application_config.h"
 
+/* 位置串级仅运行于外环，AT32 优先节省 Flash。 */
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
+#pragma O2
+#pragma Ospace
+#endif
+
 /* 位置控制内部固定值，不属于共享参数边界。 */
 #define POSITION_SERVO_SPEED_CORRECTION_HEADROOM_RATIO 1.50f
 #define POSITION_CASCADE_TARGET_REACHED_SPEED_RAD_S 0.03f
@@ -72,7 +78,8 @@ static void update_roll_terminal(PositionTerminalState *terminal,
 {
     if (!config->trajectory_matches_target || terminal->target_rad != config->final_target_rad)
     {
-        *terminal = (PositionTerminalState){.target_rad = config->final_target_rad};
+        memset(terminal, 0, sizeof(*terminal));
+        terminal->target_rad = config->final_target_rad;
     }
     if (!config->trajectory_matches_target)
     {
@@ -511,8 +518,8 @@ bool PositionCascade_UpdateControlLimited(PositionCascadeState *state,
     }
     if (state->config.roll_motion_enabled && !config->roll_motion_enabled)
     {
-        state->terminal = (PositionTerminalState){0};
-        state->speed_window = (PositionSpeedWindow){0};
+        memset(&state->terminal, 0, sizeof(state->terminal));
+        memset(&state->speed_window, 0, sizeof(state->speed_window));
         state->inertia_feedforward_a = 0.0f;
     }
     state->config = *config;

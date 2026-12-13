@@ -2,6 +2,11 @@
 #include <limits.h>
 #include <string.h>
 
+#if defined(__CC_ARM)
+#pragma O2
+#pragma Ospace
+#endif
+
 /* 电机启停、目标控制、运行状态反馈与标定作业编解码。 */
 
 enum

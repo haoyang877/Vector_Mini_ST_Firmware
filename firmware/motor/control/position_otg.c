@@ -215,7 +215,9 @@ bool PositionOtg_Reset(PositionOtg *otg, PositionOtgReference initial)
     {
         return false;
     }
-    *otg = (PositionOtg){.reference = initial, .initialized = true};
+    memset(otg, 0, sizeof(*otg));
+    otg->reference = initial;
+    otg->initialized = true;
     return true;
 }
 

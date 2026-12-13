@@ -41,6 +41,13 @@ static const MotorAxisHardware s_board_hardware = {
     .write_record = BspFlash_Write,
 };
 
+/* 初始化、监督、外环及参数维护属于冷路径，AT32 优先节省 Flash；20 kHz 快环保持 -Otime。 */
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
+#pragma push
+#pragma O2
+#pragma Ospace
+#endif
+
 static void load_axis_configuration(MotorAxis *axis)
 {
     /* 固定启动暂存区与停机保存共用；装载失败沿用默认值。 */
@@ -258,12 +265,15 @@ static void update_outer_loop_encoder_feedback(MotorAxis *axis)
 void MotorAxis_OuterTick(MotorAxis *axis)
 {
     update_outer_loop_encoder_feedback(axis);
-    MotorOuterWork work;
-    MotorStateMachine_ReadOuterInputs(&axis->state_machine, &work);
-    if (work.allowed)
+    MotorOuterWork *work = &axis->outer_work;
+    MotorStateMachine_ReadOuterInputs(&axis->state_machine, work);
+    if (work->allowed)
     {
-        MotorOuterLoop_SlowTick(
-            &axis->outer, &axis->configuration, &work.motor, &work.speed_pi, &axis->rotor_encoder);
+        MotorOuterLoop_SlowTick(&axis->outer,
+                                &axis->configuration,
+                                &work->motor,
+                                &work->speed_pi,
+                                &axis->rotor_encoder);
     }
     uint32_t sample_counter = axis->state_machine.fast_sample_ticks;
     if (sample_counter != axis->output_feedback.sample_counter)
@@ -321,8 +331,12 @@ void MotorAxis_OuterTick(MotorAxis *axis)
                                                        .flags = flags,
                                                        .direction = output->params.direction};
     }
-    MotorStateMachine_CommitOuterResult(&axis->state_machine, &work);
+    MotorStateMachine_CommitOuterResult(&axis->state_machine, work);
 }
+
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
+#pragma pop
+#endif
 
 void MotorAxis_OuterOverrun(MotorAxis *axis)
 {
@@ -460,6 +474,12 @@ void MotorAxis_ControlFast(MotorAxis *axis)
     /* 所有分支统一发布，再关断本拍新产生的故障。 */
     MotorStateMachine_FinishFastTick(&axis->state_machine, outcome, work_epoch);
 }
+
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
+#pragma push
+#pragma O2
+#pragma Ospace
+#endif
 
 void MotorAxis_ProcessPositionPlan(MotorAxis *axis)
 {
@@ -756,22 +776,18 @@ ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *axis, uint32_t expec
     /* 仅控制调参恢复默认。传感器标定、装配几何和模型身份原样保留。 */
     MotorApplicationConfig *app = &axis->configuration.application;
     const MotorApplicationConfig *base = &defaults->application;
-    app->speed_limit_rad_s = fminf(base->speed_limit_rad_s, app->speed_ceiling_rad_s);
+    MotorAxisProfile saved_profile = app->axis_profile;
+    bool saved_profile_valid = app->axis_profile_valid;
+    float saved_ceiling = app->speed_ceiling_rad_s;
+    *app = *base;
+    app->axis_profile = saved_profile;
+    app->axis_profile_valid = saved_profile_valid;
+    app->speed_ceiling_rad_s = saved_ceiling;
+    app->speed_limit_rad_s = fminf(app->speed_limit_rad_s, saved_ceiling);
     app->position_maximum_speed_rad_s =
-        fminf(base->position_maximum_speed_rad_s, app->speed_limit_rad_s);
-    app->current_limit_a = base->current_limit_a;
-    app->speed_acceleration_rad_s2 = base->speed_acceleration_rad_s2;
-    app->speed_deceleration_rad_s2 = base->speed_deceleration_rad_s2;
-    app->speed_kp = base->speed_kp;
-    app->speed_ki = base->speed_ki;
-    app->speed_feedforward = base->speed_feedforward;
+        fminf(app->position_maximum_speed_rad_s, app->speed_limit_rad_s);
     app->speed_feedforward.current_limit_a =
         fminf(app->speed_feedforward.current_limit_a, app->current_limit_a);
-    app->position_error_window_rad = base->position_error_window_rad;
-    app->position_acceleration_rad_s2 = base->position_acceleration_rad_s2;
-    app->position_deceleration_rad_s2 = base->position_deceleration_rad_s2;
-    app->cascade_position_kp = base->cascade_position_kp;
-    app->cascade_position_kd = base->cascade_position_kd;
     axis->configuration.model.id_kp = defaults->model.id_kp;
     axis->configuration.model.id_ki = defaults->model.id_ki;
     axis->configuration.model.iq_kp = defaults->model.iq_kp;
@@ -780,3 +796,7 @@ ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *axis, uint32_t expec
     finish_parameter_update(axis);
     return PARAMETER_OK;
 }
+
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
+#pragma pop
+#endif

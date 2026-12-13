@@ -73,6 +73,8 @@ typedef struct
     PositionOtg position_otg;
     SpeedFeedforwardState speed_feedforward;
     PositionCascadeState cascade;
+    /* 外环单线程独占的级联参数组装槽，避免在 PendSV 栈帧分配大配置结构体。 */
+    PositionCascadeConfig cascade_config;
     PositionPlanQueue plan;
 #if MOTOR_POSITION_STOP_SHAPER_ENABLED
     PositionStopShaper stop_shaper; /**< 仅 AT32F456 的 Pitch/Yaw 位置模式使用。 */

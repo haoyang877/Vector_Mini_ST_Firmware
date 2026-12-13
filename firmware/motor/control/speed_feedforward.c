@@ -5,6 +5,11 @@
 #include <stddef.h>
 #include <string.h>
 
+#if defined(__CC_ARM)
+#pragma O2
+#pragma Ospace
+#endif
+
 bool SpeedFeedforward_IsValid(const SpeedFeedforwardConfig *config)
 {
     return config != NULL && isfinite(config->gain_a_per_rad_s2) &&

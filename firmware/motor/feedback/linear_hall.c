@@ -4,6 +4,11 @@
 #include <string.h>
 #include "control_math.h"
 
+#if defined(__CC_ARM)
+#pragma O2
+#pragma Ospace
+#endif
+
 void LinearHall_CalibrationBegin(LinearHallCalibration *cal)
 {
     *cal = (LinearHallCalibration){

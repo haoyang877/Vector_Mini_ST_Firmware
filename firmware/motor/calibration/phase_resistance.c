@@ -1,6 +1,13 @@
 #include "phase_resistance.h"
+#include "board_config.h"
 #include <math.h>
 #include <string.h>
+
+/* 相电阻辨识仅用于产线硬件自检，不在正常快环热区，优先节省 Flash。 */
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
+#pragma O2
+#pragma Ospace
+#endif
 
 #define MAX_TEST_VOLTAGE_V 12.5f
 

@@ -141,6 +141,12 @@ void MotorCalibration_PublishLutFast(MotorCalibration *calibration)
 #endif
 }
 
+/* 停机前台标定发布与保存属于冷路径，AT32 优先节省 Flash；快环步进与 LUT 安装保持原优化。 */
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
+#pragma O2
+#pragma Ospace
+#endif
+
 static void queue_lut_publication(MotorCalibration *calibration, uint32_t epoch)
 {
     if (MOTOR_FIVE_PROTECTIONS_ENABLED &&

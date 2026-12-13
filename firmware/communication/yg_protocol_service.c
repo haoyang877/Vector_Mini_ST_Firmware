@@ -1,6 +1,11 @@
 #include "yg_protocol_internal.h"
 #include <string.h>
 
+#if defined(__CC_ARM)
+#pragma O2
+#pragma Ospace
+#endif
+
 /* 维护服务编解码：硬件自检、标定回读、电机配置与参数命令。 */
 
 typedef struct

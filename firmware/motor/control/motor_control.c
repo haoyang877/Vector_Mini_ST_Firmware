@@ -1,6 +1,7 @@
 #include "motor_control.h"
 #include <float.h>
 #include <math.h>
+#include <string.h>
 
 #include "application_config.h"
 #include "motor_fault.h"
@@ -13,6 +14,13 @@
 
 /* 控制执行核心独占外环状态；调用方传入配置和运行对象，不反查APP生命周期。
  * 调用顺序、数学与故障发布保持原核心合同，不接管功率使能或参数事务。 */
+
+/* 外环与前台轨迹规划在 AT32 使用空间优先；20 kHz 快环 MotorControl_Step 保持 -Otime。 */
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
+#pragma push
+#pragma O2
+#pragma Ospace
+#endif
 
 /* 轴记录生效时沿用更严格的机械速度上限。 */
 static float position_mode_maximum_speed(const MotorConfiguration *configuration)
@@ -187,10 +195,10 @@ static const PositionOtgReference *stop_shaper_sample(const PositionStopShaper *
  * @note 首次从非零速度接管时直接使用 OTG，待静止后建立整形历史。
  *       正常停靠持续输出到所有延迟抽头到达终点，显式停机由原状态机立即接管。
  */
-static void shape_position_stop(PositionStopShaper *shaper,
-                                MotorJointType joint,
-                                bool moving,
-                                PositionOtgReference *reference)
+static __attribute__((noinline)) void shape_position_stop(PositionStopShaper *shaper,
+                                                          MotorJointType joint,
+                                                          bool moving,
+                                                          PositionOtgReference *reference)
 {
     if (!shaper->armed)
     {
@@ -233,17 +241,14 @@ static void shape_position_stop(PositionStopShaper *shaper,
             phase == 0U ? next : stop_shaper_sample(shaper, capacity, delay + 1U, &rest);
 
         /* SRAM 只保留毫秒历史；相邻样本间插值使参考及限值仍以外环节拍连续推进。 */
-        const float raw_vals[3] = {raw.position_rad, raw.speed_rad_s, raw.acceleration_rad_s2};
-        const float prev_vals[3] = {
-            prev->position_rad, prev->speed_rad_s, prev->acceleration_rad_s2};
-        const float next_vals[3] = {
-            next->position_rad, next->speed_rad_s, next->acceleration_rad_s2};
-        float *out_vals[3] = {
-            &reference->position_rad, &reference->speed_rad_s, &reference->acceleration_rad_s2};
+        const float *raw_p = &raw.position_rad;
+        const float *prev_p = &prev->position_rad;
+        const float *next_p = &next->position_rad;
+        float *out_p = &reference->position_rad;
         for (unsigned axis = 0U; axis < 3U; ++axis)
         {
-            *out_vals[axis] += weight * (prev_vals[axis] - raw_vals[axis] +
-                                         fraction * (next_vals[axis] - prev_vals[axis]));
+            out_p[axis] +=
+                weight * (prev_p[axis] - raw_p[axis] + fraction * (next_p[axis] - prev_p[axis]));
         }
     }
 
@@ -286,11 +291,12 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
 {
     PositionOtg *otg = &outer->position_otg;
     const MotorAxisPreset *preset = configuration->preset;
-    PositionCascadeConfig config = {0};
-    config.roll_motion_enabled = preset != NULL && preset->joint == MOTOR_JOINT_ROLL;
+    PositionCascadeConfig *config = &outer->cascade_config;
+    memset(config, 0, sizeof(*config));
+    config->roll_motion_enabled = preset != NULL && preset->joint == MOTOR_JOINT_ROLL;
     /* 位置 PI 与 OTG 同拍推进，周期由位置外环节拍给出。 */
-    config.update_period_s = CASCADE_POSITION_LOOP_TS_S;
-    config.call_divider = 1U;
+    config->update_period_s = CASCADE_POSITION_LOOP_TS_S;
+    config->call_divider = 1U;
     float acceleration = configuration->application.position_acceleration_rad_s2;
     float deceleration = configuration->application.position_deceleration_rad_s2;
     float limit = fminf(acceleration, deceleration);
@@ -315,8 +321,8 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
                               otg,
                               limits,
                               motor->position_target_rad,
-                              config.roll_motion_enabled ? ROLL_PLAN_LEAD_TICKS
-                                                         : POSITION_PLAN_LEAD_TICKS) ||
+                              config->roll_motion_enabled ? ROLL_PLAN_LEAD_TICKS
+                                                          : POSITION_PLAN_LEAD_TICKS) ||
         /* 本拍已检查轴身份、实测位置和最终目标；生成的有限参考还须满足行程边界。 */
         (!motor->host_position_unlimited && configuration->application.axis_profile.magic != 0U &&
          !MotorAxisProfile_TargetWithinBounds(&configuration->application.axis_profile,
@@ -348,39 +354,39 @@ static bool position_mode_update_control(MotorOuterLoop *outer,
         }
     }
 #endif
-    config.target_position = reference->position_rad;
-    config.reference_speed_rad_s = reference->speed_rad_s;
-    config.position_error_window = configuration->application.position_error_window_rad;
-    config.velocity_filter_hz = velocity_filter_hz;
-    config.maximum_speed = limits.speed_rad_s;
-    config.speed_limit_rad_s = limits.speed_rad_s;
-    config.position_kp = configuration->application.cascade_position_kp;
-    config.position_kd = configuration->application.cascade_position_kd;
-    config.speed_kp = configuration->application.speed_kp;
-    config.speed_ki = configuration->application.speed_ki;
-    config.current_limit_a = configuration->application.current_limit_a;
-    if (config.roll_motion_enabled)
+    config->target_position = reference->position_rad;
+    config->reference_speed_rad_s = reference->speed_rad_s;
+    config->position_error_window = configuration->application.position_error_window_rad;
+    config->velocity_filter_hz = velocity_filter_hz;
+    config->maximum_speed = limits.speed_rad_s;
+    config->speed_limit_rad_s = limits.speed_rad_s;
+    config->position_kp = configuration->application.cascade_position_kp;
+    config->position_kd = configuration->application.cascade_position_kd;
+    config->speed_kp = configuration->application.speed_kp;
+    config->speed_ki = configuration->application.speed_ki;
+    config->current_limit_a = configuration->application.current_limit_a;
+    if (config->roll_motion_enabled)
     {
-        config.final_target_rad = motor->position_target_rad;
-        config.reference_acceleration_rad_s2 = otg->reference.acceleration_rad_s2;
-        config.measured_position_q15 = position_q15;
-        config.trajectory_matches_target =
-            otg->has_plan && otg->target_rad == config.final_target_rad;
-        config.velocity_filter_hz = ROLL_POSITION_VELOCITY_FILTER_HZ;
-        config.speed_limit_rad_s = configuration->application.speed_limit_rad_s;
+        config->final_target_rad = motor->position_target_rad;
+        config->reference_acceleration_rad_s2 = otg->reference.acceleration_rad_s2;
+        config->measured_position_q15 = position_q15;
+        config->trajectory_matches_target =
+            otg->has_plan && otg->target_rad == config->final_target_rad;
+        config->velocity_filter_hz = ROLL_POSITION_VELOCITY_FILTER_HZ;
+        config->speed_limit_rad_s = configuration->application.speed_limit_rad_s;
         float torque_per_amp =
             1.5f * configuration->model.motor_pole_pairs * configuration->model.motor_flux_wb;
         if (torque_per_amp > 0.0f && isfinite(torque_per_amp))
         {
-            config.damper_current_a = preset->damper_torque_nm / torque_per_amp;
+            config->damper_current_a = preset->damper_torque_nm / torque_per_amp;
         }
         if (otg->finished && otg->target_rad == motor->position_target_rad)
         {
-            config.hold_confirm_ticks = ROLL_HOLD_CONFIRM_TICKS;
+            config->hold_confirm_ticks = ROLL_HOLD_CONFIRM_TICKS;
         }
     }
     return PositionCascade_UpdateControl(
-        &outer->cascade, &config, position_rad, speed_rad_s, output);
+        &outer->cascade, config, position_rad, speed_rad_s, output);
 }
 
 /* OUTER_RUNTIME_BEGIN
@@ -445,7 +451,7 @@ bool MotorOuterLoop_IsReady(const MotorOuterLoop *outer)
 
 static inline void reset_outer_loop(MotorOuterLoop *outer)
 {
-    outer->position_otg = (PositionOtg){0};
+    memset(&outer->position_otg, 0, sizeof(outer->position_otg));
     outer->plan.state = PLAN_IDLE;
     outer->plan.tick = 0U;
     outer->plan.missed_deadline = false;
@@ -591,6 +597,10 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
     }
 }
 /* OUTER_RUNTIME_END */
+
+#if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
+#pragma pop
+#endif
 
 #if !MOTOR_FIVE_PROTECTIONS_ENABLED
 static inline bool roll_phase_overcurrent_tripped(const MotorConfiguration *configuration,

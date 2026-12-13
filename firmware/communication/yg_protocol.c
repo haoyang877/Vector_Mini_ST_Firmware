@@ -3,6 +3,12 @@
 #include "yg_protocol_frame_codec.h"
 #include <string.h>
 
+/* 前台协议与低优先级 CAN 接收优先节省 Flash，不占用快环热区。 */
+#if defined(__CC_ARM)
+#pragma O2
+#pragma Ospace
+#endif
+
 /* 普通通信核心：CAN 入队、帧编解码、设备查询与命令路由。
  * RX 是中断到前台的单生产者队列；TX 只在前台访问。
  * 电机命令归 yg_protocol_motor.c，维护服务归 yg_protocol_service.c，升级归 yg_protocol_boot.c。 */

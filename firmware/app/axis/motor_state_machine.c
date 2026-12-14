@@ -15,7 +15,18 @@
 #include "phase_resistance.h"
 #include "yg_protocol_common.h"
 
-/* 统一精简单轴状态机：实时启停/故障关相、外环/监督节拍、标定交接与前台准入。 */
+/*
+ * 统一精简单轴状态机（单文件扁平实现，唯一拥有主状态与功率许可）：
+ *   1. 纯状态迁移表与公共准入守卫（NextState / 采样新鲜度 / 模式资格）
+ *   2. 会话收尾与不安全兜底（end_session / stop_on_unsafe）
+ *   3. 20 kHz 快环生命周期（BeginFastTick 启相复核 / FinishFastTick 结果发布）
+ *   4. 外环与监督节拍（BeginOuterTick / FinishOuterTick / SupervisorTick）
+ *   5. 前台运动控制与故障清除（RequestStop / RequestStart / SetTarget / RequestFaultClear）
+ *   6. 标定准入与发布交接（RequestCalibration / CompleteCalibrationPublication）
+ *   7. 运行期/启动健康与输出坐标读取（ReadRuntimeHealth / ReadBootHealth / ReadOutputCoordinates）
+ */
+
+/* ---------- 1. 纯状态迁移表与公共准入守卫 ---------- */
 
 /* AT32F456 链接脚本将这个纯函数单独放入快环 SRAM。 */
 __attribute__((noinline)) MotorState MotorStateMachine_NextState(MotorState state,
@@ -48,6 +59,7 @@ static bool calib_requires_power(MotorCalibrationType kind)
     return kind != MOTOR_CALIBRATION_NONE && kind != MOTOR_CALIBRATION_MECHANICAL_ZERO;
 }
 
+/* 递增会话代际：跳过 0（未授权占位）与 1（保留），自然绕回至 2U。 */
 static void advance_epoch(MotorStateMachine *m)
 {
     if (++m->epoch == 0U)
@@ -150,6 +162,8 @@ static bool position_allowed(const MotorConfiguration *cfg, bool unlimited, floa
                                                        target);
 }
 
+/* ---------- 2. 会话收尾与不安全兜底 ---------- */
+
 static void reset_controllers(MotorStateMachine *m)
 {
     MotorControlState *motor = m->drive.motor;
@@ -195,6 +209,7 @@ static void revoke_and_stop(MotorStateMachine *m)
     clear_mode(m);
 }
 
+/* 统一会话收尾：先撤许可并执行硬关相，再清模式/控制器并推进 epoch，最后在临界区内原子提交终态。 */
 static __attribute__((noinline)) void
 end_session(MotorStateMachine *m, MotorStateEvent event, MotorCalibrationResult cal_result)
 {
@@ -296,6 +311,8 @@ static void stop_on_unsafe(MotorStateMachine *m)
     }
 }
 
+/* ---------- 3. 20 kHz 快环生命周期（ADC ISR 调用） ---------- */
+
 void MotorStateMachine_Init(MotorStateMachine *m, const MotorStateMachineBindings *bindings)
 {
     memset(m, 0, sizeof(*m));
@@ -355,6 +372,7 @@ void MotorStateMachine_BeginFastTick(MotorStateMachine *m)
             meas_ok = measurements_allow_enable(m);
         }
     }
+    /* AT32 开启五项保护时，若瞬态电气/温度未达启相窗但资格有效，保留许可等待后续拍重试。 */
     if (MOTOR_FIVE_PROTECTIONS_ENABLED && permitted && !meas_ok)
     {
         return;
@@ -434,6 +452,8 @@ void MotorStateMachine_FinishFastTick(MotorStateMachine *m, MotorTaskResult outc
     }
     disable_on_fault(m);
 }
+
+/* ---------- 4. 外环与监督节拍（PendSV / 2 kHz 监督中断调用） ---------- */
 
 bool MotorStateMachine_BeginOuterTick(const MotorStateMachine *m, uint32_t *epoch_out)
 {
@@ -523,6 +543,8 @@ void MotorStateMachine_SupervisorTick(MotorStateMachine *m)
     BspSystem_ExitControlCritical(mask);
 }
 
+/* ---------- 5. 前台运动控制与故障清除 ---------- */
+
 void MotorStateMachine_RequestStop(MotorStateMachine *m)
 {
     uint32_t mask = BspSystem_EnterControlCritical();
@@ -607,6 +629,7 @@ static bool dq_ok(float d, float q, float lim)
     return isfinite(d) && isfinite(q) && lim > 0.0f && d * d + q * q <= lim * lim;
 }
 
+/* 7 字段允许掩码（依次对应 position/speed/Id/Iq/Vd/Vq/frequency），拒绝模式外非零字段与 NaN。 */
 static bool target_fields_valid(const MotorTarget *t)
 {
     static const uint8_t kAllowed[7] = {
@@ -764,6 +787,8 @@ MotorControlResult MotorStateMachine_RequestFaultClear(MotorStateMachine *m)
     return res;
 }
 
+/* ---------- 6. 标定准入与发布交接 ---------- */
+
 MotorControlResult MotorStateMachine_RequestCalibration(MotorStateMachine *m,
                                                         MotorCalibrationType kind)
 {
@@ -872,6 +897,8 @@ void MotorStateMachine_CompleteCalibrationPublication(MotorStateMachine *m,
         disable_on_fault(m);
     }
 }
+
+/* ---------- 7. 运行期/启动健康与输出坐标读取 ---------- */
 
 bool MotorStateMachine_ArePhasesDisabled(const MotorStateMachine *m)
 {

@@ -57,6 +57,7 @@ bool PositionCascade_UpdateControl(PositionCascadeState *s,
     s->prev_hold_ticks = c->hold_confirm_ticks;
     s->prev_target_rad = c->target_position;
 
+    /* ---------- 阶段 1：速度反馈低通滤波与位置 P-D 外环 ---------- */
     float speed_fb = measured_speed;
     if (c->velocity_filter_hz > 0.0f)
     {
@@ -68,6 +69,7 @@ bool PositionCascade_UpdateControl(PositionCascadeState *s,
     float v_cmd = clamp_sym(
         c->reference_speed_rad_s + c->position_kp * error_rad - c->position_kd * speed_fb, v_limit);
 
+    /* ---------- 阶段 2：到位保持状态机（MOVE -> SETTLE -> HOLD，带迟滞退出） ---------- */
     bool in_win = fabsf(error_rad) <= c->position_error_window &&
                   fabsf(speed_fb) <= POSITION_TARGET_REACHED_SPEED_RAD_S;
     if (!reset_hold)
@@ -99,6 +101,8 @@ bool PositionCascade_UpdateControl(PositionCascadeState *s,
         }
     }
 
+    /* ---------- 阶段 3：摩擦前馈与惯量前馈（统一共享 current_limit_a 预算） ---------- */
+    /* 优先按参考速度方向施加库仑摩擦补偿；低速起步期改按位置误差死区斜坡激活，并做不对称斜率限幅防抖动。 */
     float budget = c->current_limit_a;
     float target_fric = 0.0f;
     if (c->friction_current_a > 0.0f && s->hold_phase != POSITION_CASCADE_HOLD)
@@ -133,9 +137,11 @@ bool PositionCascade_UpdateControl(PositionCascadeState *s,
             : clamp_sym(c->inertia_gain_a_per_rad_s2 * c->reference_acceleration_rad_s2,
                         fmaxf(0.0f, budget - fabsf(s->friction_feedforward_a)));
 
+    /* ---------- 阶段 4：速度 PI 闭环（在扣除前馈后的剩余电流预算内抗饱和）与输出 ---------- */
     float ff_a = clamp_sym(s->friction_feedforward_a + s->inertia_feedforward_a, budget);
     PiController *pi = &s->speed_controller;
     float kp_a = c->speed_kp * budget;
+    /* HOLD 保持态冻结积分增益，防止静摩擦区内积分持续爬升导致微幅极限环。 */
     float ki_a = s->hold_phase == POSITION_CASCADE_HOLD ? 0.0f : c->speed_ki * budget;
     if (!isfinite(kp_a) || !isfinite(ki_a))
     {

@@ -432,6 +432,7 @@ void ParameterRecord_Download(const void *record,
                               uint32_t size_bytes,
                               MotorConfiguration *configuration)
 {
+    /* ---------- 1. 校验魔数、schema14 版本、CRC32 与基础标量合法性 ---------- */
     const InterfaceParam *param = record;
     if (record == NULL || size_bytes < offsetof(InterfaceParam, magic_word) + sizeof(uint32_t))
     {
@@ -467,6 +468,7 @@ void ParameterRecord_Download(const void *record,
         (void)fail_default(configuration, MOTOR_CONFIGURATION_CORRUPT);
         return;
     }
+    /* ---------- 2. 匹配轴预设并恢复轴记录（AT32 强制产品节点一致性，G431 兼容 AXS1/AXS2 rev1） ---------- */
     MotorModelConfig *model = &configuration->model;
     MotorApplicationConfig *app = &configuration->application;
     EncoderCalibration *enc = &configuration->device.encoder;
@@ -516,6 +518,7 @@ void ParameterRecord_Download(const void *record,
            param->encoder_linearization_lut_q15,
            sizeof(enc->linearization_lut_q15));
 
+    /* ---------- 3. 按当前采样电阻核对电流限值与电流环 PI（阻值不匹配时回退默认并取消确认） ---------- */
     bool shunt_ok = param->current_sense_shunt_milliohm == CURRENT_SENSE_SHUNT_MILLIOHM;
     model->calibration_current_a = shunt_ok
                                        ? clamp_or_default(param->calibration_current_a,
@@ -553,6 +556,7 @@ void ParameterRecord_Download(const void *record,
         model->iq_ki = param->iq_ki;
     }
 
+    /* ---------- 4. 速度与位置外环限幅，并对 Roll/Wheel 早期固件默认增益做无感迁移 ---------- */
     bool restore_geared_speed =
         preset != NULL && (preset->joint == MOTOR_JOINT_PITCH || preset->joint == MOTOR_JOINT_YAW);
     float raw_ceiling =
@@ -583,6 +587,7 @@ void ParameterRecord_Download(const void *record,
         param->cascade_pos_kp, CASCADE_POSITION_KP_MAX_PER_S, PARAM_APP_CASCADE_POSITION_KP, true);
     app->cascade_position_kd = clamp_or_default(
         param->cascade_pos_kd, CASCADE_POSITION_KD_MAX, PARAM_APP_CASCADE_POSITION_KD, true);
+    /* 兼容早期产线标定记录：旧 Roll 默认增益与旧 Wheel 零位置增益自动升级至现行产品基线。 */
     if (preset->joint == MOTOR_JOINT_ROLL)
     {
         if ((app->speed_kp == 0.05f && app->speed_ki == 0.5f) ||

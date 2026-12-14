@@ -256,6 +256,48 @@ static float speed_ceiling(const MotorConfiguration *configuration)
     return limit;
 }
 
+/* 处理 U32 类型的 CAN 波特率（0x71）、配置确认（0x4D）与速度前馈总开关（0x68）。 */
+static ParameterStatus apply_u32_parameter(MotorConfiguration *configuration,
+                                           uint8_t parameter_id,
+                                           uint8_t value_type,
+                                           uint32_t raw_value)
+{
+    if (value_type != PARAMETER_VALUE_U32)
+    {
+        return PARAMETER_BAD_FIELD;
+    }
+#if BSP_ENABLED_CAN_BITRATE_CONFIG
+    if (parameter_id == CAN_BITRATE_PARAMETER_ID)
+    {
+        uint8_t profile = CanBitrate_Profile(raw_value);
+        if (profile == UINT8_MAX)
+        {
+            return PARAMETER_OUT_OF_RANGE;
+        }
+        configuration->device.can_bitrate_profile = profile;
+        return PARAMETER_OK;
+    }
+#endif
+    bool enable = raw_value == 1U;
+    bool valid = parameter_id == 0x4DU
+                     ? (!enable || ParameterValue_ConfigurationValid(configuration))
+                     : SpeedFeedforward_IsValid(&configuration->application.speed_feedforward);
+    if (raw_value > 1U || !valid)
+    {
+        return PARAMETER_OUT_OF_RANGE;
+    }
+    if (parameter_id == 0x4DU)
+    {
+        configuration->configuration_confirmed = enable;
+        configuration->configuration_source = MOTOR_CONFIGURATION_ACTIVE;
+    }
+    else
+    {
+        configuration->application.speed_feedforward.enabled = enable;
+    }
+    return PARAMETER_OK;
+}
+
 ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
                                      uint8_t parameter_id,
                                      uint8_t value_type,
@@ -265,47 +307,16 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
     {
         return PARAMETER_BAD_FIELD;
     }
+    /* 路径 1：U32 特殊开关与波特率参数。 */
     if ((BSP_ENABLED_CAN_BITRATE_CONFIG && parameter_id == CAN_BITRATE_PARAMETER_ID) ||
         parameter_id == 0x4DU || parameter_id == 0x68U)
     {
-        if (value_type != PARAMETER_VALUE_U32)
-        {
-            return PARAMETER_BAD_FIELD;
-        }
-#if BSP_ENABLED_CAN_BITRATE_CONFIG
-        if (parameter_id == CAN_BITRATE_PARAMETER_ID)
-        {
-            uint8_t profile = CanBitrate_Profile(raw_value);
-            if (profile == UINT8_MAX)
-            {
-                return PARAMETER_OUT_OF_RANGE;
-            }
-            configuration->device.can_bitrate_profile = profile;
-            return PARAMETER_OK;
-        }
-#endif
-        bool enable = raw_value == 1U;
-        bool valid = parameter_id == 0x4DU
-                         ? (!enable || ParameterValue_ConfigurationValid(configuration))
-                         : SpeedFeedforward_IsValid(&configuration->application.speed_feedforward);
-        if (raw_value > 1U || !valid)
-        {
-            return PARAMETER_OUT_OF_RANGE;
-        }
-        if (parameter_id == 0x4DU)
-        {
-            configuration->configuration_confirmed = enable;
-            configuration->configuration_source = MOTOR_CONFIGURATION_ACTIVE;
-        }
-        else
-        {
-            configuration->application.speed_feedforward.enabled = enable;
-        }
-        return PARAMETER_OK;
+        return apply_u32_parameter(configuration, parameter_id, value_type, raw_value);
     }
     const ScalarField *field = find_field(parameter_id);
     if (field == NULL)
     {
+        /* 可读但不在可写标量表中的 ID（如节点号/极对数）统一返回 DENIED，未定义 ID 返回 UNSUPPORTED。 */
         uint8_t dummy_type;
         uint32_t dummy_value;
         return ParameterValue_Read(configuration, parameter_id, &dummy_type, &dummy_value) ==
@@ -325,6 +336,8 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
     memcpy(&signed_raw, &raw_value, sizeof(signed_raw));
     float si = (float)signed_raw / (float)s_scales[field->scale_index];
     uint8_t bound = field->rule >> 4U;
+
+    /* 路径 2：速度前馈参数需在候选副本上整体通过交叉校验，避免半更新破坏一致性。 */
     if (bound == FIELD_BOUND_FF)
     {
         SpeedFeedforwardConfig candidate = configuration->application.speed_feedforward;
@@ -337,6 +350,8 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
         configuration->application.speed_feedforward = candidate;
         return PARAMETER_OK;
     }
+
+    /* 路径 3：按规则表解析动态上限并提交标量浮点字段。 */
     float hi = 0.0f;
     bool strict_pos = true;
     switch (bound)
@@ -356,6 +371,7 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
                  : (bound == FIELD_BOUND_ACCEL
                         ? configuration->preset->control->acceleration_rad_s2
                         : configuration->preset->control->deceleration_rad_s2);
+        /* 按 mrad/s² 整数四舍五入上限精确判界，允许回写读回的取整上限（如 Roll 3142），同时严格拒绝 +1 越界。 */
         if (signed_raw <= 0 || hi <= 0.0f || signed_raw > Math_RoundInt(hi * 1000.0f))
         {
             return PARAMETER_OUT_OF_RANGE;

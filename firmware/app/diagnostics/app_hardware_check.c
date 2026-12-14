@@ -58,6 +58,8 @@ enum
 #define HW_HALL_RAW_MIN 95U
 #define HW_HALL_RAW_MAX 4000U
 
+/* ---------- 1. 静态噪声（锚点方差）与角度单调行程统计 ---------- */
+/* 以首样本作零点锚点做 float32 累加，消除大偏置下 sum(x^2) 灾难性消减。 */
 static void accumulate_noise(HardwareCheckNoiseWindow *w, float centered_q4, bool first)
 {
     if (first)
@@ -113,113 +115,82 @@ bool AppHardwareCheck_IsCapturing(const AppHardwareCheck *check)
     return check != NULL && check->capturing;
 }
 
-void AppHardwareCheck_CaptureFast(AppHardwareCheck *check)
+/* ---------- 2. 20 kHz 快环采样捕获（静态 100 ms 并行窗口 + 动态正反转验证） ---------- */
+static void capture_static_tick(
+    HardwareCheckState *s, uint32_t frame, const uint16_t hall_raw[2], uint32_t epoch, bool powered)
 {
     static const BspAdcChannel s_cur_ch[4] = {BSP_ADC_PHASE_CURRENT_A,
                                               BSP_ADC_PHASE_CURRENT_B,
                                               BSP_ADC_PHASE_CURRENT_C,
                                               BSP_ADC_BUS_CURRENT};
-    MotorAxis *axis = check->axis;
-    HardwareCheckState *s = check->state;
-    uint8_t stage = check->report.stage;
-    if (s->fast_abort || s->drive_done)
+    if (s->static_done)
     {
         return;
     }
-    uint32_t frame = BspEncoder_ReadCompletedFrame();
-    float vbus = axis->foc.bus_voltage_filtered_v;
-    bool supply_ok = vbus >= HW_BUS_MIN_V && vbus <= HW_BUS_MAX_V;
-    if (!supply_ok)
+    if (powered || epoch != s->base_epoch)
     {
-        s->vbus_fail = true;
-    }
-    uint32_t epoch = axis->state_machine.epoch;
-    bool powered = !axis->hardware->power.phases_disabled();
-    uint16_t hall_raw[2] = {0U, 0U};
-#if BSP_ENABLED_LINEAR_HALL
-    if (s->hall_installed)
-    {
-        uint8_t slot = axis->hall_published_slot;
-        hall_raw[0] = axis->hall_samples[slot].sin_counts;
-        hall_raw[1] = axis->hall_samples[slot].cos_counts;
-    }
-#endif
-    if (stage == STAGE_STATIC)
-    {
-        if (s->static_done)
-        {
-            return;
-        }
-        if (powered || epoch != s->base_epoch)
-        {
-            s->fast_abort = true;
-            return;
-        }
-        bool first = s->static_samples == 0U;
-        for (unsigned i = 0U; i < 4U; ++i)
-        {
-            accumulate_noise(
-                &s->noise[i], 4.0f * BspAdc_ReadRawChannel(s_cur_ch[i]) - 8192.0f, first);
-        }
-        if (!BspEncoder_FrameValid(frame))
-        {
-            s->rotor_static_fail = true;
-        }
-        if (frame != 0U)
-        {
-            s->seen_frame = true;
-        }
-        int32_t angle = (int32_t)(frame >> 11U);
-        if (!first)
-        {
-            int32_t d = angle - s->last_rotor;
-            d += d > HW_ROTOR_COUNTS / 2 ? -HW_ROTOR_COUNTS
-                                         : (d < -HW_ROTOR_COUNTS / 2 ? HW_ROTOR_COUNTS : 0);
-            s->rotor_travel += d;
-            if (s->rotor_travel < s->rotor_min)
-            {
-                s->rotor_min = s->rotor_travel;
-            }
-            if (s->rotor_travel > s->rotor_max)
-            {
-                s->rotor_max = s->rotor_travel;
-            }
-        }
-        s->last_rotor = angle;
-        if (s->hall_installed)
-        {
-            for (unsigned i = 0U; i < 2U; ++i)
-            {
-                accumulate_noise(&s->noise[4U + i], 4.0f * ((float)hall_raw[i] - 2048.0f), first);
-            }
-            if (s->hall_calibrated && s->static_samples % (FOC_FREQ / 1000U) == 0U)
-            {
-                track_angle(&s->hall_rest, hall_turns(s, hall_raw[0], hall_raw[1]));
-            }
-        }
-        if (++s->static_samples >= HW_STATIC_SAMPLES)
-        {
-            s->static_done = true;
-        }
-        return;
-    }
-
-    if (!supply_ok || axis->motor.fault_code != MOTOR_FAULT_NONE)
-    {
-        if (stage == STAGE_DRIVING && !BspEncoder_FrameValid(frame))
-        {
-            check->report.items[ITEM_ROTOR_DRIVE] = RESULT_FAIL;
-        }
         s->fast_abort = true;
         return;
     }
-    if (stage == STAGE_RESISTANCE)
+    bool first = s->static_samples == 0U;
+    for (unsigned i = 0U; i < 4U; ++i)
     {
-        return;
+        accumulate_noise(&s->noise[i], 4.0f * BspAdc_ReadRawChannel(s_cur_ch[i]) - 8192.0f, first);
     }
+    if (!BspEncoder_FrameValid(frame))
+    {
+        s->rotor_static_fail = true;
+    }
+    if (frame != 0U)
+    {
+        s->seen_frame = true;
+    }
+    int32_t angle = (int32_t)(frame >> 11U);
+    if (!first)
+    {
+        int32_t delta = angle - s->last_rotor;
+        delta += delta > HW_ROTOR_COUNTS / 2 ? -HW_ROTOR_COUNTS
+                                             : (delta < -HW_ROTOR_COUNTS / 2 ? HW_ROTOR_COUNTS : 0);
+        s->rotor_travel += delta;
+        if (s->rotor_travel < s->rotor_min)
+        {
+            s->rotor_min = s->rotor_travel;
+        }
+        if (s->rotor_travel > s->rotor_max)
+        {
+            s->rotor_max = s->rotor_travel;
+        }
+    }
+    s->last_rotor = angle;
+    if (s->hall_installed)
+    {
+        for (unsigned i = 0U; i < 2U; ++i)
+        {
+            accumulate_noise(&s->noise[4U + i], 4.0f * ((float)hall_raw[i] - 2048.0f), first);
+        }
+        if (s->hall_calibrated && s->static_samples % (FOC_FREQ / 1000U) == 0U)
+        {
+            track_angle(&s->hall_rest, hall_turns(s, hall_raw[0], hall_raw[1]));
+        }
+    }
+    if (++s->static_samples >= HW_STATIC_SAMPLES)
+    {
+        s->static_done = true;
+    }
+}
+
+/* 追踪 ARMED -> DRIVING 状态与正反两段开环电流激励，要求双方向采样均达 150 ms 后正常停机。 */
+static void capture_drive_tick(AppHardwareCheck *check,
+                               uint32_t frame,
+                               const uint16_t hall_raw[2],
+                               uint32_t epoch,
+                               bool powered)
+{
+    MotorAxis *axis = check->axis;
+    HardwareCheckState *s = check->state;
     bool open_cur = axis->motor.control_mode == MOTOR_CONTROL_OPEN_CURRENT &&
                     axis->state_machine.motion_lease_active;
-    if (stage == STAGE_ARMED)
+    if (check->report.stage == STAGE_ARMED)
     {
         if (!powered)
         {
@@ -258,6 +229,7 @@ void AppHardwareCheck_CaptureFast(AppHardwareCheck *check)
         s->fast_abort = true;
         return;
     }
+
     if (!BspEncoder_FrameValid(frame))
     {
         check->report.items[ITEM_ROTOR_DRIVE] = RESULT_FAIL;
@@ -306,6 +278,56 @@ void AppHardwareCheck_CaptureFast(AppHardwareCheck *check)
         track_angle(&s->legs[s->leg][1], hall);
     }
 }
+
+void AppHardwareCheck_CaptureFast(AppHardwareCheck *check)
+{
+    MotorAxis *axis = check->axis;
+    HardwareCheckState *s = check->state;
+    uint8_t stage = check->report.stage;
+    if (s->fast_abort || s->drive_done)
+    {
+        return;
+    }
+    uint32_t frame = BspEncoder_ReadCompletedFrame();
+    float vbus = axis->foc.bus_voltage_filtered_v;
+    bool supply_ok = vbus >= HW_BUS_MIN_V && vbus <= HW_BUS_MAX_V;
+    if (!supply_ok)
+    {
+        s->vbus_fail = true;
+    }
+    uint32_t epoch = axis->state_machine.epoch;
+    bool powered = !axis->hardware->power.phases_disabled();
+    uint16_t hall_raw[2] = {0U, 0U};
+#if BSP_ENABLED_LINEAR_HALL
+    if (s->hall_installed)
+    {
+        uint8_t slot = axis->hall_published_slot;
+        hall_raw[0] = axis->hall_samples[slot].sin_counts;
+        hall_raw[1] = axis->hall_samples[slot].cos_counts;
+    }
+#endif
+    if (stage == STAGE_STATIC)
+    {
+        capture_static_tick(s, frame, hall_raw, epoch, powered);
+        return;
+    }
+    if (!supply_ok || axis->motor.fault_code != MOTOR_FAULT_NONE)
+    {
+        if (stage == STAGE_DRIVING && !BspEncoder_FrameValid(frame))
+        {
+            check->report.items[ITEM_ROTOR_DRIVE] = RESULT_FAIL;
+        }
+        s->fast_abort = true;
+        return;
+    }
+    if (stage == STAGE_RESISTANCE)
+    {
+        return;
+    }
+    capture_drive_tick(check, frame, hall_raw, epoch, powered);
+}
+
+/* ---------- 3. 前台协议入口（Type 127）与阶段结算 ---------- */
 
 #if defined(__CC_ARM)
 #pragma O2

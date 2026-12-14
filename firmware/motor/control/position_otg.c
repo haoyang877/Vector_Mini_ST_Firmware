@@ -10,6 +10,7 @@ static float clampf(float x, float lo, float hi)
     return x < lo ? lo : (x > hi ? hi : x);
 }
 
+/* 计算本拍采用下一拍加速度 an 后，按最大加加速度 j 与最大加速度 am 刹停至零速的最终位移偏移。 */
 static float
 stop_after_step(float p, float v, float a, float an, float dt, const PositionOtgLimits *lim)
 {
@@ -25,6 +26,7 @@ stop_after_step(float p, float v, float a, float an, float dt, const PositionOtg
     return pn + dp0 + 0.5f * v0 * tb;
 }
 
+/* 给定距速度上限的余量 margin，求满足下拍及后续加加速度受限减速时不超速的最大允许加速度。 */
 static float accel_limit_for_speed(float margin, float snap_a, float j, float dt)
 {
     if (margin <= 0.0f)
@@ -45,6 +47,7 @@ static void step_once(PositionOtg *otg, float dt)
     float vm = lim->speed_rad_s, am = lim->acceleration_rad_s2, j = lim->jerk_rad_s3;
     float snap_a = j * dt;
 
+    /* 1. 到位吸附：当位置、速度、加速度均已落入单拍加加速度可控窗口内，直接锁零避免数值残余振荡。 */
     if (fabsf(a) <= snap_a && fabsf(v + a * dt) <= 0.5f * snap_a * dt + 1.5e-7f &&
         fabsf(p) <= fmaxf(4.0f * snap_a * dt * dt, 1.0e-6f))
     {
@@ -55,12 +58,13 @@ static void step_once(PositionOtg *otg, float dt)
         return;
     }
 
+    /* 2. 计算本拍加速度可行区间 [a_lo, a_hi]（同时受加加速度、加速度幅值与速度包络约束）。 */
     float a_min = fmaxf(-am, a - snap_a);
     float a_max = fminf(am, a + snap_a);
     float a_hi = clampf(accel_limit_for_speed(vm - v - 0.5f * a * dt, snap_a, j, dt), a_min, a_max);
     float a_lo = clampf(-accel_limit_for_speed(vm + v + 0.5f * a * dt, snap_a, j, dt), a_min, a_hi);
 
-    /* 优先取饱和端点（零二分漂移且 O(1) 极快），仅在过零区间二分求精确切换点。 */
+    /* 3. 优先取饱和端点（零二分漂移且 O(1) 极快），仅在制动终点过零区间用 10 次二分求精确切换点。 */
     float an = a_hi;
     if (stop_after_step(p, v, a, a_hi, dt, lim) >= 0.0f)
     {
@@ -86,6 +90,7 @@ static void step_once(PositionOtg *otg, float dt)
             an = 0.5f * (lo + hi);
         }
     }
+    /* 4. 巡航吸附与 Kahan 补偿积分：消除高速巡航末拍加速度毛刺及 4 kHz 长时间单精度位置漂移。 */
     float vn = clampf(v + 0.5f * (a + an) * dt, -vm, vm);
     if (fabsf(a) <= snap_a)
     {

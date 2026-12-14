@@ -179,10 +179,10 @@ ParameterStatus ParameterValue_Read(const MotorConfiguration *configuration,
     const ScalarField *field = find_field(parameter_id);
     if (field != NULL)
     {
-        float si;
-        memcpy(&si, (const uint8_t *)configuration + field->offset, sizeof(si));
+        float scaled_value;
+        memcpy(&scaled_value, (const uint8_t *)configuration + field->offset, sizeof(scaled_value));
         *value_type = PARAMETER_VALUE_I32;
-        return encode_float(si, s_scales[field->scale_index], raw_value);
+        return encode_float(scaled_value, s_scales[field->scale_index], raw_value);
     }
     *value_type = PARAMETER_VALUE_U32;
     switch (parameter_id)
@@ -334,15 +334,16 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
     }
     int32_t signed_raw;
     memcpy(&signed_raw, &raw_value, sizeof(signed_raw));
-    float si = (float)signed_raw / (float)s_scales[field->scale_index];
+    float scaled_value = (float)signed_raw / (float)s_scales[field->scale_index];
     uint8_t bound = field->rule >> 4U;
 
     /* 路径 2：速度前馈参数需在候选副本上整体通过交叉校验，避免半更新破坏一致性。 */
     if (bound == FIELD_BOUND_FF)
     {
         SpeedFeedforwardConfig candidate = configuration->application.speed_feedforward;
-        size_t off = field->offset - offsetof(MotorConfiguration, application.speed_feedforward);
-        memcpy((uint8_t *)&candidate + off, &si, sizeof(si));
+        size_t member_offset =
+            field->offset - offsetof(MotorConfiguration, application.speed_feedforward);
+        memcpy((uint8_t *)&candidate + member_offset, &scaled_value, sizeof(scaled_value));
         if (!SpeedFeedforward_IsValid(&candidate))
         {
             return PARAMETER_OUT_OF_RANGE;
@@ -352,8 +353,8 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
     }
 
     /* 路径 3：按规则表解析动态上限并提交标量浮点字段。 */
-    float hi = 0.0f;
-    bool strict_pos = true;
+    float upper_limit = 0.0f;
+    bool strictly_positive = true;
     switch (bound)
     {
     case FIELD_BOUND_PI_KP:
@@ -361,56 +362,60 @@ ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
     case FIELD_BOUND_SPEED_KI:
     case FIELD_BOUND_POS_KP:
     case FIELD_BOUND_POS_KD:
-        hi = s_gain_max[bound];
-        strict_pos = false;
+        upper_limit = s_gain_max[bound];
+        strictly_positive = false;
         break;
     case FIELD_BOUND_ACCEL:
     case FIELD_BOUND_DECEL:
-        hi = configuration->preset == NULL
-                 ? PARAM_APP_POSITION_ACCEL_MAX_RAD_S2
-                 : (bound == FIELD_BOUND_ACCEL
-                        ? configuration->preset->control->acceleration_rad_s2
-                        : configuration->preset->control->deceleration_rad_s2);
+        upper_limit = configuration->preset == NULL
+                          ? PARAM_APP_POSITION_ACCEL_MAX_RAD_S2
+                          : (bound == FIELD_BOUND_ACCEL
+                                 ? configuration->preset->control->acceleration_rad_s2
+                                 : configuration->preset->control->deceleration_rad_s2);
         /* 按 mrad/s² 整数四舍五入上限精确判界，允许回写读回的取整上限（如 Roll 3142），同时严格拒绝 +1 越界。 */
-        if (signed_raw <= 0 || hi <= 0.0f || signed_raw > Math_RoundInt(hi * 1000.0f))
+        if (signed_raw <= 0 || upper_limit <= 0.0f ||
+            signed_raw > Math_RoundInt(upper_limit * 1000.0f))
         {
             return PARAMETER_OUT_OF_RANGE;
         }
-        si = fminf(si, hi);
+        scaled_value = fminf(scaled_value, upper_limit);
         break;
     case FIELD_BOUND_SPEED:
-        hi = speed_ceiling(configuration);
+        upper_limit = speed_ceiling(configuration);
         break;
     case FIELD_BOUND_CURRENT:
-        hi = CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A;
+        upper_limit = CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A;
         if (configuration->preset != NULL)
         {
-            hi = fminf(hi, configuration->preset->control->maximum_current_a);
+            upper_limit = fminf(upper_limit, configuration->preset->control->maximum_current_a);
         }
         break;
     case FIELD_BOUND_POS_SPEED:
-        hi = fminf(configuration->application.speed_limit_rad_s, speed_ceiling(configuration));
+        upper_limit =
+            fminf(configuration->application.speed_limit_rad_s, speed_ceiling(configuration));
         if (configuration->application.axis_profile.magic != 0U)
         {
-            hi = fminf(hi, configuration->application.axis_profile.maximum_speed_rad_s);
+            upper_limit =
+                fminf(upper_limit, configuration->application.axis_profile.maximum_speed_rad_s);
         }
         if (configuration->preset == NULL)
         {
-            hi = fminf(hi, PARAM_APP_POSITION_RESTORE_SPEED_MAX_RAD_S);
+            upper_limit = fminf(upper_limit, PARAM_APP_POSITION_RESTORE_SPEED_MAX_RAD_S);
         }
         break;
     default:
         return PARAMETER_DENIED;
     }
-    if ((strict_pos ? si <= 0.0f : si < 0.0f) || si > hi)
+    if ((strictly_positive ? scaled_value <= 0.0f : scaled_value < 0.0f) ||
+        scaled_value > upper_limit)
     {
         return PARAMETER_OUT_OF_RANGE;
     }
-    memcpy((uint8_t *)configuration + field->offset, &si, sizeof(si));
+    memcpy((uint8_t *)configuration + field->offset, &scaled_value, sizeof(scaled_value));
     if (bound == FIELD_BOUND_SPEED)
     {
         configuration->application.position_maximum_speed_rad_s =
-            fminf(configuration->application.position_maximum_speed_rad_s, si);
+            fminf(configuration->application.position_maximum_speed_rad_s, scaled_value);
     }
     return PARAMETER_OK;
 }

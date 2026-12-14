@@ -60,54 +60,58 @@ enum
 
 /* ---------- 1. 静态噪声（锚点方差）与角度单调行程统计 ---------- */
 /* 以首样本作零点锚点做 float32 累加，消除大偏置下 sum(x^2) 灾难性消减。 */
-static void accumulate_noise(HardwareCheckNoiseWindow *w, float centered_q4, bool first)
+static void accumulate_noise(HardwareCheckNoiseWindow *window, float centered_q4, bool first_sample)
 {
-    if (first)
+    if (first_sample)
     {
-        w->anchor = centered_q4;
+        window->anchor = centered_q4;
     }
-    float x = centered_q4 - w->anchor;
-    w->sum += x;
-    w->squares += x * x;
+    float delta = centered_q4 - window->anchor;
+    window->sum += delta;
+    window->squares += delta * delta;
 }
 
-static bool noise_passes(const HardwareCheckNoiseWindow *w, float rms_limit, bool check_bias)
+static bool
+noise_passes(const HardwareCheckNoiseWindow *window, float rms_limit_counts, bool check_bias)
 {
-    float avg = w->sum / (float)HW_STATIC_SAMPLES;
-    float rms = 0.25f * sqrtf(fmaxf(0.0f, w->squares / (float)HW_STATIC_SAMPLES - avg * avg));
-    return rms < rms_limit && (!check_bias || fabsf(0.25f * (w->anchor + avg)) <
-                                                  (float)CHECK_DEFAULT_CURRENT_BIAS_COUNTS);
+    float average = window->sum / (float)HW_STATIC_SAMPLES;
+    float rms_counts =
+        0.25f * sqrtf(fmaxf(0.0f, window->squares / (float)HW_STATIC_SAMPLES - average * average));
+    return rms_counts < rms_limit_counts &&
+           (!check_bias ||
+            fabsf(0.25f * (window->anchor + average)) < (float)CHECK_DEFAULT_CURRENT_BIAS_COUNTS);
 }
 
-static void track_angle(HardwareCheckAngleTrack *t, float turns)
+static void track_angle(HardwareCheckAngleTrack *track, float angle_turns)
 {
-    if (!isfinite(turns))
+    if (!isfinite(angle_turns))
     {
         return;
     }
-    if (t->samples != 0U)
+    if (track->samples != 0U)
     {
-        float d = turns - t->last_turns;
-        d += d > 0.5f ? -1.0f : (d < -0.5f ? 1.0f : 0.0f);
-        t->travel_turns += d;
-        t->backward_turns = fmaxf(t->backward_turns, t->max_turns - t->travel_turns);
-        t->forward_turns = fmaxf(t->forward_turns, t->travel_turns - t->min_turns);
-        t->min_turns = fminf(t->min_turns, t->travel_turns);
-        t->max_turns = fmaxf(t->max_turns, t->travel_turns);
+        float delta_turns = angle_turns - track->last_turns;
+        delta_turns += delta_turns > 0.5f ? -1.0f : (delta_turns < -0.5f ? 1.0f : 0.0f);
+        track->travel_turns += delta_turns;
+        track->backward_turns =
+            fmaxf(track->backward_turns, track->max_turns - track->travel_turns);
+        track->forward_turns = fmaxf(track->forward_turns, track->travel_turns - track->min_turns);
+        track->min_turns = fminf(track->min_turns, track->travel_turns);
+        track->max_turns = fmaxf(track->max_turns, track->travel_turns);
     }
-    ++t->samples;
-    t->last_turns = turns;
+    ++track->samples;
+    track->last_turns = angle_turns;
 }
 
-static float hall_turns(HardwareCheckState *s, uint16_t sin_raw, uint16_t cos_raw)
+static float hall_turns(HardwareCheckState *state, uint16_t sin_counts, uint16_t cos_counts)
 {
-    LinearHall_Update(&s->hall, (float)sin_raw, (float)cos_raw);
-    if (!isfinite(s->hall.val.sin_cal) || !isfinite(s->hall.val.cos_cal) ||
-        (s->hall.val.sin_cal == 0.0f && s->hall.val.cos_cal == 0.0f))
+    LinearHall_Update(&state->hall, (float)sin_counts, (float)cos_counts);
+    if (!isfinite(state->hall.val.sin_cal) || !isfinite(state->hall.val.cos_cal) ||
+        (state->hall.val.sin_cal == 0.0f && state->hall.val.cos_cal == 0.0f))
     {
         return NAN;
     }
-    return s->hall.val.angle_rad * (1.0f / HW_TWO_PI_F);
+    return state->hall.val.angle_rad * (1.0f / HW_TWO_PI_F);
 }
 
 bool AppHardwareCheck_IsCapturing(const AppHardwareCheck *check)
@@ -116,215 +120,226 @@ bool AppHardwareCheck_IsCapturing(const AppHardwareCheck *check)
 }
 
 /* ---------- 2. 20 kHz 快环采样捕获（静态 100 ms 并行窗口 + 动态正反转验证） ---------- */
-static void capture_static_tick(
-    HardwareCheckState *s, uint32_t frame, const uint16_t hall_raw[2], uint32_t epoch, bool powered)
+static void capture_static_tick(HardwareCheckState *state,
+                                uint32_t encoder_frame,
+                                const uint16_t hall_raw_counts[2],
+                                uint32_t epoch,
+                                bool powered)
 {
-    static const BspAdcChannel s_cur_ch[4] = {BSP_ADC_PHASE_CURRENT_A,
-                                              BSP_ADC_PHASE_CURRENT_B,
-                                              BSP_ADC_PHASE_CURRENT_C,
-                                              BSP_ADC_BUS_CURRENT};
-    if (s->static_done)
+    static const BspAdcChannel s_current_channels[4] = {BSP_ADC_PHASE_CURRENT_A,
+                                                        BSP_ADC_PHASE_CURRENT_B,
+                                                        BSP_ADC_PHASE_CURRENT_C,
+                                                        BSP_ADC_BUS_CURRENT};
+    if (state->static_done)
     {
         return;
     }
-    if (powered || epoch != s->base_epoch)
+    if (powered || epoch != state->base_epoch)
     {
-        s->fast_abort = true;
+        state->fast_abort = true;
         return;
     }
-    bool first = s->static_samples == 0U;
-    for (unsigned i = 0U; i < 4U; ++i)
+    bool first_sample = state->static_samples == 0U;
+    for (unsigned channel = 0U; channel < 4U; ++channel)
     {
-        accumulate_noise(&s->noise[i], 4.0f * BspAdc_ReadRawChannel(s_cur_ch[i]) - 8192.0f, first);
+        accumulate_noise(&state->noise[channel],
+                         4.0f * BspAdc_ReadRawChannel(s_current_channels[channel]) - 8192.0f,
+                         first_sample);
     }
-    if (!BspEncoder_FrameValid(frame))
+    if (!BspEncoder_FrameValid(encoder_frame))
     {
-        s->rotor_static_fail = true;
+        state->rotor_static_fail = true;
     }
-    if (frame != 0U)
+    if (encoder_frame != 0U)
     {
-        s->seen_frame = true;
+        state->seen_frame = true;
     }
-    int32_t angle = (int32_t)(frame >> 11U);
-    if (!first)
+    int32_t rotor_angle_counts = (int32_t)(encoder_frame >> 11U);
+    if (!first_sample)
     {
-        int32_t delta = angle - s->last_rotor;
-        delta += delta > HW_ROTOR_COUNTS / 2 ? -HW_ROTOR_COUNTS
-                                             : (delta < -HW_ROTOR_COUNTS / 2 ? HW_ROTOR_COUNTS : 0);
-        s->rotor_travel += delta;
-        if (s->rotor_travel < s->rotor_min)
+        int32_t delta_counts = rotor_angle_counts - state->last_rotor;
+        delta_counts += delta_counts > HW_ROTOR_COUNTS / 2
+                            ? -HW_ROTOR_COUNTS
+                            : (delta_counts < -HW_ROTOR_COUNTS / 2 ? HW_ROTOR_COUNTS : 0);
+        state->rotor_travel += delta_counts;
+        if (state->rotor_travel < state->rotor_min)
         {
-            s->rotor_min = s->rotor_travel;
+            state->rotor_min = state->rotor_travel;
         }
-        if (s->rotor_travel > s->rotor_max)
+        if (state->rotor_travel > state->rotor_max)
         {
-            s->rotor_max = s->rotor_travel;
-        }
-    }
-    s->last_rotor = angle;
-    if (s->hall_installed)
-    {
-        for (unsigned i = 0U; i < 2U; ++i)
-        {
-            accumulate_noise(&s->noise[4U + i], 4.0f * ((float)hall_raw[i] - 2048.0f), first);
-        }
-        if (s->hall_calibrated && s->static_samples % (FOC_FREQ / 1000U) == 0U)
-        {
-            track_angle(&s->hall_rest, hall_turns(s, hall_raw[0], hall_raw[1]));
+            state->rotor_max = state->rotor_travel;
         }
     }
-    if (++s->static_samples >= HW_STATIC_SAMPLES)
+    state->last_rotor = rotor_angle_counts;
+    if (state->hall_installed)
     {
-        s->static_done = true;
+        for (unsigned axis_index = 0U; axis_index < 2U; ++axis_index)
+        {
+            accumulate_noise(&state->noise[4U + axis_index],
+                             4.0f * ((float)hall_raw_counts[axis_index] - 2048.0f),
+                             first_sample);
+        }
+        if (state->hall_calibrated && state->static_samples % (FOC_FREQ / 1000U) == 0U)
+        {
+            track_angle(&state->hall_rest,
+                        hall_turns(state, hall_raw_counts[0], hall_raw_counts[1]));
+        }
+    }
+    if (++state->static_samples >= HW_STATIC_SAMPLES)
+    {
+        state->static_done = true;
     }
 }
 
 /* 追踪 ARMED -> DRIVING 状态与正反两段开环电流激励，要求双方向采样均达 150 ms 后正常停机。 */
 static void capture_drive_tick(AppHardwareCheck *check,
-                               uint32_t frame,
-                               const uint16_t hall_raw[2],
+                               uint32_t encoder_frame,
+                               const uint16_t hall_raw_counts[2],
                                uint32_t epoch,
                                bool powered)
 {
     MotorAxis *axis = check->axis;
-    HardwareCheckState *s = check->state;
-    bool open_cur = axis->motor.control_mode == MOTOR_CONTROL_OPEN_CURRENT &&
-                    axis->state_machine.motion_lease_active;
+    HardwareCheckState *state = check->state;
+    bool open_loop_current_active = axis->motor.control_mode == MOTOR_CONTROL_OPEN_CURRENT &&
+                                    axis->state_machine.motion_lease_active;
     if (check->report.stage == STAGE_ARMED)
     {
         if (!powered)
         {
             return;
         }
-        if (!open_cur)
+        if (!open_loop_current_active)
         {
-            s->fast_abort = true;
+            state->fast_abort = true;
             return;
         }
-        s->driven_epoch = epoch;
+        state->driven_epoch = epoch;
         check->report.stage = STAGE_DRIVING;
-        s->stage_ms = BspSystem_TimeMs();
+        state->stage_ms = BspSystem_TimeMs();
     }
     else if (!powered)
     {
-        if (s->leg_samples[0] >= FOC_FREQ * 3U / 20U && s->leg_samples[1] >= FOC_FREQ * 3U / 20U &&
+        if (state->leg_samples[0] >= FOC_FREQ * 3U / 20U &&
+            state->leg_samples[1] >= FOC_FREQ * 3U / 20U &&
             MotorStateMachine_IsStopped(&axis->state_machine))
         {
-            s->drive_done = true;
+            state->drive_done = true;
             return;
         }
-        if (axis->state_machine.stop_pending && epoch == s->driven_epoch)
+        if (axis->state_machine.stop_pending && epoch == state->driven_epoch)
         {
             return;
         }
-        s->fast_abort = true;
+        state->fast_abort = true;
         return;
     }
-    else if (axis->state_machine.stop_pending && epoch == s->driven_epoch)
+    else if (axis->state_machine.stop_pending && epoch == state->driven_epoch)
     {
         return;
     }
-    else if (!open_cur || epoch != s->driven_epoch)
+    else if (!open_loop_current_active || epoch != state->driven_epoch)
     {
-        s->fast_abort = true;
+        state->fast_abort = true;
         return;
     }
 
-    if (!BspEncoder_FrameValid(frame))
+    if (!BspEncoder_FrameValid(encoder_frame))
     {
         check->report.items[ITEM_ROTOR_DRIVE] = RESULT_FAIL;
-        s->fast_abort = true;
+        state->fast_abort = true;
         return;
     }
-    if (s->hall_installed && (hall_raw[0] < HW_HALL_RAW_MIN || hall_raw[0] > HW_HALL_RAW_MAX ||
-                              hall_raw[1] < HW_HALL_RAW_MIN || hall_raw[1] > HW_HALL_RAW_MAX))
+    if (state->hall_installed &&
+        (hall_raw_counts[0] < HW_HALL_RAW_MIN || hall_raw_counts[0] > HW_HALL_RAW_MAX ||
+         hall_raw_counts[1] < HW_HALL_RAW_MIN || hall_raw_counts[1] > HW_HALL_RAW_MAX))
     {
         check->report.items[ITEM_HALL_DRIVE] = RESULT_FAIL;
-        s->fast_abort = true;
+        state->fast_abort = true;
         return;
     }
-    float freq = axis->motor.open_loop_frequency_hz;
-    int8_t sign = (int8_t)((freq > 0.0f) - (freq < 0.0f));
-    if (sign == 0)
+    float frequency_hz = axis->motor.open_loop_frequency_hz;
+    int8_t frequency_sign = (int8_t)((frequency_hz > 0.0f) - (frequency_hz < 0.0f));
+    if (frequency_sign == 0)
     {
         return;
     }
-    if (s->first_sign == 0)
+    if (state->first_sign == 0)
     {
-        s->first_sign = sign;
+        state->first_sign = frequency_sign;
     }
-    else if (sign != s->first_sign && s->leg == 0U)
+    else if (frequency_sign != state->first_sign && state->leg == 0U)
     {
-        s->leg = 1U;
+        state->leg = 1U;
     }
-    else if (s->leg == 1U && sign == s->first_sign)
+    else if (state->leg == 1U && frequency_sign == state->first_sign)
     {
-        s->fast_abort = true;
+        state->fast_abort = true;
         return;
     }
-    ++s->leg_samples[s->leg];
-    float rotor = (float)(frame >> 11U) * (1.0f / (float)HW_ROTOR_COUNTS);
-    track_angle(&s->legs[s->leg][0],
-                axis->configuration.device.encoder.reverse != 0U ? -rotor : rotor);
-    if (s->hall_calibrated && s->drive_samples++ % (FOC_FREQ / 1000U) == 0U)
+    ++state->leg_samples[state->leg];
+    float rotor_turns = (float)(encoder_frame >> 11U) * (1.0f / (float)HW_ROTOR_COUNTS);
+    track_angle(&state->legs[state->leg][0],
+                axis->configuration.device.encoder.reverse != 0U ? -rotor_turns : rotor_turns);
+    if (state->hall_calibrated && state->drive_samples++ % (FOC_FREQ / 1000U) == 0U)
     {
-        float hall = hall_turns(s, hall_raw[0], hall_raw[1]);
-        if (!isfinite(hall))
+        float hall_position_turns = hall_turns(state, hall_raw_counts[0], hall_raw_counts[1]);
+        if (!isfinite(hall_position_turns))
         {
             check->report.items[ITEM_HALL_DRIVE] = RESULT_FAIL;
-            s->fast_abort = true;
+            state->fast_abort = true;
             return;
         }
-        track_angle(&s->legs[s->leg][1], hall);
+        track_angle(&state->legs[state->leg][1], hall_position_turns);
     }
 }
 
 void AppHardwareCheck_CaptureFast(AppHardwareCheck *check)
 {
     MotorAxis *axis = check->axis;
-    HardwareCheckState *s = check->state;
+    HardwareCheckState *state = check->state;
     uint8_t stage = check->report.stage;
-    if (s->fast_abort || s->drive_done)
+    if (state->fast_abort || state->drive_done)
     {
         return;
     }
-    uint32_t frame = BspEncoder_ReadCompletedFrame();
-    float vbus = axis->foc.bus_voltage_filtered_v;
-    bool supply_ok = vbus >= HW_BUS_MIN_V && vbus <= HW_BUS_MAX_V;
+    uint32_t encoder_frame = BspEncoder_ReadCompletedFrame();
+    float bus_voltage_v = axis->foc.bus_voltage_filtered_v;
+    bool supply_ok = bus_voltage_v >= HW_BUS_MIN_V && bus_voltage_v <= HW_BUS_MAX_V;
     if (!supply_ok)
     {
-        s->vbus_fail = true;
+        state->vbus_fail = true;
     }
     uint32_t epoch = axis->state_machine.epoch;
     bool powered = !axis->hardware->power.phases_disabled();
-    uint16_t hall_raw[2] = {0U, 0U};
+    uint16_t hall_raw_counts[2] = {0U, 0U};
 #if BSP_ENABLED_LINEAR_HALL
-    if (s->hall_installed)
+    if (state->hall_installed)
     {
         uint8_t slot = axis->hall_published_slot;
-        hall_raw[0] = axis->hall_samples[slot].sin_counts;
-        hall_raw[1] = axis->hall_samples[slot].cos_counts;
+        hall_raw_counts[0] = axis->hall_samples[slot].sin_counts;
+        hall_raw_counts[1] = axis->hall_samples[slot].cos_counts;
     }
 #endif
     if (stage == STAGE_STATIC)
     {
-        capture_static_tick(s, frame, hall_raw, epoch, powered);
+        capture_static_tick(state, encoder_frame, hall_raw_counts, epoch, powered);
         return;
     }
     if (!supply_ok || axis->motor.fault_code != MOTOR_FAULT_NONE)
     {
-        if (stage == STAGE_DRIVING && !BspEncoder_FrameValid(frame))
+        if (stage == STAGE_DRIVING && !BspEncoder_FrameValid(encoder_frame))
         {
             check->report.items[ITEM_ROTOR_DRIVE] = RESULT_FAIL;
         }
-        s->fast_abort = true;
+        state->fast_abort = true;
         return;
     }
     if (stage == STAGE_RESISTANCE)
     {
         return;
     }
-    capture_drive_tick(check, frame, hall_raw, epoch, powered);
+    capture_drive_tick(check, encoder_frame, hall_raw_counts, epoch, powered);
 }
 
 /* ---------- 3. 前台协议入口（Type 127）与阶段结算 ---------- */
@@ -334,27 +349,27 @@ void AppHardwareCheck_CaptureFast(AppHardwareCheck *check)
 #pragma Ospace
 #endif
 
-static void stop_owned_epoch(MotorAxis *axis, uint32_t owned)
+static void stop_owned_epoch(MotorAxis *axis, uint32_t owned_epoch)
 {
-    if (owned != 0U && axis->state_machine.epoch == owned &&
+    if (owned_epoch != 0U && axis->state_machine.epoch == owned_epoch &&
         !MotorStateMachine_IsStopped(&axis->state_machine))
     {
         MotorStateMachine_RequestStop(&axis->state_machine);
     }
 }
 
-static void end_check(AppHardwareCheck *check, uint8_t stage)
+static void end_check(AppHardwareCheck *check, uint8_t final_stage)
 {
     MotorAxis *axis = check->axis;
-    HardwareCheckState *s = check->state;
-    if (check->report.stage == STAGE_RESISTANCE && stage == STAGE_ABORTED &&
+    HardwareCheckState *state = check->state;
+    if (check->report.stage == STAGE_RESISTANCE && final_stage == STAGE_ABORTED &&
         check->resistance.failure == 0U)
     {
-        const PhaseResistance *r = &axis->calibration.workspace.resistance;
-        if (axis->calibration.resistance_epoch == s->resistance_epoch && r->done &&
-            r->report.failure != 0U)
+        const PhaseResistance *resistance = &axis->calibration.workspace.resistance;
+        if (axis->calibration.resistance_epoch == state->resistance_epoch && resistance->done &&
+            resistance->report.failure != 0U)
         {
-            check->resistance = r->report;
+            check->resistance = resistance->report;
         }
         else
         {
@@ -364,9 +379,9 @@ static void end_check(AppHardwareCheck *check, uint8_t stage)
     check->capturing = false;
     BspSystem_MemoryBarrier();
     axis->state_machine.maintenance_capture = false;
-    check->report.stage = stage;
-    stop_owned_epoch(axis, s->resistance_epoch);
-    stop_owned_epoch(axis, s->driven_epoch);
+    check->report.stage = final_stage;
+    stop_owned_epoch(axis, state->resistance_epoch);
+    stop_owned_epoch(axis, state->driven_epoch);
 }
 
 void AppHardwareCheck_Init(AppHardwareCheck *check, MotorAxis *axis)
@@ -381,19 +396,19 @@ void AppHardwareCheck_Init(AppHardwareCheck *check, MotorAxis *axis)
 static void encode_report(const AppHardwareCheck *check, ProtocolCode code, ProtocolResponse *reply)
 {
     Protocol_WriteResult(reply, code, 0U);
-    uint8_t *p = reply->data + 4U;
-    *p++ = check->report.stage;
-    *p++ = check->report.directions;
-    memcpy(p, check->report.items, 10U);
-    p += 10U;
-    const PhaseResistanceReport *r = &check->resistance;
-    *p++ = r->result;
-    *p++ = r->failure;
-    *p++ = r->open_phases;
-    *p++ = r->low_phases;
-    *p++ = r->high_phases;
-    *p++ = r->open_lines;
-    memcpy(p, r->phase_ohm, sizeof(r->phase_ohm));
+    uint8_t *cursor = reply->data + 4U;
+    *cursor++ = check->report.stage;
+    *cursor++ = check->report.directions;
+    memcpy(cursor, check->report.items, 10U);
+    cursor += 10U;
+    const PhaseResistanceReport *resistance = &check->resistance;
+    *cursor++ = resistance->result;
+    *cursor++ = resistance->failure;
+    *cursor++ = resistance->open_phases;
+    *cursor++ = resistance->low_phases;
+    *cursor++ = resistance->high_phases;
+    *cursor++ = resistance->open_lines;
+    memcpy(cursor, resistance->phase_ohm, sizeof(resistance->phase_ohm));
     reply->length = 34U;
 }
 
@@ -401,7 +416,7 @@ ProtocolCode AppHardwareCheck_Handle(void *context, uint8_t mode, ProtocolRespon
 {
     AppHardwareCheck *check = context;
     MotorAxis *axis = check->axis;
-    HardwareCheckState *s = check->state;
+    HardwareCheckState *state = check->state;
     if (mode == 0U || mode == 4U)
     {
         if (mode == 4U && check->capturing)
@@ -422,26 +437,27 @@ ProtocolCode AppHardwareCheck_Handle(void *context, uint8_t mode, ProtocolRespon
     {
         return PROTOCOL_RESULT_BUSY;
     }
-    memset(s, 0, sizeof(*s));
+    memset(state, 0, sizeof(*state));
     memset(&check->report, 0, sizeof(check->report));
     memset(&check->resistance, 0, sizeof(check->resistance));
     check->mode = mode;
-    s->base_epoch = axis->state_machine.epoch;
-    s->stage_ms = BspSystem_TimeMs();
-    s->ntc_window = RESULT_PASS;
-    s->hall_installed = MotorAxisPreset_HasLinearHall(axis->configuration.preset);
-    if (s->hall_installed)
+    state->base_epoch = axis->state_machine.epoch;
+    state->stage_ms = BspSystem_TimeMs();
+    state->ntc_window = RESULT_PASS;
+    state->hall_installed = MotorAxisPreset_HasLinearHall(axis->configuration.preset);
+    if (state->hall_installed)
     {
-        memcpy(&s->hall, &axis->linear_hall, offsetof(LinearHall, val));
-        s->hall_calibrated =
-            s->hall.calibration_success && (s->hall.lut_status & LINEAR_HALL_LUT_OK) != 0U &&
-            LinearHall_CoefficientsInRange(s->hall.sin_off_counts, s->hall.sin_amp) &&
-            LinearHall_CoefficientsInRange(s->hall.cos_off_counts, s->hall.cos_amp);
+        memcpy(&state->hall, &axis->linear_hall, offsetof(LinearHall, val));
+        state->hall_calibrated =
+            state->hall.calibration_success &&
+            (state->hall.lut_status & LINEAR_HALL_LUT_OK) != 0U &&
+            LinearHall_CoefficientsInRange(state->hall.sin_off_counts, state->hall.sin_amp) &&
+            LinearHall_CoefficientsInRange(state->hall.cos_off_counts, state->hall.cos_amp);
     }
     else if (axis->configuration.preset != NULL)
     {
-        check->report.items[ITEM_HALL_STATIC] = check->report.items[ITEM_HALL_DRIVE] =
-            RESULT_ABSENT;
+        check->report.items[ITEM_HALL_STATIC] = RESULT_ABSENT;
+        check->report.items[ITEM_HALL_DRIVE] = RESULT_ABSENT;
     }
     check->report.stage = STAGE_STATIC;
     BspSystem_MemoryBarrier();
@@ -452,47 +468,53 @@ ProtocolCode AppHardwareCheck_Handle(void *context, uint8_t mode, ProtocolRespon
     return PROTOCOL_RESULT_ACCEPTED;
 }
 
-static uint8_t check_ntc(const MotorAxis *axis)
+static uint8_t evaluate_motor_temperature(const MotorAxis *axis)
 {
-    uint32_t mask = BspSystem_EnterControlCritical();
-    MotorTemperatureTelemetry t = axis->motor_temperature;
-    uint32_t now = BspSystem_TimeMs();
-    BspSystem_ExitControlCritical(mask);
-    if (!t.valid || !isfinite(t.celsius) || now - t.sample_ms > HW_TEMP_MAX_AGE_MS)
+    uint32_t control_mask = BspSystem_EnterControlCritical();
+    MotorTemperatureTelemetry temperature = axis->motor_temperature;
+    uint32_t now_ms = BspSystem_TimeMs();
+    BspSystem_ExitControlCritical(control_mask);
+    if (!temperature.valid || !isfinite(temperature.celsius) ||
+        now_ms - temperature.sample_ms > HW_TEMP_MAX_AGE_MS)
     {
         return RESULT_FAIL;
     }
-    return t.celsius >= HW_TEMP_MIN_C && t.celsius <= HW_TEMP_MAX_C ? RESULT_PASS : RESULT_UNTESTED;
+    return temperature.celsius >= HW_TEMP_MIN_C && temperature.celsius <= HW_TEMP_MAX_C
+               ? RESULT_PASS
+               : RESULT_UNTESTED;
 }
 
 static void finish_static(AppHardwareCheck *check)
 {
     MotorAxis *axis = check->axis;
-    HardwareCheckState *s = check->state;
+    HardwareCheckState *state = check->state;
     uint8_t *items = check->report.items;
-    for (unsigned i = 0U; i <= ITEM_IBUS; ++i)
+    for (unsigned item_index = 0U; item_index <= ITEM_IBUS; ++item_index)
     {
-        items[i] =
-            noise_passes(&s->noise[i], i == ITEM_IBUS ? HW_BUS_RMS_MAX : HW_PHASE_RMS_MAX, true)
+        items[item_index] =
+            noise_passes(&state->noise[item_index],
+                         item_index == ITEM_IBUS ? HW_BUS_RMS_MAX : HW_PHASE_RMS_MAX,
+                         true)
                 ? RESULT_PASS
                 : RESULT_FAIL;
     }
-    items[ITEM_VBUS] = s->vbus_fail ? RESULT_FAIL : RESULT_PASS;
-    items[ITEM_NTC] = s->ntc_window == RESULT_PASS ? RESULT_PASS : RESULT_FAIL;
-    int32_t span = s->rotor_max - s->rotor_min;
-    items[ITEM_ROTOR_STATIC] = !s->rotor_static_fail && s->seen_frame && span <= HW_ROTOR_STATIC_MAX
-                                   ? RESULT_PASS
-                                   : RESULT_FAIL;
-    s->jitter_turns[0] = (float)(span + 2) * (1.0f / (float)HW_ROTOR_COUNTS);
-    if (s->hall_installed)
+    items[ITEM_VBUS] = state->vbus_fail ? RESULT_FAIL : RESULT_PASS;
+    items[ITEM_NTC] = state->ntc_window == RESULT_PASS ? RESULT_PASS : RESULT_FAIL;
+    int32_t rotor_span_counts = state->rotor_max - state->rotor_min;
+    items[ITEM_ROTOR_STATIC] =
+        !state->rotor_static_fail && state->seen_frame && rotor_span_counts <= HW_ROTOR_STATIC_MAX
+            ? RESULT_PASS
+            : RESULT_FAIL;
+    state->jitter_turns[0] = (float)(rotor_span_counts + 2) * (1.0f / (float)HW_ROTOR_COUNTS);
+    if (state->hall_installed)
     {
-        items[ITEM_HALL_STATIC] = noise_passes(&s->noise[4], HW_HALL_RMS_MAX, false) &&
-                                          noise_passes(&s->noise[5], HW_HALL_RMS_MAX, false)
+        items[ITEM_HALL_STATIC] = noise_passes(&state->noise[4], HW_HALL_RMS_MAX, false) &&
+                                          noise_passes(&state->noise[5], HW_HALL_RMS_MAX, false)
                                       ? RESULT_PASS
                                       : RESULT_FAIL;
-        s->jitter_turns[1] =
-            s->hall_rest.max_turns - s->hall_rest.min_turns +
-            2.0f / (HW_TWO_PI_F * fmaxf(1.0f, fminf(s->hall.sin_amp, s->hall.cos_amp)));
+        state->jitter_turns[1] =
+            state->hall_rest.max_turns - state->hall_rest.min_turns +
+            2.0f / (HW_TWO_PI_F * fmaxf(1.0f, fminf(state->hall.sin_amp, state->hall.cos_amp)));
     }
     else
     {
@@ -500,19 +522,19 @@ static void finish_static(AppHardwareCheck *check)
             axis->configuration.preset != NULL ? RESULT_ABSENT : RESULT_UNTESTED;
     }
 
-    bool all_ok = true;
-    for (unsigned i = 0U; i <= ITEM_HALL_STATIC; ++i)
+    bool all_static_passed = true;
+    for (unsigned item_index = 0U; item_index <= ITEM_HALL_STATIC; ++item_index)
     {
-        if (items[i] != RESULT_PASS && items[i] != RESULT_ABSENT)
+        if (items[item_index] != RESULT_PASS && items[item_index] != RESULT_ABSENT)
         {
-            all_ok = false;
+            all_static_passed = false;
         }
     }
-    if (check->mode == 1U || !all_ok)
+    if (check->mode == 1U || !all_static_passed)
     {
         end_check(check,
-                  check->mode == 1U && s->ntc_window != RESULT_UNTESTED ? STAGE_DONE
-                                                                        : STAGE_ABORTED);
+                  check->mode == 1U && state->ntc_window != RESULT_UNTESTED ? STAGE_DONE
+                                                                            : STAGE_ABORTED);
         return;
     }
     if (check->mode == 3U)
@@ -525,47 +547,50 @@ static void finish_static(AppHardwareCheck *check)
             end_check(check, STAGE_ABORTED);
             return;
         }
-        s->resistance_epoch = axis->state_machine.epoch;
+        state->resistance_epoch = axis->state_machine.epoch;
         check->report.stage = STAGE_RESISTANCE;
     }
     else
     {
         check->report.stage = STAGE_ARMED;
     }
-    s->stage_ms = BspSystem_TimeMs();
+    state->stage_ms = BspSystem_TimeMs();
 }
 
 static void finish_drive(AppHardwareCheck *check)
 {
-    const HardwareCheckState *s = check->state;
+    const HardwareCheckState *state = check->state;
     for (unsigned sensor = 0U; sensor < 2U; ++sensor)
     {
         uint8_t *item = &check->report.items[ITEM_ROTOR_DRIVE + sensor];
-        if (*item == RESULT_ABSENT || (sensor == 1U && !s->hall_calibrated))
+        if (*item == RESULT_ABSENT || (sensor == 1U && !state->hall_calibrated))
         {
             continue;
         }
-        uint8_t dirs[2] = {0U, 0U};
-        float margin = s->jitter_turns[sensor];
+        uint8_t leg_directions[2] = {0U, 0U};
+        float jitter_margin_turns = state->jitter_turns[sensor];
         for (unsigned leg = 0U; leg < 2U; ++leg)
         {
-            const HardwareCheckAngleTrack *t = &s->legs[leg][sensor];
-            uint8_t d = t->samples < 3U                    ? 0U
-                        : fabsf(t->travel_turns) <= margin ? 3U
-                                                           : (t->travel_turns > 0.0f ? 1U : 2U);
-            dirs[leg] = d;
-            check->report.directions |= (uint8_t)(d << (4U * sensor + 2U * leg));
-            unsigned expected = (s->first_sign > 0) != (leg != 0U) ? 1U : 2U;
-            float rev = d == 1U ? t->backward_turns : t->forward_turns;
-            if (d == 0U || d == 3U || (sensor == 0U && d != expected) ||
-                rev > fmaxf(2.0f * margin, 0.25f * fabsf(t->travel_turns)))
+            const HardwareCheckAngleTrack *track = &state->legs[leg][sensor];
+            uint8_t direction = track->samples < 3U ? 0U
+                                : fabsf(track->travel_turns) <= jitter_margin_turns
+                                    ? 3U
+                                    : (track->travel_turns > 0.0f ? 1U : 2U);
+            leg_directions[leg] = direction;
+            check->report.directions |= (uint8_t)(direction << (4U * sensor + 2U * leg));
+            unsigned expected_direction = (state->first_sign > 0) != (leg != 0U) ? 1U : 2U;
+            float reverse_turns = direction == 1U ? track->backward_turns : track->forward_turns;
+            if (direction == 0U || direction == 3U ||
+                (sensor == 0U && direction != expected_direction) ||
+                reverse_turns >
+                    fmaxf(2.0f * jitter_margin_turns, 0.25f * fabsf(track->travel_turns)))
             {
                 *item = RESULT_FAIL;
             }
         }
         if (*item != RESULT_FAIL)
         {
-            *item = dirs[0] != dirs[1] ? RESULT_PASS : RESULT_FAIL;
+            *item = leg_directions[0] != leg_directions[1] ? RESULT_PASS : RESULT_FAIL;
         }
     }
     end_check(check, STAGE_DONE);
@@ -573,53 +598,54 @@ static void finish_drive(AppHardwareCheck *check)
 
 void AppHardwareCheck_Process(AppHardwareCheck *check)
 {
-    static const uint16_t s_timeouts[7] = {8000U, 500U, 3000U, 8000U, 8000U, 8000U, 25000U};
+    static const uint16_t s_stage_timeouts_ms[7] = {
+        8000U, 500U, 3000U, 8000U, 8000U, 8000U, 25000U};
     if (!check->capturing)
     {
         return;
     }
     MotorAxis *axis = check->axis;
-    HardwareCheckState *s = check->state;
+    HardwareCheckState *state = check->state;
     uint8_t stage = check->report.stage;
-    uint32_t timeout = stage < 7U ? s_timeouts[stage] : 8000U;
-    if (s->fast_abort || BspSystem_TimeMs() - s->stage_ms > timeout)
+    uint32_t timeout_ms = stage < 7U ? s_stage_timeouts_ms[stage] : 8000U;
+    if (state->fast_abort || BspSystem_TimeMs() - state->stage_ms > timeout_ms)
     {
-        if (s->vbus_fail)
+        if (state->vbus_fail)
         {
             check->report.items[ITEM_VBUS] = RESULT_FAIL;
         }
         end_check(check, STAGE_ABORTED);
         return;
     }
-    uint8_t ntc = check_ntc(axis);
-    if (ntc != RESULT_PASS)
+    uint8_t temperature_result = evaluate_motor_temperature(axis);
+    if (temperature_result != RESULT_PASS)
     {
-        if (s->ntc_window != RESULT_FAIL)
+        if (state->ntc_window != RESULT_FAIL)
         {
-            s->ntc_window = ntc;
+            state->ntc_window = temperature_result;
         }
         if (stage != STAGE_STATIC)
         {
-            check->report.items[ITEM_NTC] = ntc;
+            check->report.items[ITEM_NTC] = temperature_result;
             end_check(check, STAGE_ABORTED);
             return;
         }
     }
-    if (stage == STAGE_STATIC && s->static_done)
+    if (stage == STAGE_STATIC && state->static_done)
     {
         finish_static(check);
     }
-    else if (stage == STAGE_DRIVING && s->drive_done)
+    else if (stage == STAGE_DRIVING && state->drive_done)
     {
         finish_drive(check);
     }
     else if (stage == STAGE_RESISTANCE && MotorStateMachine_IsStopped(&axis->state_machine))
     {
-        if (axis->calibration.resistance_epoch == s->resistance_epoch)
+        if (axis->calibration.resistance_epoch == state->resistance_epoch)
         {
             check->resistance = axis->calibration.workspace.resistance.report;
         }
-        if (axis->state_machine.calibration_result_epoch != s->resistance_epoch ||
+        if (axis->state_machine.calibration_result_epoch != state->resistance_epoch ||
             axis->state_machine.calibration_result != MOTOR_CALIBRATION_RESULT_COMPLETED)
         {
             check->resistance.failure = 5U;
@@ -630,9 +656,9 @@ void AppHardwareCheck_Process(AppHardwareCheck *check)
         }
         else
         {
-            s->base_epoch = axis->state_machine.epoch;
+            state->base_epoch = axis->state_machine.epoch;
             check->report.stage = STAGE_ARMED;
-            s->stage_ms = BspSystem_TimeMs();
+            state->stage_ms = BspSystem_TimeMs();
         }
     }
 }

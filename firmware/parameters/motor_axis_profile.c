@@ -134,9 +134,9 @@ const MotorAxisPreset *MotorAxisProfile_ForNode(uint8_t node_id)
     return NULL;
 }
 
-static uint32_t record_crc(const MotorAxisProfile *p)
+static uint32_t record_crc(const MotorAxisProfile *profile)
 {
-    return Crc32_Compute(p, (uint32_t)offsetof(MotorAxisProfile, crc32), 0U);
+    return Crc32_Compute(profile, (uint32_t)offsetof(MotorAxisProfile, crc32), 0U);
 }
 
 static bool load_profile(const MotorAxisProfile *stored, MotorAxisProfile *output, bool restore)
@@ -187,33 +187,33 @@ static bool load_profile(const MotorAxisProfile *stored, MotorAxisProfile *outpu
     {
         return false;
     }
-    uint32_t rev = stored->identity.numeric.config_revision;
-    if (rev == 0U)
+    uint32_t config_revision = stored->identity.numeric.config_revision;
+    if (config_revision == 0U)
     {
         return stored->identity.numeric.joint_type <= MOTOR_JOINT_WHEEL_LEFT &&
                stored->minimum_position_rad == 0.0f && stored->maximum_position_rad == 0.0f &&
                stored->maximum_speed_rad_s == 0.0f;
     }
-    const MotorAxisPreset *p = rev == MOTOR_PRODUCT_AXIS_REVISION
-                                   ? product_joint(stored->identity.numeric.joint_type)
-                                   : NULL;
-    if (p == NULL || !(stored->maximum_speed_rad_s > 0.0f) ||
+    const MotorAxisPreset *preset = config_revision == MOTOR_PRODUCT_AXIS_REVISION
+                                        ? product_joint(stored->identity.numeric.joint_type)
+                                        : NULL;
+    if (preset == NULL || !(stored->maximum_speed_rad_s > 0.0f) ||
         !isfinite(stored->maximum_speed_rad_s) || !isfinite(stored->minimum_position_rad) ||
         !isfinite(stored->maximum_position_rad))
     {
         return false;
     }
     bool dirty = false;
-    if (stored->maximum_speed_rad_s > p->speed_ceiling_rad_s)
+    if (stored->maximum_speed_rad_s > preset->speed_ceiling_rad_s)
     {
         if (!restore)
         {
             return false;
         }
-        output->maximum_speed_rad_s = p->speed_ceiling_rad_s;
+        output->maximum_speed_rad_s = preset->speed_ceiling_rad_s;
         dirty = true;
     }
-    if (p->output_travel_limit_rad == 0.0f)
+    if (preset->output_travel_limit_rad == 0.0f)
     {
         if (stored->minimum_position_rad != 0.0f || stored->maximum_position_rad != 0.0f)
         {
@@ -222,25 +222,27 @@ static bool load_profile(const MotorAxisProfile *stored, MotorAxisProfile *outpu
             {
                 return false;
             }
-            output->minimum_position_rad = output->maximum_position_rad = 0.0f;
+            output->minimum_position_rad = 0.0f;
+            output->maximum_position_rad = 0.0f;
             dirty = true;
         }
     }
     else
     {
-        float limit = p->output_travel_limit_rad * p->gear_ratio;
-        if (stored->minimum_position_rad < -limit || stored->maximum_position_rad > limit)
+        float travel_limit_rad = preset->output_travel_limit_rad * preset->gear_ratio;
+        if (stored->minimum_position_rad < -travel_limit_rad ||
+            stored->maximum_position_rad > travel_limit_rad)
         {
             if (!restore)
             {
                 return false;
             }
-            output->minimum_position_rad = fmaxf(stored->minimum_position_rad, -limit);
-            output->maximum_position_rad = fminf(stored->maximum_position_rad, limit);
+            output->minimum_position_rad = fmaxf(stored->minimum_position_rad, -travel_limit_rad);
+            output->maximum_position_rad = fminf(stored->maximum_position_rad, travel_limit_rad);
             dirty = true;
         }
-        const MotorAxisProfile *eff = output != NULL ? output : stored;
-        if (eff->minimum_position_rad >= eff->maximum_position_rad)
+        const MotorAxisProfile *effective = output != NULL ? output : stored;
+        if (effective->minimum_position_rad >= effective->maximum_position_rad)
         {
             return false;
         }
@@ -273,18 +275,18 @@ bool MotorAxisProfile_CreateJoint(MotorAxisProfile *output,
     {
         return false;
     }
-    MotorAxisProfile c = {.magic = MOTOR_AXIS_PROFILE_NUMERIC_MAGIC,
-                          .version = MOTOR_AXIS_PROFILE_NUMERIC_VERSION,
-                          .identity.numeric = {joint_type, config_revision},
-                          .minimum_position_rad = minimum_position_rad,
-                          .maximum_position_rad = maximum_position_rad,
-                          .maximum_speed_rad_s = maximum_speed_rad_s};
-    c.crc32 = record_crc(&c);
-    if (!load_profile(&c, NULL, false))
+    MotorAxisProfile candidate = {.magic = MOTOR_AXIS_PROFILE_NUMERIC_MAGIC,
+                                  .version = MOTOR_AXIS_PROFILE_NUMERIC_VERSION,
+                                  .identity.numeric = {joint_type, config_revision},
+                                  .minimum_position_rad = minimum_position_rad,
+                                  .maximum_position_rad = maximum_position_rad,
+                                  .maximum_speed_rad_s = maximum_speed_rad_s};
+    candidate.crc32 = record_crc(&candidate);
+    if (!load_profile(&candidate, NULL, false))
     {
         return false;
     }
-    *output = c;
+    *output = candidate;
     return true;
 }
 

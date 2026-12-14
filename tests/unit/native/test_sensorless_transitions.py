@@ -160,7 +160,7 @@ int main(void) {
         tick();
         assert(motor.fault_code == MOTOR_FAULT_NONE && startup.state == SENSORLESS_STARTUP_ALIGN);
         assert(observer.gamma == preset->electrical->observer_gamma);
-        assert(startup_current_limit(&configuration) == preset->calibration_limit_a);
+        assert(startup_current_limit_a(&configuration) == preset->calibration_limit_a);
         startup.state = SENSORLESS_STARTUP_CLOSED_LOOP;
         observer.electrical_velocity_rad_s =
             preset->calibration_speed_rad_s * (float)preset->electrical->pole_pairs;

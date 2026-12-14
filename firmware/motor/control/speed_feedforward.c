@@ -1,4 +1,4 @@
-/* 冻结 5665ff87 的纯整形核心；状态由 外环独占，无硬件访问。 */
+/* 冻结 5665ff87 的纯整形核心；状态由外环独占，无硬件访问。 */
 #include "speed_feedforward.h"
 
 #include <math.h>
@@ -10,17 +10,18 @@
 #pragma Ospace
 #endif
 
-static float clamp_sym(float x, float lim)
+static float clamp_symmetric(float value, float limit)
 {
-    return fminf(fmaxf(x, -lim), lim);
+    return fminf(fmaxf(value, -limit), limit);
 }
 
-bool SpeedFeedforward_IsValid(const SpeedFeedforwardConfig *c)
+bool SpeedFeedforward_IsValid(const SpeedFeedforwardConfig *config)
 {
-    return c != NULL && c->gain_a_per_rad_s2 >= 0.0f && c->gain_a_per_rad_s2 <= 0.2f &&
-           c->acceleration_limit_rad_s2 >= 0.1f && c->acceleration_limit_rad_s2 <= 100.0f &&
-           c->jerk_limit_rad_s3 >= 1.0f && c->jerk_limit_rad_s3 <= 2000.0f &&
-           c->current_limit_a >= 0.0f && c->current_limit_a <= 10.0f;
+    return config != NULL && config->gain_a_per_rad_s2 >= 0.0f &&
+           config->gain_a_per_rad_s2 <= 0.2f && config->acceleration_limit_rad_s2 >= 0.1f &&
+           config->acceleration_limit_rad_s2 <= 100.0f && config->jerk_limit_rad_s3 >= 1.0f &&
+           config->jerk_limit_rad_s3 <= 2000.0f && config->current_limit_a >= 0.0f &&
+           config->current_limit_a <= 10.0f;
 }
 
 void SpeedFeedforward_Reset(SpeedFeedforwardState *state)
@@ -28,37 +29,44 @@ void SpeedFeedforward_Reset(SpeedFeedforwardState *state)
     memset(state, 0, sizeof(*state));
 }
 
-bool SpeedFeedforward_Update(SpeedFeedforwardState *s,
-                             const SpeedFeedforwardConfig *c,
+bool SpeedFeedforward_Update(SpeedFeedforwardState *state,
+                             const SpeedFeedforwardConfig *config,
                              float target_rad_s,
                              float initial_speed_rad_s,
                              float dt_s,
                              float total_current_limit_a)
 {
-    if (s == NULL || !SpeedFeedforward_IsValid(c) || !c->enabled || !isfinite(target_rad_s) ||
-        !isfinite(initial_speed_rad_s) || !(dt_s > 0.0f && dt_s <= 0.001f) ||
-        !(total_current_limit_a > 0.0f))
+    if (state == NULL || !SpeedFeedforward_IsValid(config) || !config->enabled ||
+        !isfinite(target_rad_s) || !isfinite(initial_speed_rad_s) ||
+        !(dt_s > 0.0f && dt_s <= 0.001f) || !(total_current_limit_a > 0.0f))
     {
         return false;
     }
-    if (!s->initialized)
+    if (!state->initialized)
     {
-        s->speed_rad_s = initial_speed_rad_s;
-        s->acceleration_rad_s2 = s->current_a = 0.0f;
-        s->initialized = true;
+        state->speed_rad_s = initial_speed_rad_s;
+        state->acceleration_rad_s2 = 0.0f;
+        state->current_a = 0.0f;
+        state->initialized = true;
     }
-    float err = target_rad_s - s->speed_rad_s;
-    float w = fminf(100.0f, c->jerk_limit_rad_s3 / (2.0f * c->acceleration_limit_rad_s2));
-    float jerk = clamp_sym(w * w * err - 2.0f * w * s->acceleration_rad_s2, c->jerk_limit_rad_s3);
-    s->acceleration_rad_s2 =
-        clamp_sym(s->acceleration_rad_s2 + jerk * dt_s, c->acceleration_limit_rad_s2);
-    s->speed_rad_s += s->acceleration_rad_s2 * dt_s;
-    if (fabsf(err) < 1e-6f && fabsf(s->acceleration_rad_s2) <= c->jerk_limit_rad_s3 * dt_s)
+    float speed_error_rad_s = target_rad_s - state->speed_rad_s;
+    float natural_freq_rad_s =
+        fminf(100.0f, config->jerk_limit_rad_s3 / (2.0f * config->acceleration_limit_rad_s2));
+    float jerk_rad_s3 =
+        clamp_symmetric(natural_freq_rad_s * natural_freq_rad_s * speed_error_rad_s -
+                            2.0f * natural_freq_rad_s * state->acceleration_rad_s2,
+                        config->jerk_limit_rad_s3);
+    state->acceleration_rad_s2 = clamp_symmetric(state->acceleration_rad_s2 + jerk_rad_s3 * dt_s,
+                                                 config->acceleration_limit_rad_s2);
+    state->speed_rad_s += state->acceleration_rad_s2 * dt_s;
+    if (fabsf(speed_error_rad_s) < 1e-6f &&
+        fabsf(state->acceleration_rad_s2) <= config->jerk_limit_rad_s3 * dt_s)
     {
-        s->speed_rad_s = target_rad_s;
-        s->acceleration_rad_s2 = 0.0f;
+        state->speed_rad_s = target_rad_s;
+        state->acceleration_rad_s2 = 0.0f;
     }
-    s->current_a = clamp_sym(c->gain_a_per_rad_s2 * s->acceleration_rad_s2,
-                             fminf(c->current_limit_a, 0.5f * total_current_limit_a));
-    return isfinite(s->speed_rad_s) && isfinite(s->current_a);
+    state->current_a =
+        clamp_symmetric(config->gain_a_per_rad_s2 * state->acceleration_rad_s2,
+                        fminf(config->current_limit_a, 0.5f * total_current_limit_a));
+    return isfinite(state->speed_rad_s) && isfinite(state->current_a);
 }

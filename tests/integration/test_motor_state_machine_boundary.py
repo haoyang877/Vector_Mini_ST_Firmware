@@ -196,10 +196,10 @@ class MotorStateMachineBoundaryTests(unittest.TestCase):
         self.assertNotRegex(core, r"Bsp|MotorMaintenance|g_motor_context|MotorStateMachine_")
         owner = production_text(axis_dir / "motor_state_machine.c")
         self.assertIn(
-            "m->state = MOTOR_STATE_IDLE;", function_source(owner, "MotorStateMachine_Init")
+            "machine->state = MOTOR_STATE_IDLE;", function_source(owner, "MotorStateMachine_Init")
         )
         self.assertIn("MotorStateMachine_NextState(", owner)
-        writes = re.compile(r"\bm->state\s*=(?!=)")
+        writes = re.compile(r"\bmachine->state\s*=(?!=)")
         for name in (
             "MotorStateMachine_SetTarget",
             "MotorStateMachine_BeginOuterTick",

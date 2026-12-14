@@ -26,34 +26,37 @@ static MotorControlMode decode_mode(uint8_t wire_mode)
 {
     if (wire_mode != 0U)
     {
-        for (unsigned i = 0U; i < sizeof(s_wire_modes); ++i)
+        for (unsigned index = 0U; index < sizeof(s_wire_modes); ++index)
         {
-            if (s_wire_modes[i] == wire_mode)
+            if (s_wire_modes[index] == wire_mode)
             {
-                return (MotorControlMode)i;
+                return (MotorControlMode)index;
             }
         }
     }
     return MOTOR_CONTROL_NONE;
 }
 
-/* 按比例量化单浮点字段：非有限或超出目标整型范围时写入哨兵最小值，并保持 valid 对应位清零。 */
+/* 按比例量化单浮点字段：非有限或超出目标整型范围时写入哨兵最小值，并保持 valid_bits 对应位清零。 */
 static int32_t
-encode_scaled(float value, float scale, int32_t max_val, uint16_t bit, uint16_t *valid)
+encode_scaled(float value, float scale, int32_t max_value, uint16_t valid_bit, uint16_t *valid_bits)
 {
     float scaled = value * scale;
-    float limit = max_val == INT32_MAX ? 2147483648.0f : (float)max_val + 0.5f;
+    float limit = max_value == INT32_MAX ? 2147483648.0f : (float)max_value + 0.5f;
     if (!isfinite(scaled) || fabsf(scaled) >= limit)
     {
-        return -max_val - 1;
+        return -max_value - 1;
     }
-    *valid |= bit;
+    *valid_bits |= valid_bit;
     return Math_RoundInt(scaled);
 }
 
 /* ---------- 1. 44 字节反馈快照采集与编码 ---------- */
-static void write_feedback(
-    AppProtocol *adapter, ProtocolCode code, uint16_t seq, bool motor_axis, ProtocolResponse *reply)
+static void write_feedback(AppProtocol *adapter,
+                           ProtocolCode code,
+                           uint16_t sequence,
+                           bool motor_axis,
+                           ProtocolResponse *reply)
 {
     enum
     {
@@ -93,50 +96,50 @@ static void write_feedback(
     static const uint16_t s_i16_scales[FEEDBACK_I16_COUNT] = {
         100U, 1000U, 1000U, 1000U, 100U, 1000U, 1000U};
     const MotorAxis *axis = adapter->axis;
-    const MotorStateMachine *sm = &axis->state_machine;
+    const MotorStateMachine *machine = &axis->state_machine;
     const MotorControlState *motor = &axis->motor;
     const FocState *foc = &axis->foc;
-    const EncoderState *enc = &axis->rotor_encoder;
+    const EncoderState *encoder = &axis->rotor_encoder;
 
     /* 在短临界区内一次性抓取易失运行态快照，避免帧内字段跨拍撕裂。 */
-    uint32_t mask = BspSystem_EnterCritical();
+    uint32_t critical_mask = BspSystem_EnterCritical();
     uint32_t now_ms = BspSystem_TimeMs();
-    MotorState state = sm->state;
+    MotorState state = machine->state;
     uint16_t mode = (uint16_t)motor->control_mode;
     uint32_t fault = motor->fault_code;
-    bool fresh = sm->fast_samples_fresh;
+    bool samples_fresh = machine->fast_samples_fresh;
     uint16_t warnings = 0U;
-    uint32_t latched = 0U;
-    bool ctrl_ok = true;
-    float ibus = foc->bus_current_filtered_a;
+    uint32_t latched_faults = 0U;
+    bool control_sample_valid = true;
+    float bus_current_a = foc->bus_current_filtered_a;
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
-    warnings = sm->outer_warnings;
-    latched = MotorFault_GetProtectionBits(&sm->recovery);
-    ctrl_ok = MotorStateMachine_ControlSampleIsFinite(foc);
-    ibus = isfinite(foc->bus_current_a) ? foc->bus_current_filtered_a : NAN;
+    warnings = machine->outer_warnings;
+    latched_faults = MotorFault_GetProtectionBits(&machine->recovery);
+    control_sample_valid = MotorStateMachine_ControlSampleIsFinite(foc);
+    bus_current_a = isfinite(foc->bus_current_a) ? foc->bus_current_filtered_a : NAN;
 #endif
-    bool enc_ok = Encoder_IsOnline(enc);
-    bool active = state == MOTOR_STATE_RUNNING && mode != MOTOR_CONTROL_NONE;
-    float pos = enc_ok ? enc->mechanical_position_rad : NAN;
-    float vel = enc_ok ? enc->mechanical_velocity_continuous_rad_s : NAN;
-    float pos_ref =
-        (active && mode == MOTOR_CONTROL_POSITION) ? motor->position_reference_rad : NAN;
-    float spd_ref =
-        active && (mode == MOTOR_CONTROL_POSITION || mode == MOTOR_CONTROL_SPEED)
+    bool encoder_online = Encoder_IsOnline(encoder);
+    bool control_active = state == MOTOR_STATE_RUNNING && mode != MOTOR_CONTROL_NONE;
+    float position_rad = encoder_online ? encoder->mechanical_position_rad : NAN;
+    float speed_rad_s = encoder_online ? encoder->mechanical_velocity_continuous_rad_s : NAN;
+    float position_reference_rad =
+        (control_active && mode == MOTOR_CONTROL_POSITION) ? motor->position_reference_rad : NAN;
+    float speed_reference_rad_s =
+        control_active && (mode == MOTOR_CONTROL_POSITION || mode == MOTOR_CONTROL_SPEED)
             ? (mode == MOTOR_CONTROL_SPEED ? motor->speed_target_rad_s : motor->speed_ramped_rad_s)
             : NAN;
     float scalars[FEEDBACK_I16_COUNT] = {
         [FEEDBACK_I16_VBUS] = foc->bus_voltage_filtered_v,
-        [FEEDBACK_I16_IBUS] = ibus,
+        [FEEDBACK_I16_IBUS] = bus_current_a,
         [FEEDBACK_I16_IQ_REF] = NAN,
         [FEEDBACK_I16_IQ_ACTUAL] = NAN,
-        [FEEDBACK_I16_TEMP] = MotorStateMachine_MotorTemperatureIsFresh(sm, now_ms)
+        [FEEDBACK_I16_TEMP] = MotorStateMachine_MotorTemperatureIsFresh(machine, now_ms)
                                   ? axis->motor_temperature.celsius
                                   : NAN,
         [FEEDBACK_I16_VQ] = NAN,
         [FEEDBACK_I16_VD] = NAN,
     };
-    if (active && ctrl_ok)
+    if (control_active && control_sample_valid)
     {
         if (mode != MOTOR_CONTROL_OPEN_VOLTAGE && mode != MOTOR_CONTROL_VQ)
         {
@@ -146,210 +149,222 @@ static void write_feedback(
         scalars[FEEDBACK_I16_VQ] = foc->voltage_dq_v.q;
         scalars[FEEDBACK_I16_VD] = foc->voltage_dq_v.d;
     }
-    MotorOutputTelemetry out = axis->output_feedback;
-    BspSystem_ExitCritical(mask);
+    MotorOutputTelemetry output_telemetry = axis->output_feedback;
+    BspSystem_ExitCritical(critical_mask);
 
     /* 输出轴反馈超 10 ms 视为过期，清零 Hall/跟踪位置有效位；未知故障码收口为 UNKNOWN。 */
-    if (out.sample_counter == 0U || (uint32_t)(now_ms - out.sample_ms) > 10U)
+    if (output_telemetry.sample_counter == 0U ||
+        (uint32_t)(now_ms - output_telemetry.sample_ms) > 10U)
     {
-        out.flags &= (uint16_t)~3U;
+        output_telemetry.flags &= (uint16_t)~3U;
     }
     if ((fault & ~PROTOCOL_FAULT_WIRE_MASK) != 0U || (fault & (fault - 1U)) != 0U)
     {
         fault = MOTOR_FAULT_UNKNOWN;
     }
-    fault |= latched;
-    uint16_t valid = (uint16_t)((warnings << 12U) & PROTOCOL_FEEDBACK_WARNING_MASK);
+    fault |= latched_faults;
+    uint16_t valid_bits = (uint16_t)((warnings << 12U) & PROTOCOL_FEEDBACK_WARNING_MASK);
 
     /* 默认回报输出轴坐标；带 PROTOCOL_MOTOR_AXIS_SELECTOR 时直接回报电机轴坐标。 */
     float motion[FEEDBACK_I32_COUNT] = {NAN, NAN, NAN, NAN};
-    if (fresh)
+    if (samples_fresh)
     {
-        motion[FEEDBACK_I32_POS_REF] = pos_ref;
-        motion[FEEDBACK_I32_POS_ACTUAL] = pos;
-        motion[FEEDBACK_I32_SPEED_REF] = spd_ref;
-        motion[FEEDBACK_I32_SPEED_ACTUAL] = vel;
+        motion[FEEDBACK_I32_POS_REF] = position_reference_rad;
+        motion[FEEDBACK_I32_POS_ACTUAL] = position_rad;
+        motion[FEEDBACK_I32_SPEED_REF] = speed_reference_rad_s;
+        motion[FEEDBACK_I32_SPEED_ACTUAL] = speed_rad_s;
         if (!motor_axis)
         {
-            bool output_ok = (out.flags & 2U) != 0U && isfinite(out.tracked_position_rad) &&
-                             out.gear_ratio >= 1.0f && (out.direction == 1 || out.direction == -1);
-            float scale = output_ok ? (float)out.direction / out.gear_ratio : NAN;
-            motion[FEEDBACK_I32_POS_ACTUAL] = output_ok ? out.tracked_position_rad : NAN;
-            motion[FEEDBACK_I32_POS_REF] =
-                motion[FEEDBACK_I32_POS_ACTUAL] + (pos_ref - pos) * scale;
-            motion[FEEDBACK_I32_SPEED_REF] *= scale;
-            motion[FEEDBACK_I32_SPEED_ACTUAL] = output_ok ? out.speed_rad_s : NAN;
+            bool output_valid =
+                (output_telemetry.flags & 2U) != 0U &&
+                isfinite(output_telemetry.tracked_position_rad) &&
+                output_telemetry.gear_ratio >= 1.0f &&
+                (output_telemetry.direction == 1 || output_telemetry.direction == -1);
+            float output_scale =
+                output_valid ? (float)output_telemetry.direction / output_telemetry.gear_ratio
+                             : NAN;
+            motion[FEEDBACK_I32_POS_ACTUAL] =
+                output_valid ? output_telemetry.tracked_position_rad : NAN;
+            motion[FEEDBACK_I32_POS_REF] = motion[FEEDBACK_I32_POS_ACTUAL] +
+                                           (position_reference_rad - position_rad) * output_scale;
+            motion[FEEDBACK_I32_SPEED_REF] *= output_scale;
+            motion[FEEDBACK_I32_SPEED_ACTUAL] = output_valid ? output_telemetry.speed_rad_s : NAN;
         }
     }
 
-    uint8_t *out_buf = reply->data;
-    YgProtocol_WriteU16Le(out_buf, (uint16_t)code);
-    YgProtocol_WriteU16Le(out_buf + 2U, seq);
-    YgProtocol_WriteU32Le(out_buf + FEEDBACK_OFF_FAULT, fault);
-    for (unsigned i = 0U; i < FEEDBACK_I32_COUNT; ++i)
+    uint8_t *payload = reply->data;
+    YgProtocol_WriteU16Le(payload, (uint16_t)code);
+    YgProtocol_WriteU16Le(payload + 2U, sequence);
+    YgProtocol_WriteU32Le(payload + FEEDBACK_OFF_FAULT, fault);
+    for (unsigned index = 0U; index < FEEDBACK_I32_COUNT; ++index)
     {
         YgProtocol_WriteU32Le(
-            out_buf + FEEDBACK_OFF_I32 + i * 4U,
-            (uint32_t)encode_scaled(motion[i], 1000.0f, INT32_MAX, (uint16_t)(1U << i), &valid));
+            payload + FEEDBACK_OFF_I32 + index * 4U,
+            (uint32_t)encode_scaled(
+                motion[index], 1000.0f, INT32_MAX, (uint16_t)(1U << index), &valid_bits));
     }
-    for (unsigned i = 0U; i < FEEDBACK_I16_COUNT; ++i)
+    for (unsigned index = 0U; index < FEEDBACK_I16_COUNT; ++index)
     {
-        YgProtocol_WriteU16Le(out_buf + FEEDBACK_OFF_I16 + i * 2U,
-                              (uint16_t)encode_scaled(fresh ? scalars[i] : NAN,
-                                                      (float)s_i16_scales[i],
+        YgProtocol_WriteU16Le(payload + FEEDBACK_OFF_I16 + index * 2U,
+                              (uint16_t)encode_scaled(samples_fresh ? scalars[index] : NAN,
+                                                      (float)s_i16_scales[index],
                                                       INT16_MAX,
-                                                      (uint16_t)(1U << s_i16_valid_bits[i]),
-                                                      &valid));
+                                                      (uint16_t)(1U << s_i16_valid_bits[index]),
+                                                      &valid_bits));
     }
-    YgProtocol_WriteU16Le(out_buf + FEEDBACK_OFF_VALID, valid);
-    out_buf[FEEDBACK_OFF_NODE] = adapter->endpoint->node_id;
-    out_buf[FEEDBACK_OFF_STATE] =
+    YgProtocol_WriteU16Le(payload + FEEDBACK_OFF_VALID, valid_bits);
+    payload[FEEDBACK_OFF_NODE] = adapter->endpoint->node_id;
+    payload[FEEDBACK_OFF_STATE] =
         fault != 0U ? 8U : ((unsigned)state < sizeof(s_wire_states) ? s_wire_states[state] : 8U);
-    out_buf[FEEDBACK_OFF_MODE] = mode < sizeof(s_wire_modes) ? s_wire_modes[mode] : 0U;
-    out_buf[FEEDBACK_OFF_OUTPUT_FLAGS] = (uint8_t)out.flags;
+    payload[FEEDBACK_OFF_MODE] = mode < sizeof(s_wire_modes) ? s_wire_modes[mode] : 0U;
+    payload[FEEDBACK_OFF_OUTPUT_FLAGS] = (uint8_t)output_telemetry.flags;
     reply->length = FEEDBACK_WIRE_SIZE;
 }
 
 /* ---------- 2. 实时目标给定（Type 116） ---------- */
-
 static void
-handle_control(AppProtocol *adapter, const yg_protocol_message_t *req, ProtocolResponse *reply)
+handle_control(AppProtocol *adapter, const yg_protocol_message_t *request, ProtocolResponse *reply)
 {
     ProtocolCode code = PROTOCOL_RESULT_BAD_LENGTH;
-    MotorStateMachine *sm = &adapter->axis->state_machine;
+    MotorStateMachine *machine = &adapter->axis->state_machine;
     bool motor_axis = false;
-    if (req->payload_length == PROTOCOL_CONTROL_SIZE)
+    if (request->payload_length == PROTOCOL_CONTROL_SIZE)
     {
-        const uint8_t *p = req->payload;
-        MotorControlMode mode = decode_mode(p[0]);
-        motor_axis = (p[1] & PROTOCOL_MOTOR_AXIS_SELECTOR) != 0U;
+        const uint8_t *payload = request->payload;
+        MotorControlMode mode = decode_mode(payload[0]);
+        motor_axis = (payload[1] & PROTOCOL_MOTOR_AXIS_SELECTOR) != 0U;
         if (mode == MOTOR_CONTROL_NONE)
         {
             code = PROTOCOL_RESULT_UNSUPPORTED;
         }
-        else if (sm->motion_lease_active &&
-                 (uint32_t)(BspSystem_TimeMs() - sm->motion_renewed_ms) >= PROTOCOL_MOTION_LEASE_MS)
+        else if (machine->motion_lease_active &&
+                 (uint32_t)(BspSystem_TimeMs() - machine->motion_renewed_ms) >=
+                     PROTOCOL_MOTION_LEASE_MS)
         {
             code = PROTOCOL_RESULT_DENIED;
         }
         else
         {
-            float v0 = (float)(int32_t)YgProtocol_ReadU32Le(p + 4U) * 0.001f;
-            float v1 = (float)(int32_t)YgProtocol_ReadU32Le(p + 8U) * 0.001f;
-            float v2 = (float)(int32_t)YgProtocol_ReadU32Le(p + 12U) * 0.001f;
-            MotorTarget t = {.mode = (uint16_t)mode};
+            float field0 = (float)(int32_t)YgProtocol_ReadU32Le(payload + 4U) * 0.001f;
+            float field1 = (float)(int32_t)YgProtocol_ReadU32Le(payload + 8U) * 0.001f;
+            float field2 = (float)(int32_t)YgProtocol_ReadU32Le(payload + 12U) * 0.001f;
+            MotorTarget target = {.mode = (uint16_t)mode};
             code = PROTOCOL_RESULT_OK;
             if (mode == MOTOR_CONTROL_CURRENT)
             {
-                t.iq_a = v0;
+                target.iq_a = field0;
             }
             else if (mode == MOTOR_CONTROL_VQ)
             {
-                t.vq_v = v0;
+                target.vq_v = field0;
             }
             else if (mode == MOTOR_CONTROL_OPEN_VOLTAGE)
             {
-                t.frequency_hz = v0;
-                t.vq_v = v1;
-                t.vd_v = v2;
+                target.frequency_hz = field0;
+                target.vq_v = field1;
+                target.vd_v = field2;
             }
             else if (mode == MOTOR_CONTROL_OPEN_CURRENT)
             {
-                t.frequency_hz = v0;
-                t.iq_a = v1;
-                t.id_a = v2;
+                target.frequency_hz = field0;
+                target.iq_a = field1;
+                target.id_a = field2;
             }
             else if (mode == MOTOR_CONTROL_SPEED && motor_axis)
             {
-                t.speed_rad_s = v0;
+                target.speed_rad_s = field0;
             }
             else
             {
-                MotorOutputCoordinates c;
-                if (!MotorStateMachine_ReadOutputCoordinates(sm, &c) ||
-                    !isfinite(c.output_position_rad) || !(c.gear_ratio >= 1.0f) ||
-                    (c.direction != 1 && c.direction != -1))
+                MotorOutputCoordinates coordinates;
+                if (!MotorStateMachine_ReadOutputCoordinates(machine, &coordinates) ||
+                    !isfinite(coordinates.output_position_rad) ||
+                    !(coordinates.gear_ratio >= 1.0f) ||
+                    (coordinates.direction != 1 && coordinates.direction != -1))
                 {
                     code = PROTOCOL_RESULT_DENIED;
                 }
                 else
                 {
-                    float scale = (float)c.direction * c.gear_ratio;
+                    float axis_scale = (float)coordinates.direction * coordinates.gear_ratio;
                     if (mode == MOTOR_CONTROL_POSITION)
                     {
-                        t.position_rad =
-                            c.motor_position_rad + (v0 - c.output_position_rad) * scale;
+                        target.position_rad =
+                            coordinates.motor_position_rad +
+                            (field0 - coordinates.output_position_rad) * axis_scale;
                     }
                     else
                     {
-                        t.speed_rad_s = v0 * scale;
+                        target.speed_rad_s = field0 * axis_scale;
                     }
                 }
             }
             if (code == PROTOCOL_RESULT_OK)
             {
-                MotorControlResult res = MotorStateMachine_SetTarget(sm, &t);
-                if (res == MOTOR_CONTROL_ACCEPTED)
+                MotorControlResult result = MotorStateMachine_SetTarget(machine, &target);
+                if (result == MOTOR_CONTROL_ACCEPTED)
                 {
-                    sm->motion_renewed_ms = BspSystem_TimeMs();
+                    machine->motion_renewed_ms = BspSystem_TimeMs();
                 }
                 else
                 {
-                    code = (ProtocolCode)res;
+                    code = (ProtocolCode)result;
                 }
             }
         }
     }
-    write_feedback(adapter, code, req->sequence, motor_axis, reply);
+    write_feedback(adapter, code, request->sequence, motor_axis, reply);
 }
 
 /* ---------- 3. 参数读写、保存与恢复默认（Type 120–123） ---------- */
-static ProtocolCode
-handle_parameter(AppProtocol *adapter, const yg_protocol_message_t *req, ProtocolResponse *reply)
+static ProtocolCode handle_parameter(AppProtocol *adapter,
+                                     const yg_protocol_message_t *request,
+                                     ProtocolResponse *reply)
 {
-    uint8_t id = 0U, vtype = 0U;
-    uint32_t val = 0U;
+    uint8_t parameter_id = 0U;
+    uint8_t value_type = 0U;
+    uint32_t raw_value = 0U;
     ParameterStatus status;
-    if (req->message_type == PROTOCOL_READ_PARAMETER)
+    if (request->message_type == PROTOCOL_READ_PARAMETER)
     {
-        if (req->payload_length != 1U && req->payload_length != 4U)
+        if (request->payload_length != 1U && request->payload_length != 4U)
         {
             return PROTOCOL_RESULT_BAD_LENGTH;
         }
-        id = req->payload[0];
-        status = MotorAxis_ReadParameter(adapter->axis, id, &vtype, &val);
+        parameter_id = request->payload[0];
+        status = MotorAxis_ReadParameter(adapter->axis, parameter_id, &value_type, &raw_value);
     }
-    else if (req->message_type == PROTOCOL_WRITE_PARAMETER)
+    else if (request->message_type == PROTOCOL_WRITE_PARAMETER)
     {
-        if (req->payload_length != 6U)
+        if (request->payload_length != 6U)
         {
             return PROTOCOL_RESULT_BAD_LENGTH;
         }
-        id = req->payload[0];
-        vtype = req->payload[1];
-        val = YgProtocol_ReadU32Le(req->payload + 2U);
-        status = MotorAxis_WriteParameter(adapter->axis, id, vtype, val);
+        parameter_id = request->payload[0];
+        value_type = request->payload[1];
+        raw_value = YgProtocol_ReadU32Le(request->payload + 2U);
+        status = MotorAxis_WriteParameter(adapter->axis, parameter_id, value_type, raw_value);
         if (status == PARAMETER_OK)
         {
-            (void)MotorAxis_ReadParameter(adapter->axis, id, &vtype, &val);
+            (void)MotorAxis_ReadParameter(adapter->axis, parameter_id, &value_type, &raw_value);
         }
     }
     else
     {
-        if (req->payload_length != 0U)
+        if (request->payload_length != 0U)
         {
             return PROTOCOL_RESULT_BAD_LENGTH;
         }
-        return (ProtocolCode)(req->message_type == PROTOCOL_SAVE_PARAMETER
+        return (ProtocolCode)(request->message_type == PROTOCOL_SAVE_PARAMETER
                                   ? MotorAxis_SaveParameters(adapter->axis)
                                   : MotorAxis_RestoreControlDefaults(adapter->axis));
     }
     if (status == PARAMETER_OK)
     {
         Protocol_WriteResult(reply, PROTOCOL_RESULT_OK, 0U);
-        reply->data[4] = id;
-        reply->data[5] = vtype;
-        YgProtocol_WriteU32Le(reply->data + 6U, val);
+        reply->data[4] = parameter_id;
+        reply->data[5] = value_type;
+        YgProtocol_WriteU32Le(reply->data + 6U, raw_value);
         reply->length = 10U;
     }
     return (ProtocolCode)status;
@@ -357,14 +372,14 @@ handle_parameter(AppProtocol *adapter, const yg_protocol_message_t *req, Protoco
 
 /* ---------- 4. 启动（Type 117）与标定（Type 160） ---------- */
 static ProtocolCode
-handle_start(MotorStateMachine *sm, const yg_protocol_message_t *req, uint16_t *detail_out)
+handle_start(MotorStateMachine *machine, const yg_protocol_message_t *request, uint16_t *detail_out)
 {
-    if (req->payload_length != 2U && req->payload_length != 4U)
+    if (request->payload_length != 2U && request->payload_length != 4U)
     {
         return PROTOCOL_RESULT_BAD_LENGTH;
     }
-    uint8_t flags = req->payload[1];
-    MotorControlMode mode = decode_mode(req->payload[0]);
+    uint8_t flags = request->payload[1];
+    MotorControlMode mode = decode_mode(request->payload[0]);
     if (mode == MOTOR_CONTROL_NONE)
     {
         return PROTOCOL_RESULT_UNSUPPORTED;
@@ -374,152 +389,156 @@ handle_start(MotorStateMachine *sm, const yg_protocol_message_t *req, uint16_t *
     {
         return PROTOCOL_RESULT_BAD_FIELD;
     }
-    MotorControlResult res = flags == PROTOCOL_START_HOST_POSITION_UNLIMITED
-                                 ? MotorStateMachine_RequestHostPosition(sm)
-                                 : MotorStateMachine_RequestStart(sm, mode);
-    if (res == MOTOR_CONTROL_ACCEPTED)
+    MotorControlResult result = flags == PROTOCOL_START_HOST_POSITION_UNLIMITED
+                                    ? MotorStateMachine_RequestHostPosition(machine)
+                                    : MotorStateMachine_RequestStart(machine, mode);
+    if (result == MOTOR_CONTROL_ACCEPTED)
     {
-        sm->motion_renewed_ms = BspSystem_TimeMs();
+        machine->motion_renewed_ms = BspSystem_TimeMs();
         BspSystem_MemoryBarrier();
-        sm->motion_lease_active = true;
+        machine->motion_lease_active = true;
     }
-    *detail_out = res == MOTOR_CONTROL_DENIED ? 0x0105U : 0U;
-    return (ProtocolCode)res;
+    *detail_out = result == MOTOR_CONTROL_DENIED ? 0x0105U : 0U;
+    return (ProtocolCode)result;
 }
 
-static void
-handle_calibration(MotorStateMachine *sm, const yg_protocol_message_t *req, ProtocolResponse *reply)
+static void handle_calibration(MotorStateMachine *machine,
+                               const yg_protocol_message_t *request,
+                               ProtocolResponse *reply)
 {
-    static const uint8_t s_kinds[] = {
+    static const uint8_t s_calibration_kinds[] = {
         [PROTOCOL_CALIB_KIND_ENCODER_LUT] = MOTOR_CALIBRATION_ENCODER_LINEARIZATION,
         [PROTOCOL_CALIB_KIND_ELECTRICAL_ZERO] = MOTOR_CALIBRATION_ELECTRICAL_ZERO,
         [PROTOCOL_CALIB_KIND_MECHANICAL_ZERO] = MOTOR_CALIBRATION_MECHANICAL_ZERO,
     };
-    if (req->payload_length != 2U)
+    if (request->payload_length != 2U)
     {
         Protocol_WriteResult(reply, PROTOCOL_RESULT_BAD_LENGTH, 0U);
         return;
     }
     ProtocolCode code = PROTOCOL_RESULT_OK;
-    uint8_t op = req->payload[0];
-    uint8_t kind = req->payload[1];
-    if (op == PROTOCOL_CALIB_OP_START)
+    uint8_t operation = request->payload[0];
+    uint8_t calibration_kind = request->payload[1];
+    if (operation == PROTOCOL_CALIB_OP_START)
     {
-        MotorCalibrationType type =
-            kind < sizeof(s_kinds) ? (MotorCalibrationType)s_kinds[kind] : MOTOR_CALIBRATION_NONE;
-        code = type == MOTOR_CALIBRATION_NONE
+        MotorCalibrationType calibration_type =
+            calibration_kind < sizeof(s_calibration_kinds)
+                ? (MotorCalibrationType)s_calibration_kinds[calibration_kind]
+                : MOTOR_CALIBRATION_NONE;
+        code = calibration_type == MOTOR_CALIBRATION_NONE
                    ? PROTOCOL_RESULT_UNSUPPORTED
-                   : (ProtocolCode)MotorStateMachine_RequestCalibration(sm, type);
+                   : (ProtocolCode)MotorStateMachine_RequestCalibration(machine, calibration_type);
     }
-    else if (op == PROTOCOL_CALIB_OP_STOP)
+    else if (operation == PROTOCOL_CALIB_OP_STOP)
     {
-        MotorStateMachine_RequestStop(sm);
+        MotorStateMachine_RequestStop(machine);
     }
-    else if (op != PROTOCOL_CALIB_OP_QUERY)
+    else if (operation != PROTOCOL_CALIB_OP_QUERY)
     {
         code = PROTOCOL_RESULT_BAD_FIELD;
     }
     Protocol_WriteResult(reply, code, 0U);
-    reply->data[4] = (uint8_t)sm->calibration_type;
-    reply->data[5] = (uint8_t)sm->calibration_result;
-    reply->data[6] = (sm->calibration_saved_epoch != 0U &&
-                      sm->calibration_saved_epoch == sm->calibration_result_epoch)
+    reply->data[4] = (uint8_t)machine->calibration_type;
+    reply->data[5] = (uint8_t)machine->calibration_result;
+    reply->data[6] = (machine->calibration_saved_epoch != 0U &&
+                      machine->calibration_saved_epoch == machine->calibration_result_epoch)
                          ? 1U
                          : 0U;
-    reply->data[7] = (uint8_t)(sm->calibration_failure != MOTOR_FAULT_NONE ? 1U : 0U);
+    reply->data[7] = (uint8_t)(machine->calibration_failure != MOTOR_FAULT_NONE ? 1U : 0U);
     reply->length = 8U;
 }
 
 /* ---------- 5. 应用命令统一分发入口 ---------- */
 static yg_protocol_result_t
-dispatch_app_command(void *context, const yg_protocol_message_t *req, ProtocolResponse *reply)
+dispatch_app_command(void *context, const yg_protocol_message_t *request, ProtocolResponse *reply)
 {
     AppProtocol *adapter = context;
-    MotorStateMachine *sm = &adapter->axis->state_machine;
+    MotorStateMachine *machine = &adapter->axis->state_machine;
     ProtocolCode code = PROTOCOL_RESULT_OK;
     uint16_t detail = 0U;
 
     /* 状态查询允许任意源节点读取，但只有主控节点可续期运动租约与上位机位置会话。 */
-    if (req->message_type == PROTOCOL_GET_MOTOR_STATE)
+    if (request->message_type == PROTOCOL_GET_MOTOR_STATE)
     {
-        if (req->payload_length > 1U)
+        if (request->payload_length > 1U)
         {
             code = PROTOCOL_RESULT_BAD_LENGTH;
         }
         else
         {
-            bool motor_axis =
-                req->payload_length == 1U && (req->payload[0] & PROTOCOL_MOTOR_AXIS_SELECTOR) != 0U;
-            if (req->source_node == PROTOCOL_MASTER_ID)
+            bool motor_axis = request->payload_length == 1U &&
+                              (request->payload[0] & PROTOCOL_MOTOR_AXIS_SELECTOR) != 0U;
+            if (request->source_node == PROTOCOL_MASTER_ID)
             {
-                MotorStateMachine_KeepHostPositionAlive(sm);
-                if (sm->motion_lease_active)
+                MotorStateMachine_KeepHostPositionAlive(machine);
+                if (machine->motion_lease_active)
                 {
-                    sm->motion_renewed_ms = BspSystem_TimeMs();
+                    machine->motion_renewed_ms = BspSystem_TimeMs();
                 }
             }
             write_feedback(adapter, PROTOCOL_RESULT_OK, 0U, motor_axis, reply);
             return YG_PROTOCOL_OK;
         }
     }
-    else if (req->source_node != PROTOCOL_MASTER_ID)
+    else if (request->source_node != PROTOCOL_MASTER_ID)
     {
         code = PROTOCOL_RESULT_FORBIDDEN;
     }
     else
     {
-        switch (req->message_type)
+        switch (request->message_type)
         {
         case PROTOCOL_START:
-            code = handle_start(sm, req, &detail);
+            code = handle_start(machine, request, &detail);
             break;
         case PROTOCOL_CONTROL:
-            handle_control(adapter, req, reply);
+            handle_control(adapter, request, reply);
             return YG_PROTOCOL_OK;
         case PROTOCOL_STOP:
-            if (req->payload_length != 0U)
+            if (request->payload_length != 0U)
             {
                 return YG_PROTOCOL_INVALID_FIELD;
             }
-            MotorStateMachine_RequestStop(sm);
-            if (!MotorStateMachine_ArePhasesDisabled(sm))
+            MotorStateMachine_RequestStop(machine);
+            if (!MotorStateMachine_ArePhasesDisabled(machine))
             {
                 code = PROTOCOL_RESULT_ACCEPTED;
                 detail = 1U;
             }
             break;
         case PROTOCOL_CLEAR_FAULT:
-            if (req->payload_length != 0U)
+            if (request->payload_length != 0U)
             {
                 return YG_PROTOCOL_INVALID_FIELD;
             }
             {
-                MotorControlResult res = MotorStateMachine_RequestFaultClear(sm);
-                code = res == MOTOR_CONTROL_ACCEPTED ? PROTOCOL_RESULT_OK : (ProtocolCode)res;
+                MotorControlResult result = MotorStateMachine_RequestFaultClear(machine);
+                code = result == MOTOR_CONTROL_ACCEPTED ? PROTOCOL_RESULT_OK : (ProtocolCode)result;
             }
             break;
         case PROTOCOL_READ_PARAMETER:
         case PROTOCOL_WRITE_PARAMETER:
         case PROTOCOL_SAVE_PARAMETER:
         case PROTOCOL_RESTORE_CONTROL_DEFAULTS:
-            code = handle_parameter(adapter, req, reply);
+            code = handle_parameter(adapter, request, reply);
             break;
         case PROTOCOL_CALIBRATION:
-            handle_calibration(sm, req, reply);
+            handle_calibration(machine, request, reply);
             return YG_PROTOCOL_OK;
         case PROTOCOL_HARDWARE_CHECK:
             if (adapter->hardware_check.handle == NULL)
             {
                 return YG_PROTOCOL_ROUTE_NOT_FOUND;
             }
-            if (req->payload_length > 1U)
+            if (request->payload_length > 1U)
             {
                 code = PROTOCOL_RESULT_BAD_LENGTH;
                 break;
             }
-            code = adapter->hardware_check.handle(adapter->hardware_check.context,
-                                                  req->payload_length == 1U ? req->payload[0] : 0U,
-                                                  reply);
+            code = adapter->hardware_check.handle(
+                adapter->hardware_check.context,
+                request->payload_length == 1U ? request->payload[0] : 0U,
+                reply);
             break;
         default:
             return YG_PROTOCOL_ROUTE_NOT_FOUND;

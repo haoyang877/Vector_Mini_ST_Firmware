@@ -221,60 +221,63 @@ yg_protocol_result_t Protocol_QueueMessage(ProtocolEndpoint *endpoint,
 static yg_protocol_result_t handle_device_query(ProtocolEndpoint *endpoint,
                                                 ProtocolExchange *exchange)
 {
-    const yg_protocol_message_t *req = &exchange->request;
-    ProtocolResponse *rsp = &exchange->reply;
-    ProtocolWriter w;
-    if (req->message_type == PROTOCOL_GET_DEVICE_STATUS)
+    const yg_protocol_message_t *request = &exchange->request;
+    ProtocolResponse *reply = &exchange->reply;
+    ProtocolWriter writer;
+    if (request->message_type == PROTOCOL_GET_DEVICE_STATUS)
     {
-        if (req->payload_length != 0U)
+        if (request->payload_length != 0U)
         {
-            Protocol_WriteResult(rsp, PROTOCOL_RESULT_BAD_LENGTH, 0U);
+            Protocol_WriteResult(reply, PROTOCOL_RESULT_BAD_LENGTH, 0U);
             return YG_PROTOCOL_OK;
         }
-        const ProtocolDeviceStatus *st = &endpoint->device_status;
-        ProtocolWriter_BeginResult(
-            &w, rsp, st->epoch_valid ? PROTOCOL_RESULT_OK : PROTOCOL_RESULT_BUSY, 0U);
-        ProtocolWriter_U8(&w, st->role);
-        ProtocolWriter_U8(&w, st->boot_state);
-        ProtocolWriter_U16(&w, st->epoch_valid ? 1U : 0U);
-        ProtocolWriter_U32(&w, (uint32_t)st->boot_epoch);
-        ProtocolWriter_U32(&w, (uint32_t)(st->boot_epoch >> 32U));
-        ProtocolWriter_End(&w);
+        const ProtocolDeviceStatus *device_status = &endpoint->device_status;
+        ProtocolWriter_BeginResult(&writer,
+                                   reply,
+                                   device_status->epoch_valid ? PROTOCOL_RESULT_OK
+                                                              : PROTOCOL_RESULT_BUSY,
+                                   0U);
+        ProtocolWriter_U8(&writer, device_status->role);
+        ProtocolWriter_U8(&writer, device_status->boot_state);
+        ProtocolWriter_U16(&writer, device_status->epoch_valid ? 1U : 0U);
+        ProtocolWriter_U32(&writer, (uint32_t)device_status->boot_epoch);
+        ProtocolWriter_U32(&writer, (uint32_t)(device_status->boot_epoch >> 32U));
+        ProtocolWriter_End(&writer);
         return YG_PROTOCOL_OK;
     }
-    if (req->payload_length != PROTOCOL_PAGE_REQUEST_SIZE ||
-        YgProtocol_ReadU16Le(req->payload + 10U) != 0U)
+    if (request->payload_length != PROTOCOL_PAGE_REQUEST_SIZE ||
+        YgProtocol_ReadU16Le(request->payload + 10U) != 0U)
     {
         return YG_PROTOCOL_INVALID_FIELD;
     }
-    uint16_t page = YgProtocol_ReadU16Le(req->payload + 8U);
-    if (req->message_type == PROTOCOL_GET_CAPS ? page != 0U : page > 2U)
+    uint16_t page = YgProtocol_ReadU16Le(request->payload + 8U);
+    if (request->message_type == PROTOCOL_GET_CAPS ? page != 0U : page > 2U)
     {
         return YG_PROTOCOL_INVALID_FIELD;
     }
     if (!endpoint->device.device_description_available)
     {
-        Protocol_WriteResult(rsp, PROTOCOL_RESULT_BUSY, 0U);
+        Protocol_WriteResult(reply, PROTOCOL_RESULT_BUSY, 0U);
         return YG_PROTOCOL_OK;
     }
-    if (req->message_type == PROTOCOL_GET_INFO)
+    if (request->message_type == PROTOCOL_GET_INFO)
     {
         if (page != 0U)
         {
-            memcpy(rsp->data, endpoint->device.maintenance_pages[page - 1U], 32U);
-            rsp->length = 32U;
+            memcpy(reply->data, endpoint->device.maintenance_pages[page - 1U], 32U);
+            reply->length = 32U;
             return YG_PROTOCOL_OK;
         }
         typedef char info_wire_ok[sizeof(ProtocolInfo) == 32U ? 1 : -1];
         (void)sizeof(info_wire_ok);
-        memcpy(rsp->data, &endpoint->device.info, sizeof(ProtocolInfo));
-        rsp->length = sizeof(ProtocolInfo);
+        memcpy(reply->data, &endpoint->device.info, sizeof(ProtocolInfo));
+        reply->length = sizeof(ProtocolInfo);
         return YG_PROTOCOL_OK;
     }
     typedef char caps_wire_ok[sizeof(ProtocolCaps) == 16U ? 1 : -1];
     (void)sizeof(caps_wire_ok);
-    memcpy(rsp->data, &endpoint->device.capabilities, sizeof(ProtocolCaps));
-    rsp->length = sizeof(ProtocolCaps);
+    memcpy(reply->data, &endpoint->device.capabilities, sizeof(ProtocolCaps));
+    reply->length = sizeof(ProtocolCaps);
     return YG_PROTOCOL_OK;
 }
 

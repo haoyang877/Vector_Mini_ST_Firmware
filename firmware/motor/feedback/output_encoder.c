@@ -3,14 +3,14 @@
 #include <math.h>
 #include <string.h>
 
-static float wrap(float angle)
+static float wrap_angle_2pi(float angle_rad)
 {
-    return Math_Wrap2Pi(angle);
+    return Math_Wrap2Pi(angle_rad);
 }
 
-static float delta(float angle)
+static float angle_delta_rad(float angle_rad)
 {
-    return wrap(angle + _PI) - _PI;
+    return wrap_angle_2pi(angle_rad + _PI) - _PI;
 }
 
 void OutputEncoder_Init(OutputEncoder *encoder, float gear_ratio)
@@ -24,17 +24,20 @@ void OutputEncoder_Init(OutputEncoder *encoder, float gear_ratio)
 
 void OutputEncoder_Locate(OutputEncoder *encoder, uint16_t motor_q15, float hall_rad)
 {
-    const OutputEncoderParams *p = &encoder->params;
+    const OutputEncoderParams *params = &encoder->params;
     float motor_rad = (float)motor_q15 * (_2PI / 65536.0f);
-    float turns = 0.0f;
-    if (p->gear_ratio != 1.0f)
+    float motor_turns = 0.0f;
+    if (params->gear_ratio != 1.0f)
     {
-        turns = (float)Math_RoundInt(
-            ((float)p->direction * p->gear_ratio * hall_rad + p->phase_rad - motor_rad) / _2PI);
+        motor_turns =
+            (float)Math_RoundInt(((float)params->direction * params->gear_ratio * hall_rad +
+                                  params->phase_rad - motor_rad) /
+                                 _2PI);
     }
-    encoder->position_rad =
-        wrap((float)p->direction * (motor_rad + turns * _2PI - p->phase_rad) / p->gear_ratio -
-             p->zero_rad);
+    encoder->position_rad = wrap_angle_2pi(
+        (float)params->direction * (motor_rad + motor_turns * _2PI - params->phase_rad) /
+            params->gear_ratio -
+        params->zero_rad);
     encoder->initial_position_rad = encoder->position_rad;
     encoder->motor_delta_q15 = 0;
     encoder->previous_motor_q15 = motor_q15;
@@ -62,58 +65,66 @@ bool OutputEncoder_IsReady(const OutputEncoder *encoder)
 
 void OutputEncoder_SetZero(OutputEncoder *encoder)
 {
-    encoder->params.zero_rad = wrap(encoder->params.zero_rad + encoder->position_rad);
+    encoder->params.zero_rad = wrap_angle_2pi(encoder->params.zero_rad + encoder->position_rad);
     encoder->params.status |= OUTPUT_ENCODER_ZERO_SET;
-    encoder->position_rad = encoder->initial_position_rad = 0.0f;
+    encoder->position_rad = 0.0f;
+    encoder->initial_position_rad = 0.0f;
     encoder->motor_delta_q15 = 0;
 }
 
-void OutputEncoder_CalibBegin(OutputEncoderCalib *cal, float gear_ratio)
+void OutputEncoder_CalibBegin(OutputEncoderCalib *calibration, float gear_ratio)
 {
     /* 不清零整个样本数组，count 决定可读范围。 */
-    cal->count = 0U;
-    cal->motor_sum_counts = 0;
-    cal->sin_sum_counts = cal->cos_sum_counts = cal->sample_count = 0U;
-    cal->step_counts =
+    calibration->count = 0U;
+    calibration->motor_sum_counts = 0;
+    calibration->sin_sum_counts = 0U;
+    calibration->cos_sum_counts = 0U;
+    calibration->sample_count = 0U;
+    calibration->step_counts =
         (int32_t)(gear_ratio * 65536.0f * 1.01f / (float)(OUTPUT_ENCODER_CAL_SAMPLES - 1U));
 }
 
-void OutputEncoder_CalibSample(OutputEncoderCalib *cal,
+void OutputEncoder_CalibSample(OutputEncoderCalib *calibration,
                                uint16_t motor_q15,
                                uint16_t sin_counts,
                                uint16_t cos_counts)
 {
-    if (cal->count == OUTPUT_ENCODER_CAL_SAMPLES)
+    if (calibration->count == OUTPUT_ENCODER_CAL_SAMPLES)
     {
         return;
     }
-    if (cal->count == 0U)
+    if (calibration->count == 0U)
     {
-        cal->motor_counts = cal->first_counts = motor_q15;
+        calibration->motor_counts = motor_q15;
+        calibration->first_counts = motor_q15;
     }
     else
     {
-        cal->motor_counts += (int16_t)(motor_q15 - cal->previous_q15);
+        calibration->motor_counts += (int16_t)(motor_q15 - calibration->previous_q15);
     }
-    cal->previous_q15 = motor_q15;
-    cal->motor_sum_counts += cal->motor_counts;
-    cal->sin_sum_counts += sin_counts;
-    cal->cos_sum_counts += cos_counts;
-    ++cal->sample_count;
-    int32_t dist = cal->motor_counts - cal->first_counts;
-    if ((dist < 0 ? -dist : dist) >= (int32_t)cal->count * cal->step_counts)
+    calibration->previous_q15 = motor_q15;
+    calibration->motor_sum_counts += calibration->motor_counts;
+    calibration->sin_sum_counts += sin_counts;
+    calibration->cos_sum_counts += cos_counts;
+    ++calibration->sample_count;
+    int32_t distance_counts = calibration->motor_counts - calibration->first_counts;
+    if ((distance_counts < 0 ? -distance_counts : distance_counts) >=
+        (int32_t)calibration->count * calibration->step_counts)
     {
-        uint32_t n = cal->sample_count;
-        int32_t ms = cal->motor_sum_counts;
-        int32_t half = (int32_t)(n >> 1U);
+        uint32_t sample_count = calibration->sample_count;
+        int32_t motor_sum = calibration->motor_sum_counts;
+        int32_t half_count = (int32_t)(sample_count >> 1U);
         OutputEncoder_CalibSetSample(
-            cal,
-            cal->count++,
-            (OutputEncoderCalibSample){(ms + (ms >= 0 ? half : -half)) / (int32_t)n,
-                                       (uint16_t)((cal->sin_sum_counts + (n >> 1U)) / n),
-                                       (uint16_t)((cal->cos_sum_counts + (n >> 1U)) / n)});
-        cal->motor_sum_counts = 0;
-        cal->sin_sum_counts = cal->cos_sum_counts = cal->sample_count = 0U;
+            calibration,
+            calibration->count++,
+            (OutputEncoderCalibSample){
+                (motor_sum + (motor_sum >= 0 ? half_count : -half_count)) / (int32_t)sample_count,
+                (uint16_t)((calibration->sin_sum_counts + (sample_count >> 1U)) / sample_count),
+                (uint16_t)((calibration->cos_sum_counts + (sample_count >> 1U)) / sample_count)});
+        calibration->motor_sum_counts = 0;
+        calibration->sin_sum_counts = 0U;
+        calibration->cos_sum_counts = 0U;
+        calibration->sample_count = 0U;
     }
 }
 
@@ -124,123 +135,136 @@ void OutputEncoder_CalibSample(OutputEncoderCalib *cal,
 #pragma Ospace
 #endif
 
-static float sample_phase(const OutputEncoderCalibSample *sample,
-                          LinearHall *hall,
-                          const EncoderCalibration *motor,
-                          float ratio,
-                          int32_t direction)
+static float sample_phase_rad(const OutputEncoderCalibSample *sample,
+                              LinearHall *hall,
+                              const EncoderCalibration *motor_calibration,
+                              float gear_ratio,
+                              int32_t direction)
 {
     LinearHall_Update(hall, sample->sin_counts, sample->cos_counts);
-    float motor_rad =
-        (float)Encoder_Linearize(motor, (uint16_t)sample->motor_counts) * (_2PI / 65536.0f);
-    return motor_rad - (float)direction * ratio * hall->val.angle_rad;
+    float motor_rad = (float)Encoder_Linearize(motor_calibration, (uint16_t)sample->motor_counts) *
+                      (_2PI / 65536.0f);
+    return motor_rad - (float)direction * gear_ratio * hall->val.angle_rad;
 }
 
-static int32_t corrected_counts(int32_t motor_counts, const EncoderCalibration *motor)
+static int32_t corrected_counts(int32_t motor_counts, const EncoderCalibration *motor_calibration)
 {
-    uint16_t raw = (uint16_t)motor_counts;
-    return motor_counts + (int16_t)(Encoder_Linearize(motor, raw) - raw);
+    uint16_t raw_q15 = (uint16_t)motor_counts;
+    return motor_counts + (int16_t)(Encoder_Linearize(motor_calibration, raw_q15) - raw_q15);
 }
 
 /* 9 抽头二项平滑滤波配对角度，避免 Hall 平台段引入局部角度倒退。 */
-static int32_t read_filtered_pair(const OutputEncoderCalib *cal,
-                                  unsigned i,
+static int32_t read_filtered_pair(const OutputEncoderCalib *calibration,
+                                  unsigned sample_index,
                                   LinearHall *hall,
-                                  const EncoderCalibration *motor)
+                                  const EncoderCalibration *motor_calibration)
 {
-    static const uint8_t weights[9] = {1U, 8U, 28U, 56U, 70U, 56U, 28U, 8U, 1U};
+    static const uint8_t s_binomial_weights[9] = {1U, 8U, 28U, 56U, 70U, 56U, 28U, 8U, 1U};
     int32_t motor_sum = 0;
-    uint32_t sin_sum = 0U, cos_sum = 0U;
-    int32_t base = OutputEncoder_CalibGetSample(cal, i).motor_counts;
-    for (unsigned k = 0U; k < 9U; ++k)
+    uint32_t sin_sum = 0U;
+    uint32_t cos_sum = 0U;
+    int32_t base_counts = OutputEncoder_CalibGetSample(calibration, sample_index).motor_counts;
+    for (unsigned tap = 0U; tap < 9U; ++tap)
     {
-        const OutputEncoderCalibSample sample = OutputEncoder_CalibGetSample(cal, i + k - 4U);
-        motor_sum += (sample.motor_counts - base) * (int32_t)weights[k];
-        sin_sum += sample.sin_counts * weights[k];
-        cos_sum += sample.cos_counts * weights[k];
+        const OutputEncoderCalibSample sample =
+            OutputEncoder_CalibGetSample(calibration, sample_index + tap - 4U);
+        motor_sum += (sample.motor_counts - base_counts) * (int32_t)s_binomial_weights[tap];
+        sin_sum += sample.sin_counts * s_binomial_weights[tap];
+        cos_sum += sample.cos_counts * s_binomial_weights[tap];
     }
     LinearHall_Update(hall, (float)sin_sum * (1.0f / 256.0f), (float)cos_sum * (1.0f / 256.0f));
-    return corrected_counts(base + ((motor_sum + (motor_sum >= 0 ? 128 : -128)) / 256), motor);
+    return corrected_counts(base_counts + ((motor_sum + (motor_sum >= 0 ? 128 : -128)) / 256),
+                            motor_calibration);
 }
 
-static uint32_t build_hall_lut(const OutputEncoderCalib *cal,
+static uint32_t build_hall_lut(const OutputEncoderCalib *calibration,
                                LinearHall *hall,
-                               const EncoderCalibration *motor,
-                               float ratio,
+                               const EncoderCalibration *motor_calibration,
+                               float gear_ratio,
                                int32_t direction,
-                               float travel)
+                               float hall_travel_rad)
 {
-    for (unsigned i = 0U; i < LINEAR_HALL_LUT_SIZE; ++i)
+    for (unsigned index = 0U; index < LINEAR_HALL_LUT_SIZE; ++index)
     {
-        hall->lut_q15[i] = INT16_MIN;
+        hall->lut_q15[index] = INT16_MIN;
     }
-    unsigned count = 0U;
-    int32_t sum = 0, first_motor = 0;
-    float first_angle = 0.0f, prev_angle = 0.0f, unwrapped = 0.0f, prev_err = 0.0f;
-    const float inv_step = (float)LINEAR_HALL_LUT_SIZE / _2PI;
-    for (unsigned i = 0U; i < OUTPUT_ENCODER_CAL_SAMPLES - 8U; ++i)
+    unsigned filled_count = 0U;
+    int32_t correction_sum = 0;
+    int32_t first_motor_counts = 0;
+    float first_angle_rad = 0.0f;
+    float prev_angle_rad = 0.0f;
+    float unwrapped_rad = 0.0f;
+    float prev_error_rad = 0.0f;
+    const float inv_step_rad = (float)LINEAR_HALL_LUT_SIZE / _2PI;
+    for (unsigned index = 0U; index < OUTPUT_ENCODER_CAL_SAMPLES - 8U; ++index)
     {
-        int32_t motor_counts = read_filtered_pair(cal, i + 4U, hall, motor);
-        float angle = hall->val.angle_raw_rad;
-        if (i == 0U)
+        int32_t motor_counts = read_filtered_pair(calibration, index + 4U, hall, motor_calibration);
+        float angle_rad = hall->val.angle_raw_rad;
+        if (index == 0U)
         {
-            first_motor = motor_counts;
-            first_angle = prev_angle = unwrapped = angle;
+            first_motor_counts = motor_counts;
+            first_angle_rad = angle_rad;
+            prev_angle_rad = angle_rad;
+            unwrapped_rad = angle_rad;
             continue;
         }
-        float span = delta(angle - prev_angle);
-        if (span * travel <= 0.0f)
+        float step_span_rad = angle_delta_rad(angle_rad - prev_angle_rad);
+        if (step_span_rad * hall_travel_rad <= 0.0f)
         {
             return LINEAR_HALL_LUT_MAPPING;
         }
-        float end = unwrapped + span;
-        float ref =
-            (float)direction * (float)(motor_counts - first_motor) * (_2PI / 65536.0f) / ratio;
-        float err = ref - (end - first_angle);
-        if (i >= 2U)
+        float segment_end_rad = unwrapped_rad + step_span_rad;
+        float reference_rad = (float)direction * (float)(motor_counts - first_motor_counts) *
+                              (_2PI / 65536.0f) / gear_ratio;
+        float error_rad = reference_rad - (segment_end_rad - first_angle_rad);
+        if (index >= 2U)
         {
-            int n0 = (int)Math_CeilInt(fminf(unwrapped, end) * inv_step);
-            int n1 = (int)Math_FloorInt(fmaxf(unwrapped, end) * inv_step);
-            for (int node = n0; node <= n1; ++node)
+            int first_node =
+                (int)Math_CeilInt(fminf(unwrapped_rad, segment_end_rad) * inv_step_rad);
+            int last_node =
+                (int)Math_FloorInt(fmaxf(unwrapped_rad, segment_end_rad) * inv_step_rad);
+            for (int node = first_node; node <= last_node; ++node)
             {
-                unsigned idx = (unsigned)node & (LINEAR_HALL_LUT_SIZE - 1U);
-                if (hall->lut_q15[idx] == INT16_MIN)
+                unsigned lut_index = (unsigned)node & (LINEAR_HALL_LUT_SIZE - 1U);
+                if (hall->lut_q15[lut_index] == INT16_MIN)
                 {
-                    float frac = ((float)node / inv_step - unwrapped) / span;
-                    int32_t corr =
-                        Math_RoundInt((prev_err + frac * (err - prev_err)) * (65536.0f / _2PI));
-                    if (corr <= INT16_MIN || corr > INT16_MAX)
+                    float fraction = ((float)node / inv_step_rad - unwrapped_rad) / step_span_rad;
+                    int32_t correction_q15 =
+                        Math_RoundInt((prev_error_rad + fraction * (error_rad - prev_error_rad)) *
+                                      (65536.0f / _2PI));
+                    if (correction_q15 <= INT16_MIN || correction_q15 > INT16_MAX)
                     {
                         return LINEAR_HALL_LUT_MAPPING;
                     }
-                    hall->lut_q15[idx] = (int16_t)corr;
-                    sum += corr;
-                    ++count;
+                    hall->lut_q15[lut_index] = (int16_t)correction_q15;
+                    correction_sum += correction_q15;
+                    ++filled_count;
                 }
             }
         }
-        prev_angle = angle;
-        prev_err = err;
-        unwrapped = end;
+        prev_angle_rad = angle_rad;
+        prev_error_rad = error_rad;
+        unwrapped_rad = segment_end_rad;
     }
-    if (count != LINEAR_HALL_LUT_SIZE)
+    if (filled_count != LINEAR_HALL_LUT_SIZE)
     {
         return LINEAR_HALL_LUT_COVERAGE;
     }
-    int32_t mean = Math_RoundInt((float)sum * (1.0f / (float)LINEAR_HALL_LUT_SIZE));
-    for (unsigned i = 0U; i < LINEAR_HALL_LUT_SIZE; ++i)
+    int32_t mean_q15 = Math_RoundInt((float)correction_sum * (1.0f / (float)LINEAR_HALL_LUT_SIZE));
+    for (unsigned index = 0U; index < LINEAR_HALL_LUT_SIZE; ++index)
     {
-        int32_t corr = (int32_t)hall->lut_q15[i] - mean;
-        if (corr < INT16_MIN || corr > INT16_MAX)
+        int32_t centered_q15 = (int32_t)hall->lut_q15[index] - mean_q15;
+        if (centered_q15 < INT16_MIN || centered_q15 > INT16_MAX)
         {
             return LINEAR_HALL_LUT_MAPPING;
         }
-        hall->lut_q15[i] = (int16_t)corr;
+        hall->lut_q15[index] = (int16_t)centered_q15;
     }
     return LinearHall_LutIsMonotonic(hall->lut_q15) ? LINEAR_HALL_LUT_OK : LINEAR_HALL_LUT_MAPPING;
 }
 
-static bool fail_calib(OutputEncoder *encoder, LinearHall *hall, uint8_t lut_status, uint8_t status)
+static bool
+fail_calibration(OutputEncoder *encoder, LinearHall *hall, uint8_t lut_status, uint8_t status)
 {
     memset(hall->lut_q15, 0, sizeof(hall->lut_q15));
     hall->lut_status = lut_status;
@@ -249,83 +273,98 @@ static bool fail_calib(OutputEncoder *encoder, LinearHall *hall, uint8_t lut_sta
 }
 
 bool OutputEncoder_CalibEnd(OutputEncoder *encoder,
-                            const OutputEncoderCalib *cal,
+                            const OutputEncoderCalib *calibration,
                             LinearHall *hall,
-                            const EncoderCalibration *motor)
+                            const EncoderCalibration *motor_calibration)
 {
     encoder->ready = false;
-    float ratio = encoder->params.gear_ratio;
-    if (ratio < 1.0f || ratio > 1000000.0f || ratio != (float)(int32_t)ratio)
+    float gear_ratio = encoder->params.gear_ratio;
+    if (gear_ratio < 1.0f || gear_ratio > 1000000.0f || gear_ratio != (float)(int32_t)gear_ratio)
     {
-        return fail_calib(encoder, hall, 0U, OUTPUT_ENCODER_CAL_RELATION);
+        return fail_calibration(encoder, hall, 0U, OUTPUT_ENCODER_CAL_RELATION);
     }
-    if (cal->count != OUTPUT_ENCODER_CAL_SAMPLES || !hall->calibration_success)
+    if (calibration->count != OUTPUT_ENCODER_CAL_SAMPLES || !hall->calibration_success)
     {
-        return fail_calib(encoder,
-                          hall,
-                          hall->calibration_success ? LINEAR_HALL_LUT_COVERAGE : 0U,
-                          !hall->calibration_success ? OUTPUT_ENCODER_CAL_HALL
-                                                     : OUTPUT_ENCODER_CAL_NO_SAMPLES);
+        return fail_calibration(encoder,
+                                hall,
+                                hall->calibration_success ? LINEAR_HALL_LUT_COVERAGE : 0U,
+                                !hall->calibration_success ? OUTPUT_ENCODER_CAL_HALL
+                                                           : OUTPUT_ENCODER_CAL_NO_SAMPLES);
     }
     memset(hall->lut_q15, 0, sizeof(hall->lut_q15));
     hall->lut_status = 0U;
-    LinearHallSample saved_value = hall->val;
-    float travel = 0.0f, previous = 0.0f;
-    for (uint16_t i = 0U; i < OUTPUT_ENCODER_CAL_SAMPLES; i += 16U)
+    LinearHallSample saved_sample = hall->val;
+    float hall_travel_rad = 0.0f;
+    float previous_angle_rad = 0.0f;
+    for (uint16_t index = 0U; index < OUTPUT_ENCODER_CAL_SAMPLES; index += 16U)
     {
-        OutputEncoderCalibSample s = OutputEncoder_CalibGetSample(cal, i);
-        LinearHall_Update(hall, s.sin_counts, s.cos_counts);
-        if (i != 0U)
+        OutputEncoderCalibSample sample = OutputEncoder_CalibGetSample(calibration, index);
+        LinearHall_Update(hall, sample.sin_counts, sample.cos_counts);
+        if (index != 0U)
         {
-            travel += delta(hall->val.angle_rad - previous);
+            hall_travel_rad += angle_delta_rad(hall->val.angle_rad - previous_angle_rad);
         }
-        previous = hall->val.angle_rad;
+        previous_angle_rad = hall->val.angle_rad;
     }
-    OutputEncoderCalibSample s_last =
-        OutputEncoder_CalibGetSample(cal, OUTPUT_ENCODER_CAL_SAMPLES - 1U);
-    LinearHall_Update(hall, s_last.sin_counts, s_last.cos_counts);
-    travel += delta(hall->val.angle_rad - previous);
-    hall->val = saved_value;
-    float motor_travel =
+    OutputEncoderCalibSample last_sample =
+        OutputEncoder_CalibGetSample(calibration, OUTPUT_ENCODER_CAL_SAMPLES - 1U);
+    LinearHall_Update(hall, last_sample.sin_counts, last_sample.cos_counts);
+    hall_travel_rad += angle_delta_rad(hall->val.angle_rad - previous_angle_rad);
+    hall->val = saved_sample;
+    float motor_travel_rad =
         (float)(corrected_counts(
-                    OutputEncoder_CalibGetSample(cal, OUTPUT_ENCODER_CAL_SAMPLES - 1U).motor_counts,
-                    motor) -
-                corrected_counts(OutputEncoder_CalibGetSample(cal, 0).motor_counts, motor)) *
+                    OutputEncoder_CalibGetSample(calibration, OUTPUT_ENCODER_CAL_SAMPLES - 1U)
+                        .motor_counts,
+                    motor_calibration) -
+                corrected_counts(OutputEncoder_CalibGetSample(calibration, 0).motor_counts,
+                                 motor_calibration)) *
         (_2PI / 65536.0f);
-    int32_t direction = travel * motor_travel >= 0.0f ? 1 : -1;
-    if (fabsf(travel) < 6.0f || fabsf(travel - (float)direction * motor_travel / ratio) > 0.15f)
+    int32_t direction = hall_travel_rad * motor_travel_rad >= 0.0f ? 1 : -1;
+    if (fabsf(hall_travel_rad) < 6.0f ||
+        fabsf(hall_travel_rad - (float)direction * motor_travel_rad / gear_ratio) > 0.15f)
     {
-        return fail_calib(encoder, hall, LINEAR_HALL_LUT_MAPPING, OUTPUT_ENCODER_CAL_RELATION);
+        return fail_calibration(
+            encoder, hall, LINEAR_HALL_LUT_MAPPING, OUTPUT_ENCODER_CAL_RELATION);
     }
-    hall->lut_status = build_hall_lut(cal, hall, motor, ratio, direction, travel);
+    hall->lut_status = build_hall_lut(
+        calibration, hall, motor_calibration, gear_ratio, direction, hall_travel_rad);
     if (hall->lut_status != LINEAR_HALL_LUT_OK)
     {
-        return fail_calib(encoder, hall, hall->lut_status, OUTPUT_ENCODER_CAL_RELATION);
+        return fail_calibration(encoder, hall, hall->lut_status, OUTPUT_ENCODER_CAL_RELATION);
     }
-    saved_value = hall->val;
-    float sine = 0.0f, cosine = 0.0f;
-    for (uint16_t i = 0U; i < OUTPUT_ENCODER_CAL_SAMPLES; ++i)
+    saved_sample = hall->val;
+    float sine_sum = 0.0f;
+    float cosine_sum = 0.0f;
+    for (uint16_t index = 0U; index < OUTPUT_ENCODER_CAL_SAMPLES; ++index)
     {
-        OutputEncoderCalibSample value = OutputEncoder_CalibGetSample(cal, i);
-        float s, c;
-        Math_SinCos(sample_phase(&value, hall, motor, ratio, direction), &s, &c);
-        sine += s;
-        cosine += c;
+        OutputEncoderCalibSample sample = OutputEncoder_CalibGetSample(calibration, index);
+        float sin_val;
+        float cos_val;
+        Math_SinCos(sample_phase_rad(&sample, hall, motor_calibration, gear_ratio, direction),
+                    &sin_val,
+                    &cos_val);
+        sine_sum += sin_val;
+        cosine_sum += cos_val;
     }
-    float phase = Math_Atan2(sine, cosine);
-    float peak_error = 0.0f;
-    for (uint16_t i = 0U; i < OUTPUT_ENCODER_CAL_SAMPLES; ++i)
+    float phase_rad = Math_Atan2(sine_sum, cosine_sum);
+    float peak_error_rad = 0.0f;
+    for (uint16_t index = 0U; index < OUTPUT_ENCODER_CAL_SAMPLES; ++index)
     {
-        OutputEncoderCalibSample value = OutputEncoder_CalibGetSample(cal, i);
-        peak_error = fmaxf(
-            peak_error, fabsf(delta(sample_phase(&value, hall, motor, ratio, direction) - phase)));
+        OutputEncoderCalibSample sample = OutputEncoder_CalibGetSample(calibration, index);
+        peak_error_rad =
+            fmaxf(peak_error_rad,
+                  fabsf(angle_delta_rad(
+                      sample_phase_rad(&sample, hall, motor_calibration, gear_ratio, direction) -
+                      phase_rad)));
     }
-    hall->val = saved_value;
-    if (!isfinite(peak_error) || peak_error >= _PI * 0.5f)
+    hall->val = saved_sample;
+    if (!isfinite(peak_error_rad) || peak_error_rad >= _PI * 0.5f)
     {
-        return fail_calib(encoder, hall, LINEAR_HALL_LUT_MAPPING, OUTPUT_ENCODER_CAL_RELATION);
+        return fail_calibration(
+            encoder, hall, LINEAR_HALL_LUT_MAPPING, OUTPUT_ENCODER_CAL_RELATION);
     }
-    encoder->params = (OutputEncoderParams){ratio, phase, 0.0f, direction, OUTPUT_ENCODER_CAL_OK};
+    encoder->params =
+        (OutputEncoderParams){gear_ratio, phase_rad, 0.0f, direction, OUTPUT_ENCODER_CAL_OK};
     return true;
 }
 

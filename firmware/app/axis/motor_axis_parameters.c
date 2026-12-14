@@ -17,10 +17,11 @@
 
 static bool can_update_parameters(const MotorAxis *axis)
 {
-    const MotorStateMachine *m = &axis->state_machine;
-    return m->state == MOTOR_STATE_IDLE && MotorStateMachine_IsStopped(m) && !m->starts_locked &&
-           !m->maintenance_capture && m->drive.motor->fault_code == MOTOR_FAULT_NONE &&
-           m->calibration_type == MOTOR_CALIBRATION_NONE;
+    const MotorStateMachine *machine = &axis->state_machine;
+    return machine->state == MOTOR_STATE_IDLE && MotorStateMachine_IsStopped(machine) &&
+           !machine->starts_locked && !machine->maintenance_capture &&
+           machine->drive.motor->fault_code == MOTOR_FAULT_NONE &&
+           machine->calibration_type == MOTOR_CALIBRATION_NONE;
 }
 
 static void finish_parameter_update(MotorAxis *axis)
@@ -99,48 +100,53 @@ ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *axis)
     }
     axis->state_machine.parameters_updating = true;
     BspSystem_MemoryBarrier();
-    MotorConfiguration *cfg = &axis->configuration;
-    MotorApplicationConfig *app = &cfg->application;
-    MotorAxisProfile saved_profile = app->axis_profile;
-    bool saved_valid = app->axis_profile_valid;
-    float saved_ceiling = app->speed_ceiling_rad_s;
-    const MotorAxisPreset *preset = cfg->preset;
+    MotorConfiguration *configuration = &axis->configuration;
+    MotorApplicationConfig *application = &configuration->application;
+    MotorAxisProfile saved_profile = application->axis_profile;
+    bool saved_profile_valid = application->axis_profile_valid;
+    float saved_speed_ceiling_rad_s = application->speed_ceiling_rad_s;
+    const MotorAxisPreset *preset = configuration->preset;
     MotorConfiguration *defaults = &axis->calibration.workspace.parameters;
     ParameterRecord_ApplyDefaults(defaults);
-    *app = defaults->application;
-    app->axis_profile = saved_profile;
-    app->axis_profile_valid = saved_valid;
-    app->speed_ceiling_rad_s = saved_ceiling;
+    *application = defaults->application;
+    application->axis_profile = saved_profile;
+    application->axis_profile_valid = saved_profile_valid;
+    application->speed_ceiling_rad_s = saved_speed_ceiling_rad_s;
     if (preset != NULL)
     {
-        const MotorElectricalPreset *m = preset->electrical;
-        const MotorJointControlConfig *c = preset->control;
-        cfg->model.id_kp = cfg->model.iq_kp = m->id_kp;
-        cfg->model.id_ki = cfg->model.iq_ki = m->id_ki;
-        app->current_limit_a =
-            fminf(c->maximum_current_a, CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A);
-        app->speed_limit_rad_s = app->position_maximum_speed_rad_s =
-            saved_profile.maximum_speed_rad_s;
-        app->cascade_position_kp = c->position_kp;
-        app->cascade_position_kd = c->position_kd;
-        app->speed_kp = c->speed_kp;
-        app->speed_ki = c->speed_ki;
-        app->position_acceleration_rad_s2 = app->speed_acceleration_rad_s2 =
-            app->speed_feedforward.acceleration_limit_rad_s2 = c->acceleration_rad_s2;
-        app->position_deceleration_rad_s2 = app->speed_deceleration_rad_s2 = c->deceleration_rad_s2;
+        const MotorElectricalPreset *electrical = preset->electrical;
+        const MotorJointControlConfig *control = preset->control;
+        configuration->model.id_kp = electrical->id_kp;
+        configuration->model.iq_kp = electrical->id_kp;
+        configuration->model.id_ki = electrical->id_ki;
+        configuration->model.iq_ki = electrical->id_ki;
+        application->current_limit_a =
+            fminf(control->maximum_current_a, CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A);
+        application->speed_limit_rad_s = saved_profile.maximum_speed_rad_s;
+        application->position_maximum_speed_rad_s = saved_profile.maximum_speed_rad_s;
+        application->cascade_position_kp = control->position_kp;
+        application->cascade_position_kd = control->position_kd;
+        application->speed_kp = control->speed_kp;
+        application->speed_ki = control->speed_ki;
+        application->position_acceleration_rad_s2 = control->acceleration_rad_s2;
+        application->speed_acceleration_rad_s2 = control->acceleration_rad_s2;
+        application->speed_feedforward.acceleration_limit_rad_s2 = control->acceleration_rad_s2;
+        application->position_deceleration_rad_s2 = control->deceleration_rad_s2;
+        application->speed_deceleration_rad_s2 = control->deceleration_rad_s2;
     }
     else
     {
-        cfg->model.id_kp = defaults->model.id_kp;
-        cfg->model.id_ki = defaults->model.id_ki;
-        cfg->model.iq_kp = defaults->model.iq_kp;
-        cfg->model.iq_ki = defaults->model.iq_ki;
+        configuration->model.id_kp = defaults->model.id_kp;
+        configuration->model.id_ki = defaults->model.id_ki;
+        configuration->model.iq_kp = defaults->model.iq_kp;
+        configuration->model.iq_ki = defaults->model.iq_ki;
     }
-    app->speed_limit_rad_s = fminf(app->speed_limit_rad_s, app->speed_ceiling_rad_s);
-    app->position_maximum_speed_rad_s =
-        fminf(app->position_maximum_speed_rad_s, app->speed_limit_rad_s);
-    app->speed_feedforward.current_limit_a =
-        fminf(app->speed_feedforward.current_limit_a, app->current_limit_a);
+    application->speed_limit_rad_s =
+        fminf(application->speed_limit_rad_s, application->speed_ceiling_rad_s);
+    application->position_maximum_speed_rad_s =
+        fminf(application->position_maximum_speed_rad_s, application->speed_limit_rad_s);
+    application->speed_feedforward.current_limit_a =
+        fminf(application->speed_feedforward.current_limit_a, application->current_limit_a);
     finish_parameter_update(axis);
     return PARAMETER_OK;
 }

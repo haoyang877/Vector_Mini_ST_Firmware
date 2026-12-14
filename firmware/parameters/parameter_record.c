@@ -296,21 +296,24 @@ static bool param_apply_joint_profile(MotorConfiguration *configuration)
 /* 配置确认绑定节点、AXS 修订和电气模型。型号错配不能沿用原编码器标定。 */
 static void bind_preset(MotorConfiguration *configuration, const MotorAxisPreset *preset)
 {
-    const MotorElectricalPreset *m = preset->electrical;
+    const MotorElectricalPreset *electrical = preset->electrical;
     MotorModelConfig *model = &configuration->model;
     configuration->preset = preset;
-    model->motor_pole_pairs = m->pole_pairs;
-    model->motor_phase_resistance_ohm = m->resistance_ohm;
-    model->motor_d_inductance_h = model->motor_q_inductance_h = m->inductance_h;
-    model->motor_flux_wb = m->flux_wb;
-    model->id_kp = model->iq_kp = m->id_kp;
-    model->id_ki = model->iq_ki = m->id_ki;
+    model->motor_pole_pairs = electrical->pole_pairs;
+    model->motor_phase_resistance_ohm = electrical->resistance_ohm;
+    model->motor_d_inductance_h = electrical->inductance_h;
+    model->motor_q_inductance_h = electrical->inductance_h;
+    model->motor_flux_wb = electrical->flux_wb;
+    model->id_kp = electrical->id_kp;
+    model->iq_kp = electrical->id_kp;
+    model->id_ki = electrical->id_ki;
+    model->iq_ki = electrical->id_ki;
 }
 
 void ParameterRecord_ApplyDefaults(MotorConfiguration *configuration)
 {
     MotorApplicationConfig *app = &configuration->application;
-    EncoderCalibration *enc = &configuration->device.encoder;
+    EncoderCalibration *encoder = &configuration->device.encoder;
     configuration->preset = NULL;
     app->speed_feedforward.enabled = PARAM_APP_FEEDFORWARD_ENABLED;
     memset(&app->axis_profile, 0, sizeof(app->axis_profile));
@@ -324,11 +327,11 @@ void ParameterRecord_ApplyDefaults(MotorConfiguration *configuration)
     app->axis_profile_valid = !APP_ENABLED_PRODUCT_AXIS_PROFILES;
     app->speed_ceiling_rad_s = PARAM_APP_SPEED_CEILING_RAD_S;
     configuration->model.motor_pole_pairs = PARAM_MOTOR_POLE_PAIRS;
-    enc->electrical_zero_q15 = PARAM_DEVICE_ENCODER_ELECTRICAL_ZERO_Q15;
-    enc->mechanical_zero_q15 = PARAM_DEVICE_ENCODER_MECHANICAL_ZERO_Q15;
-    enc->calib_flag = PARAM_DEVICE_ENCODER_CALIB_FLAG;
-    enc->reverse = PARAM_DEVICE_ENCODER_REVERSE;
-    memset(enc->linearization_lut_q15, 0, sizeof(enc->linearization_lut_q15));
+    encoder->electrical_zero_q15 = PARAM_DEVICE_ENCODER_ELECTRICAL_ZERO_Q15;
+    encoder->mechanical_zero_q15 = PARAM_DEVICE_ENCODER_MECHANICAL_ZERO_Q15;
+    encoder->calib_flag = PARAM_DEVICE_ENCODER_CALIB_FLAG;
+    encoder->reverse = PARAM_DEVICE_ENCODER_REVERSE;
+    memset(encoder->linearization_lut_q15, 0, sizeof(encoder->linearization_lut_q15));
     for (unsigned i = 0U; i < sizeof(s_float_fields) / sizeof(s_float_fields[0]); ++i)
     {
         memcpy((uint8_t *)configuration + s_float_fields[i].cfg_offset,
@@ -350,30 +353,34 @@ bool ParameterRecord_CreateAxis(uint8_t node_id,
         return false;
     }
     ParameterRecord_ApplyDefaults(configuration);
-    const MotorAxisPreset *p = MotorAxisProfile_ForNode(node_id);
+    const MotorAxisPreset *preset = MotorAxisProfile_ForNode(node_id);
     MotorAxisProfile axis;
-    if (p == NULL ||
-        !MotorAxisProfile_CreateJoint(
-            &axis, p->joint, MOTOR_PRODUCT_AXIS_REVISION, minimum_rad, maximum_rad, speed_rad_s))
+    if (preset == NULL || !MotorAxisProfile_CreateJoint(&axis,
+                                                        preset->joint,
+                                                        MOTOR_PRODUCT_AXIS_REVISION,
+                                                        minimum_rad,
+                                                        maximum_rad,
+                                                        speed_rad_s))
     {
         return false;
     }
-    bind_preset(configuration, p);
-    configuration->model.calibration_current_a = p->calibration_limit_a;
+    bind_preset(configuration, preset);
+    configuration->model.calibration_current_a = preset->calibration_limit_a;
     configuration->device.node_id = node_id;
-    MotorApplicationConfig *app = &configuration->application;
-    app->axis_profile = axis;
-    app->axis_profile_valid = true;
-    app->current_limit_a =
-        fminf(p->control->maximum_current_a, CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A);
-    app->speed_ceiling_rad_s = app->speed_limit_rad_s = app->position_maximum_speed_rad_s =
-        speed_rad_s;
-    app->speed_feedforward.current_limit_a =
-        fminf(app->current_limit_a, app->speed_feedforward.current_limit_a);
-    app->speed_feedforward.acceleration_limit_rad_s2 = p->control->acceleration_rad_s2;
-    apply_joint_control_gains(app, p->control);
-    app->speed_acceleration_rad_s2 = p->control->acceleration_rad_s2;
-    app->speed_deceleration_rad_s2 = p->control->deceleration_rad_s2;
+    MotorApplicationConfig *application = &configuration->application;
+    application->axis_profile = axis;
+    application->axis_profile_valid = true;
+    application->current_limit_a =
+        fminf(preset->control->maximum_current_a, CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A);
+    application->speed_ceiling_rad_s = speed_rad_s;
+    application->speed_limit_rad_s = speed_rad_s;
+    application->position_maximum_speed_rad_s = speed_rad_s;
+    application->speed_feedforward.current_limit_a =
+        fminf(application->current_limit_a, application->speed_feedforward.current_limit_a);
+    application->speed_feedforward.acceleration_limit_rad_s2 = preset->control->acceleration_rad_s2;
+    apply_joint_control_gains(application, preset->control);
+    application->speed_acceleration_rad_s2 = preset->control->acceleration_rad_s2;
+    application->speed_deceleration_rad_s2 = preset->control->deceleration_rad_s2;
     return true;
 }
 
@@ -387,14 +394,14 @@ void ParameterRecord_Upload(InterfaceParam *param, const MotorConfiguration *con
         param->can_bitrate_record =
             CAN_BITRATE_RECORD_V1 | configuration->device.can_bitrate_profile;
     }
-    const EncoderCalibration *enc = &configuration->device.encoder;
+    const EncoderCalibration *encoder = &configuration->device.encoder;
     param->motor_pole_pairs = (float)configuration->model.motor_pole_pairs;
-    param->encoder_electrical_zero_q15 = enc->electrical_zero_q15;
-    param->encoder_mechanical_zero_q15 = enc->mechanical_zero_q15;
-    param->encoder_calib_flag = enc->calib_flag;
-    param->encoder_reverse = enc->reverse;
+    param->encoder_electrical_zero_q15 = encoder->electrical_zero_q15;
+    param->encoder_mechanical_zero_q15 = encoder->mechanical_zero_q15;
+    param->encoder_calib_flag = encoder->calib_flag;
+    param->encoder_reverse = encoder->reverse;
     memcpy(param->encoder_linearization_lut_q15,
-           enc->linearization_lut_q15,
+           encoder->linearization_lut_q15,
            sizeof(param->encoder_linearization_lut_q15));
     copy_float_fields(
         param, configuration, 0U, sizeof(s_float_fields) / sizeof(s_float_fields[0]), true);
@@ -471,7 +478,7 @@ void ParameterRecord_Download(const void *record,
     /* ---------- 2. 匹配轴预设并恢复轴记录（AT32 强制产品节点一致性，G431 兼容 AXS1/AXS2 rev1） ---------- */
     MotorModelConfig *model = &configuration->model;
     MotorApplicationConfig *app = &configuration->application;
-    EncoderCalibration *enc = &configuration->device.encoder;
+    EncoderCalibration *encoder = &configuration->device.encoder;
     const MotorAxisPreset *preset = NULL;
 #if APP_ENABLED_PRODUCT_AXIS_PROFILES
     preset = MotorAxisProfile_ForNode((uint8_t)param->node_id);
@@ -510,13 +517,13 @@ void ParameterRecord_Download(const void *record,
     copy_float_fields(
         configuration, param, 0U, sizeof(s_float_fields) / sizeof(s_float_fields[0]), false);
     model->motor_pole_pairs = (int32_t)param->motor_pole_pairs;
-    enc->electrical_zero_q15 = param->encoder_electrical_zero_q15;
-    enc->mechanical_zero_q15 = param->encoder_mechanical_zero_q15;
-    enc->calib_flag = param->encoder_calib_flag;
-    enc->reverse = param->encoder_reverse;
-    memcpy(enc->linearization_lut_q15,
+    encoder->electrical_zero_q15 = param->encoder_electrical_zero_q15;
+    encoder->mechanical_zero_q15 = param->encoder_mechanical_zero_q15;
+    encoder->calib_flag = param->encoder_calib_flag;
+    encoder->reverse = param->encoder_reverse;
+    memcpy(encoder->linearization_lut_q15,
            param->encoder_linearization_lut_q15,
-           sizeof(enc->linearization_lut_q15));
+           sizeof(encoder->linearization_lut_q15));
 
     /* ---------- 3. 按当前采样电阻核对电流限值与电流环 PI（阻值不匹配时回退默认并取消确认） ---------- */
     bool shunt_ok = param->current_sense_shunt_milliohm == CURRENT_SENSE_SHUNT_MILLIOHM;
@@ -567,22 +574,23 @@ void ParameterRecord_Download(const void *record,
             ? fminf(param->speed_limit_rad_s, app->speed_ceiling_rad_s)
             : fminf(app->speed_ceiling_rad_s, PARAM_APP_DEFAULT_SPEED_LIMIT_RAD_S);
 #if APP_ENABLED_PRODUCT_AXIS_PROFILES
-    const MotorJointControlConfig *ctrl = preset->control;
-    float pos_v_cap = fminf(app->axis_profile.maximum_speed_rad_s, app->speed_limit_rad_s);
-    app->position_acceleration_rad_s2 =
-        clamp_or_default(param->position_acceleration_rad_s2,
-                         fminf(PARAM_APP_POSITION_ACCEL_MAX_RAD_S2, ctrl->acceleration_rad_s2),
-                         fminf(PARAM_APP_POSITION_ACCEL_RAD_S2, ctrl->acceleration_rad_s2),
-                         false);
-    app->position_deceleration_rad_s2 =
-        clamp_or_default(param->position_deceleration_rad_s2,
-                         fminf(PARAM_APP_POSITION_ACCEL_MAX_RAD_S2, ctrl->deceleration_rad_s2),
-                         fminf(PARAM_APP_POSITION_DECEL_RAD_S2, ctrl->deceleration_rad_s2),
-                         false);
+    const MotorJointControlConfig *joint_control = preset->control;
+    float position_speed_cap_rad_s =
+        fminf(app->axis_profile.maximum_speed_rad_s, app->speed_limit_rad_s);
+    app->position_acceleration_rad_s2 = clamp_or_default(
+        param->position_acceleration_rad_s2,
+        fminf(PARAM_APP_POSITION_ACCEL_MAX_RAD_S2, joint_control->acceleration_rad_s2),
+        fminf(PARAM_APP_POSITION_ACCEL_RAD_S2, joint_control->acceleration_rad_s2),
+        false);
+    app->position_deceleration_rad_s2 = clamp_or_default(
+        param->position_deceleration_rad_s2,
+        fminf(PARAM_APP_POSITION_ACCEL_MAX_RAD_S2, joint_control->deceleration_rad_s2),
+        fminf(PARAM_APP_POSITION_DECEL_RAD_S2, joint_control->deceleration_rad_s2),
+        false);
     app->speed_acceleration_rad_s2 =
-        fminf(app->speed_acceleration_rad_s2, ctrl->acceleration_rad_s2);
+        fminf(app->speed_acceleration_rad_s2, joint_control->acceleration_rad_s2);
     app->speed_deceleration_rad_s2 =
-        fminf(app->speed_deceleration_rad_s2, ctrl->deceleration_rad_s2);
+        fminf(app->speed_deceleration_rad_s2, joint_control->deceleration_rad_s2);
     app->cascade_position_kp = clamp_or_default(
         param->cascade_pos_kp, CASCADE_POSITION_KP_MAX_PER_S, PARAM_APP_CASCADE_POSITION_KP, true);
     app->cascade_position_kd = clamp_or_default(
@@ -593,24 +601,24 @@ void ParameterRecord_Download(const void *record,
         if ((app->speed_kp == 0.05f && app->speed_ki == 0.5f) ||
             (app->speed_kp == 0.5f && app->speed_ki == 1.0f))
         {
-            app->speed_kp = ctrl->speed_kp;
-            app->speed_ki = ctrl->speed_ki;
+            app->speed_kp = joint_control->speed_kp;
+            app->speed_ki = joint_control->speed_ki;
         }
         if (app->cascade_position_kp == 8.0f && app->cascade_position_kd == 2.0f)
         {
-            app->cascade_position_kp = ctrl->position_kp;
-            app->cascade_position_kd = ctrl->position_kd;
+            app->cascade_position_kp = joint_control->position_kp;
+            app->cascade_position_kd = joint_control->position_kd;
         }
     }
     if (MotorAxisProfile_IsContinuousWheel(&app->axis_profile) &&
         app->cascade_position_kp == 0.0f && app->cascade_position_kd == 0.0f)
     {
-        app->cascade_position_kp = ctrl->position_kp;
+        app->cascade_position_kp = joint_control->position_kp;
     }
     app->position_maximum_speed_rad_s =
         clamp_or_default(param->position_maximum_speed_rad_s,
-                         pos_v_cap,
-                         fminf(PARAM_APP_POSITION_MAX_SPEED_RAD_S, pos_v_cap),
+                         position_speed_cap_rad_s,
+                         fminf(PARAM_APP_POSITION_MAX_SPEED_RAD_S, position_speed_cap_rad_s),
                          false);
     app->speed_feedforward.current_limit_a =
         fminf(app->current_limit_a, app->speed_feedforward.current_limit_a);
@@ -618,11 +626,13 @@ void ParameterRecord_Download(const void *record,
         fminf(app->speed_feedforward.acceleration_limit_rad_s2,
               fminf(app->speed_acceleration_rad_s2, app->speed_deceleration_rad_s2));
 #else
-    float pos_v_cap = fminf(app->speed_limit_rad_s, PARAM_APP_POSITION_RESTORE_SPEED_MAX_RAD_S);
+    float position_speed_cap_rad_s =
+        fminf(app->speed_limit_rad_s, PARAM_APP_POSITION_RESTORE_SPEED_MAX_RAD_S);
     app->axis_profile_valid = param_apply_joint_profile(configuration);
     copy_float_fields(
         configuration, param, OUTER_DOWNLOAD_FLOAT_START, OUTER_DOWNLOAD_FLOAT_COUNT, false);
-    app->position_maximum_speed_rad_s = fminf(param->position_maximum_speed_rad_s, pos_v_cap);
+    app->position_maximum_speed_rad_s =
+        fminf(param->position_maximum_speed_rad_s, position_speed_cap_rad_s);
 #endif
 
     configuration->configuration_source = MOTOR_CONFIGURATION_STORED;

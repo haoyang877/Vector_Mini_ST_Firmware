@@ -146,127 +146,137 @@ bool MotorOuterLoop_IsReady(const MotorOuterLoop *outer)
     return outer->ready;
 }
 
-static __attribute__((noinline)) void fail_outer_loop(MotorOuterLoop *outer, MotorControlState *m)
+static __attribute__((noinline)) void fail_outer_loop(MotorOuterLoop *outer,
+                                                      MotorControlState *motor)
 {
-    MotorFault_Report(m, MOTOR_FAULT_INVALID_PARAMETERS);
-    m->id_target_a = m->iq_target_a = 0.0f;
+    MotorFault_Report(motor, MOTOR_FAULT_INVALID_PARAMETERS);
+    motor->id_target_a = 0.0f;
+    motor->iq_target_a = 0.0f;
     outer->ready = false;
 }
 
 static __attribute__((noinline)) void step_position_outer(MotorOuterLoop *outer,
                                                           const MotorConfiguration *configuration,
-                                                          MotorControlState *m,
+                                                          MotorControlState *motor,
                                                           bool position_speed_pll,
-                                                          float position,
-                                                          float speed)
+                                                          float position_rad,
+                                                          float speed_rad_s)
 {
-    const MotorApplicationConfig *app = &configuration->application;
+    const MotorApplicationConfig *application = &configuration->application;
     const MotorAxisPreset *preset = configuration->preset;
     bool is_roll = preset != NULL && preset->joint == MOTOR_JOINT_ROLL;
     PositionOtg *otg = &outer->position_otg;
-    float accel_lim = fminf(app->position_acceleration_rad_s2, app->position_deceleration_rad_s2);
+    float accel_limit_rad_s2 =
+        fminf(application->position_acceleration_rad_s2, application->position_deceleration_rad_s2);
     PositionOtgLimits limits = {position_mode_maximum_speed(configuration),
-                                accel_lim,
-                                accel_lim / POSITION_OTG_ACCEL_RISE_TIME_S};
-    bool ok = isfinite(app->position_acceleration_rad_s2) &&
-              isfinite(app->position_deceleration_rad_s2) && accel_lim > 0.0f &&
-              isfinite(limits.jerk_rad_s3) && isfinite(app->speed_limit_rad_s) &&
-              app->speed_limit_rad_s > 0.0f;
-    if (ok && !otg->initialized)
+                                accel_limit_rad_s2,
+                                accel_limit_rad_s2 / POSITION_OTG_ACCEL_RISE_TIME_S};
+    bool plan_valid = isfinite(application->position_acceleration_rad_s2) &&
+                      isfinite(application->position_deceleration_rad_s2) &&
+                      accel_limit_rad_s2 > 0.0f && isfinite(limits.jerk_rad_s3) &&
+                      isfinite(application->speed_limit_rad_s) &&
+                      application->speed_limit_rad_s > 0.0f;
+    if (plan_valid && !otg->initialized)
     {
-        ok = PositionOtg_Reset(otg, (PositionOtgReference){position, speed, 0.0f});
+        plan_valid =
+            PositionOtg_Reset(otg, (PositionOtgReference){position_rad, speed_rad_s, 0.0f});
     }
-    ok = ok && PositionOtg_SetTarget(otg, m->position_target_rad, limits) &&
-         PositionOtg_Sample(otg, CASCADE_POSITION_LOOP_TS_S);
+    plan_valid = plan_valid && PositionOtg_SetTarget(otg, motor->position_target_rad, limits) &&
+                 PositionOtg_Sample(otg, CASCADE_POSITION_LOOP_TS_S);
     PositionOtgReference reference = otg->reference;
 #if MOTOR_POSITION_STOP_SHAPER_ENABLED
-    if (ok && preset != NULL &&
+    if (plan_valid && preset != NULL &&
         (preset->joint == MOTOR_JOINT_PITCH || preset->joint == MOTOR_JOINT_YAW))
     {
         shape_position_stop(
             &outer->stop_shaper, preset->joint, otg->has_plan && !otg->finished, &reference);
     }
 #endif
-    if (!ok || (!m->host_position_unlimited && app->axis_profile.magic != 0U &&
-                !MotorAxisProfile_TargetWithinBounds(&app->axis_profile, reference.position_rad)))
+    if (!plan_valid ||
+        (!motor->host_position_unlimited && application->axis_profile.magic != 0U &&
+         !MotorAxisProfile_TargetWithinBounds(&application->axis_profile, reference.position_rad)))
     {
-        fail_outer_loop(outer, m);
+        fail_outer_loop(outer, motor);
         return;
     }
 
-    float torque_per_amp =
+    float torque_constant_nm_per_a =
         1.5f * (float)configuration->model.motor_pole_pairs * configuration->model.motor_flux_wb;
-    float friction_a = is_roll && torque_per_amp > 0.0f && isfinite(torque_per_amp)
-                           ? preset->damper_torque_nm / torque_per_amp
-                           : 0.0f;
-    float inertia_gain =
+    float friction_current_a =
+        is_roll && torque_constant_nm_per_a > 0.0f && isfinite(torque_constant_nm_per_a)
+            ? preset->damper_torque_nm / torque_constant_nm_per_a
+            : 0.0f;
+    float inertia_gain_a_per_rad_s2 =
         is_roll ? ROLL_INERTIA_GAIN_A_PER_RAD_S2
-                : (app->speed_feedforward.enabled && app->speed_feedforward.gain_a_per_rad_s2 > 0.0f
-                       ? app->speed_feedforward.gain_a_per_rad_s2
+                : (application->speed_feedforward.enabled &&
+                           application->speed_feedforward.gain_a_per_rad_s2 > 0.0f
+                       ? application->speed_feedforward.gain_a_per_rad_s2
                        : 0.0f);
     outer->cascade_config = (PositionCascadeConfig){
         .update_period_s = CASCADE_POSITION_LOOP_TS_S,
         .hold_confirm_ticks =
-            (is_roll && otg->finished && otg->target_rad == m->position_target_rad)
+            (is_roll && otg->finished && otg->target_rad == motor->position_target_rad)
                 ? ROLL_HOLD_CONFIRM_TICKS
                 : 0U,
         .target_position = reference.position_rad,
         .reference_speed_rad_s = reference.speed_rad_s,
         .reference_acceleration_rad_s2 = reference.acceleration_rad_s2,
-        .position_error_window = app->position_error_window_rad,
+        .position_error_window = application->position_error_window_rad,
         .velocity_filter_hz = is_roll
                                   ? ROLL_POSITION_VELOCITY_FILTER_HZ
                                   : (position_speed_pll ? 0.0f : POSITION_SERVO_VELOCITY_FILTER_HZ),
         .maximum_speed = limits.speed_rad_s,
-        .speed_limit_rad_s = is_roll ? app->speed_limit_rad_s : limits.speed_rad_s,
-        .position_kp = app->cascade_position_kp,
-        .position_kd = app->cascade_position_kd,
-        .speed_kp = app->speed_kp,
-        .speed_ki = app->speed_ki,
-        .current_limit_a = app->current_limit_a,
-        .friction_current_a = friction_a,
-        .inertia_gain_a_per_rad_s2 = inertia_gain};
+        .speed_limit_rad_s = is_roll ? application->speed_limit_rad_s : limits.speed_rad_s,
+        .position_kp = application->cascade_position_kp,
+        .position_kd = application->cascade_position_kd,
+        .speed_kp = application->speed_kp,
+        .speed_ki = application->speed_ki,
+        .current_limit_a = application->current_limit_a,
+        .friction_current_a = friction_current_a,
+        .inertia_gain_a_per_rad_s2 = inertia_gain_a_per_rad_s2};
 
     PositionCascadeControlOutput output;
     if (!PositionCascade_UpdateControl(
-            &outer->cascade, &outer->cascade_config, position, speed, &output) ||
+            &outer->cascade, &outer->cascade_config, position_rad, speed_rad_s, &output) ||
         !isfinite(output.iq_reference))
     {
-        fail_outer_loop(outer, m);
+        fail_outer_loop(outer, motor);
         return;
     }
-    m->id_target_a = 0.0f;
-    m->iq_target_a = fminf(fmaxf(output.iq_reference, -app->current_limit_a), app->current_limit_a);
-    m->position_reference_rad = output.position_reference;
-    m->speed_ramped_rad_s = output.speed_reference;
-    m->position_velocity_filtered_rad_s = output.speed_feedback_rad_s;
-    m->position_target_reached = otg->finished && otg->target_rad == m->position_target_rad &&
-                                 output.target_reached
+    motor->id_target_a = 0.0f;
+    motor->iq_target_a = fminf(fmaxf(output.iq_reference, -application->current_limit_a),
+                               application->current_limit_a);
+    motor->position_reference_rad = output.position_reference;
+    motor->speed_ramped_rad_s = output.speed_reference;
+    motor->position_velocity_filtered_rad_s = output.speed_feedback_rad_s;
+    motor->position_target_reached =
+        otg->finished && otg->target_rad == motor->position_target_rad && output.target_reached
 #if MOTOR_POSITION_STOP_SHAPER_ENABLED
-                                 && outer->stop_shaper.tail_ticks == 0U
+        && outer->stop_shaper.tail_ticks == 0U
 #endif
         ;
-    m->position_trajectory_speed_rad_s = reference.speed_rad_s;
-    m->position_trajectory_acceleration_rad_s2 = reference.acceleration_rad_s2;
+    motor->position_trajectory_speed_rad_s = reference.speed_rad_s;
+    motor->position_trajectory_acceleration_rad_s2 = reference.acceleration_rad_s2;
     outer->ready = true;
 }
 
 /* 外环慢拍：位置级联与速度 PI 直接执行并发布电流参考，契约见 motor_control.h。 */
 void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
                              const MotorConfiguration *configuration,
-                             MotorControlState *m,
-                             PiController *pi,
+                             MotorControlState *motor,
+                             PiController *speed_controller,
                              EncoderState *encoder)
 {
     bool active =
-        m->control_mode == MOTOR_CONTROL_POSITION || m->control_mode == MOTOR_CONTROL_SPEED;
-    if (m->control_mode != outer->mode)
+        motor->control_mode == MOTOR_CONTROL_POSITION || motor->control_mode == MOTOR_CONTROL_SPEED;
+    if (motor->control_mode != outer->mode)
     {
         MotorOuterLoop_RequestReset(outer);
-        outer->mode = m->control_mode;
+        outer->mode = motor->control_mode;
         if (active)
         {
-            m->id_target_a = m->iq_target_a = 0.0f;
+            motor->id_target_a = 0.0f;
+            motor->iq_target_a = 0.0f;
         }
     }
     if (outer->reset_requested)
@@ -274,57 +284,64 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         memset(&outer->position_otg, 0, sizeof(outer->position_otg));
 #if MOTOR_POSITION_STOP_SHAPER_ENABLED
         outer->stop_shaper.armed = false;
-        outer->stop_shaper.tail_ticks = outer->stop_shaper.count = 0U;
+        outer->stop_shaper.tail_ticks = 0U;
+        outer->stop_shaper.count = 0U;
 #endif
         PositionCascade_Reset(&outer->cascade);
         SpeedFeedforward_Reset(&outer->speed_feedforward);
         outer->reset_requested = false;
     }
-    if (!active || m->fault_code != MOTOR_FAULT_NONE)
+    if (!active || motor->fault_code != MOTOR_FAULT_NONE)
     {
         SpeedFeedforward_Reset(&outer->speed_feedforward);
         outer->ready = false;
         return;
     }
 
-    const MotorApplicationConfig *app = &configuration->application;
-    float position = Encoder_GetMechPos(encoder);
+    const MotorApplicationConfig *application = &configuration->application;
+    float position_rad = Encoder_GetMechPos(encoder);
     bool position_speed_pll =
-        m->control_mode == MOTOR_CONTROL_POSITION && encoder->speed_pll_hz > 0.0f &&
+        motor->control_mode == MOTOR_CONTROL_POSITION && encoder->speed_pll_hz > 0.0f &&
         (configuration->preset != NULL ? configuration->preset->joint != MOTOR_JOINT_ROLL
-                                       : app->axis_profile.magic == 0U);
-    float speed = (m->control_mode == MOTOR_CONTROL_SPEED || position_speed_pll)
-                      ? Encoder_GetMechVel(encoder)
-                      : Encoder_GetMechVelContinuous(encoder);
-    bool valid = isfinite(speed) && app->current_limit_a > 0.0f &&
-                 (m->control_mode == MOTOR_CONTROL_SPEED
-                      ? isfinite(m->speed_target_rad_s)
-                      : (m->host_position_unlimited
-                             ? (app->axis_profile_valid && isfinite(position) &&
-                                isfinite(m->position_target_rad))
-                             : MotorAxisProfile_AllowsPosition(&app->axis_profile,
-                                                               app->axis_profile_valid,
-                                                               position,
-                                                               m->position_target_rad)));
-    if (!valid)
+                                       : application->axis_profile.magic == 0U);
+    float speed_rad_s = (motor->control_mode == MOTOR_CONTROL_SPEED || position_speed_pll)
+                            ? Encoder_GetMechVel(encoder)
+                            : Encoder_GetMechVelContinuous(encoder);
+    bool inputs_valid =
+        isfinite(speed_rad_s) && application->current_limit_a > 0.0f &&
+        (motor->control_mode == MOTOR_CONTROL_SPEED
+             ? isfinite(motor->speed_target_rad_s)
+             : (motor->host_position_unlimited
+                    ? (application->axis_profile_valid && isfinite(position_rad) &&
+                       isfinite(motor->position_target_rad))
+                    : MotorAxisProfile_AllowsPosition(&application->axis_profile,
+                                                      application->axis_profile_valid,
+                                                      position_rad,
+                                                      motor->position_target_rad)));
+    if (!inputs_valid)
     {
-        fail_outer_loop(outer, m);
+        fail_outer_loop(outer, motor);
         PositionCascade_Reset(&outer->cascade);
         SpeedFeedforward_Reset(&outer->speed_feedforward);
         return;
     }
 
-    if (m->control_mode == MOTOR_CONTROL_POSITION)
+    if (motor->control_mode == MOTOR_CONTROL_POSITION)
     {
-        step_position_outer(outer, configuration, m, position_speed_pll, position, speed);
+        step_position_outer(
+            outer, configuration, motor, position_speed_pll, position_rad, speed_rad_s);
     }
     else
     {
-        outer->ready = SpeedControl_UpdateOuter(
-            configuration, m, pi, &outer->speed_feedforward, speed, app->current_limit_a);
+        outer->ready = SpeedControl_UpdateOuter(configuration,
+                                                motor,
+                                                speed_controller,
+                                                &outer->speed_feedforward,
+                                                speed_rad_s,
+                                                application->current_limit_a);
         if (!outer->ready)
         {
-            fail_outer_loop(outer, m);
+            fail_outer_loop(outer, motor);
             SpeedFeedforward_Reset(&outer->speed_feedforward);
         }
     }

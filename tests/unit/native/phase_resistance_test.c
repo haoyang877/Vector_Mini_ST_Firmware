@@ -81,7 +81,7 @@ int main(void)
     assert(fabsf(ramps.target_a - 1.99950f) < 1e-7f);
     /* 精确二进制边界验证50%与150%均包含，不能只验证中间值。 */
     PhaseResistance edges = {.report = {.nominal_ohm = 2.0f, .line_ohm = {3.0f, 5.0f, 4.0f}}};
-    finish(&edges);
+    finish_resistance(&edges);
     assert(edges.report.result == 1U && edges.report.phase_ohm[0] == 1.0f &&
            edges.report.phase_ohm[2] == 3.0f);
 
@@ -144,7 +144,8 @@ int main(void)
     {
         PhaseResistance_Init(&normal, 1.905f, 0.001f, 0.0f);
         normal.excitation = (uint8_t)excitation;
-        unsigned first = s_first[excitation / 2U], second = s_second[excitation / 2U];
+        unsigned first = s_first_phase[excitation / 2U];
+        unsigned second = s_second_phase[excitation / 2U];
         float abc[3] = {0};
         float sign = (excitation & 1U) == 0U ? 1.0f : -1.0f;
         abc[first] = 0.01f * sign;

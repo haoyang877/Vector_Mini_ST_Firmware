@@ -1,9 +1,7 @@
 #include "../../firmware/communication/yg_protocol.c"
-#include "../../firmware/communication/yg_protocol_motor.c"
-#include "../../firmware/communication/yg_protocol_service.c"
 #include "../../firmware/communication/yg_protocol_boot.c"
 #include "protocol_test_bindings.h"
-/* 验证协议核心文件之间的调用契约；测试只运行纯 C 逻辑，不访问硬件。 */
+/* 验证精简协议核心文件之间的纯 C 调用契约；不访问硬件。 */
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -11,8 +9,6 @@
 #include "yg_protocol_can_id.h"
 #include "yg_protocol_frame_codec.h"
 #include "yg_protocol_fragment.h"
-#include "yg_protocol.h"
-#include "yg_protocol.h"
 #include "yg_protocol.h"
 #include "vector_mini_st_g431.h"
 
@@ -62,10 +58,11 @@ static void can_id_round_trip(void)
            YG_PROTOCOL_INVALID_NODE_ID);
 }
 
-static void readonly_request_to_response(void)
+static void readonly_device_queries(void)
 {
-    DeviceMessages query = {.device_description_available = true};
-    query.info.product_id = 0x1234U;
+    ProtocolInfo info = {
+        {0U}, 0x11223344U, 0x5566U, 0x7788U, 0x99AABBCCU, 0xDDEEFF00U, 0x12345678U};
+    ProtocolCaps caps = {0x01020304U, 0x0506U, 0x0708U, 0x090AU, 0x0B0CU, 0x0D0EU, 0x0F10U};
     uint8_t payload[12] = {0};
     ProtocolExchange exchange = {.request = {.version = YG_PROTOCOL_VERSION,
                                              .flags = YG_PROTOCOL_FLAGS_ACK_REQUEST,
@@ -75,99 +72,56 @@ static void readonly_request_to_response(void)
                                              .sequence = 9U,
                                              .payload_length = sizeof(payload),
                                              .payload = payload}};
-    endpoint.device = query;
-    assert(handle_info_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
-    assert(exchange.reply.length == 32U);
-    assert(exchange.reply.data[12] == 0x34U && exchange.reply.data[13] == 0x12U);
-    endpoint.device.device_description_available = false;
-    assert(handle_info_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
-    assert(exchange.reply.length == 4U && exchange.reply.data[0] == 6U);
-}
+    assert(Protocol_SetInfo(&endpoint, &info, &caps));
+    assert(handle_device_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(exchange.reply.length == sizeof(ProtocolInfo));
+    assert(exchange.reply.data[12] == 0x44U && exchange.reply.data[15] == 0x11U &&
+           exchange.reply.data[31] == 0x12U);
 
-static void readonly_payload_codecs(void)
-{
-    static const uint8_t page_request_bytes[] = {
-        0x01U,
-        0x02U,
-        0x03U,
-        0x04U,
-        0x05U,
-        0x06U,
-        0x07U,
-        0x08U,
-        0x09U,
-        0x00U,
-        0x00U,
-        0x00U,
-    };
-    yg_protocol_message_t page_request_message = {YG_PROTOCOL_VERSION,
-                                                  0U,
-                                                  2U,
-                                                  3U,
-                                                  PROTOCOL_GET_INFO,
-                                                  1U,
-                                                  sizeof(page_request_bytes),
-                                                  0U,
-                                                  page_request_bytes};
-    PageRequest page_request;
-    ProtocolInfo info = {
-        {0U}, 0x11223344U, 0x5566U, 0x7788U, 0x99AABBCCU, 0xDDEEFF00U, 0x12345678U};
-    ProtocolCaps caps = {0x01020304U, 0x0506U, 0x0708U, 0x090AU, 0x0B0CU, 0x0D0EU, 0x0F10U};
-    ProtocolResponse encoded_response = {0};
-    uint8_t *payload = encoded_response.data;
-
-    assert(decode_page_request(&page_request_message, &page_request) == YG_PROTOCOL_OK);
-    assert(page_request.session_id == 0x04030201U && page_request.request_id == 0x08070605U);
-    assert(page_request.page == 9U);
-    assert(encode_device_info(&info, &encoded_response) == YG_PROTOCOL_OK);
-    assert(encoded_response.length == PROTOCOL_INFO_PAGE0_SIZE);
-    assert(payload[12] == 0x44U && payload[15] == 0x11U && payload[31] == 0x12U);
-    assert(encode_device_caps(&caps, &encoded_response) == YG_PROTOCOL_OK);
-    assert(encoded_response.length == PROTOCOL_CAPS_PAGE0_SIZE);
-    assert(payload[0] == 0x04U && payload[15] == 0x0FU);
-
-    /* APP 与升级包使用同一目标身份；UID 在黄金字节中置零，不冒充真实设备。 */
+    /* APP 与升级包使用同一目标身份；UID 在黄金字节中置零。 */
     info = (ProtocolInfo){.product_id = TARGET_PRODUCT, .hardware_revision = TARGET_HARDWARE};
-    static const uint8_t target_info_golden[PROTOCOL_INFO_PAGE0_SIZE] = {
+    static const uint8_t target_info_golden[32] = {
         0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0x36U, 0x32U, 0x47U, 0x59U,
         1U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,    0U,    0U,    0U};
-    assert(encode_device_info(&info, &encoded_response) == YG_PROTOCOL_OK);
-    assert(encoded_response.length == sizeof(target_info_golden) &&
-           memcmp(payload, target_info_golden, sizeof(target_info_golden)) == 0);
-}
+    assert(Protocol_SetInfo(&endpoint, &info, &caps));
+    assert(handle_device_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(exchange.reply.length == sizeof(target_info_golden) &&
+           memcmp(exchange.reply.data, target_info_golden, sizeof(target_info_golden)) == 0);
 
-static void motor_status_adapter(void)
-{
-    s_test_motor_status = (TestMotorStatus){0};
-    ProtocolExchange exchange = {.request = {YG_PROTOCOL_VERSION,
-                                             YG_PROTOCOL_FLAGS_ACK_REQUEST,
-                                             2U,
-                                             3U,
-                                             PROTOCOL_GET_MOTOR_STATE,
-                                             7U,
-                                             0U,
-                                             0U,
-                                             NULL}};
+    exchange.request.message_type = PROTOCOL_GET_CAPS;
+    assert(handle_device_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(exchange.reply.length == sizeof(ProtocolCaps));
+    assert(exchange.reply.data[0] == 0x04U && exchange.reply.data[15] == 0x0FU);
 
-    s_test_motor_status.state = 3U;
-    s_test_motor_status.mode = 3U;
-    s_test_motor_status.sample_available = true;
-    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
-    assert(exchange.reply.length == PROTOCOL_FEEDBACK_SIZE);
-    assert(exchange.reply.data[0] == 0U && exchange.reply.data[2] == 0U &&
-           exchange.reply.data[42] == 3U);
-    assert(exchange.reply.data[15] == 0x80U && exchange.reply.data[24] == 0U &&
-           exchange.reply.data[25] == 0U);
-    exchange.request.payload_length = 1U;
-    exchange.request.payload = exchange.reply.data;
-    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
-    assert(exchange.reply.data[0] == 3U && exchange.reply.length == PROTOCOL_FEEDBACK_SIZE);
+    /* 维护页 page 1/2 原样返回 32 字节，page 3 拒绝。 */
+    uint8_t page1[32];
+    memset(page1, 0xA5, sizeof(page1));
+    assert(Protocol_SetInfoPage(&endpoint, 1U, page1));
+    exchange.request.message_type = PROTOCOL_GET_INFO;
+    payload[8] = 1U;
+    assert(handle_device_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(exchange.reply.length == 32U && memcmp(exchange.reply.data, page1, 32U) == 0);
+    payload[8] = 3U;
+    assert(handle_device_query(&endpoint, &exchange) == YG_PROTOCOL_INVALID_FIELD);
+
+    /* 未发布设备描述时返回 BUSY。 */
+    payload[8] = 0U;
+    assert(Protocol_SetInfo(&endpoint, NULL, NULL));
+    assert(handle_device_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(exchange.reply.length == 4U && exchange.reply.data[0] == PROTOCOL_RESULT_BUSY);
+
+    /* GET_DEVICE_STATUS 在未建立 epoch 时返回 BUSY，建立后返回 OK + 16 字节。 */
+    exchange.request.message_type = PROTOCOL_GET_DEVICE_STATUS;
     exchange.request.payload_length = 0U;
     exchange.request.payload = NULL;
-    s_test_motor_status.sample_available = false;
-    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &exchange) == YG_PROTOCOL_OK);
-    assert(exchange.reply.length == PROTOCOL_FEEDBACK_SIZE && exchange.reply.data[0] == 0U &&
-           exchange.reply.data[24] == 0U && exchange.reply.data[43] == 0U);
+    assert(handle_device_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(exchange.reply.length == 16U && exchange.reply.data[0] == PROTOCOL_RESULT_BUSY);
+    endpoint.device_status.epoch_valid = true;
+    endpoint.device_status.boot_epoch = 0x1122334455667788ULL;
+    assert(handle_device_query(&endpoint, &exchange) == YG_PROTOCOL_OK);
+    assert(exchange.reply.length == 16U && exchange.reply.data[0] == PROTOCOL_RESULT_OK &&
+           YgProtocol_ReadU32Le(exchange.reply.data + 8U) == 0x55667788U &&
+           YgProtocol_ReadU32Le(exchange.reply.data + 12U) == 0x11223344U);
 }
 
 static void fragments_reassemble(void)
@@ -260,8 +214,6 @@ static void transfer_queue_is_bounded(void)
         assert(queue_count(&queue) == 3U);
         for (uint32_t index = 0U; index < 3U; ++index)
         {
-            assert(queue_peek(&queue, &output));
-            assert(output.identifier == cycle * 3U + index);
             assert(queue_pop(&queue, &output));
             assert(output.identifier == cycle * 3U + index);
         }
@@ -270,7 +222,6 @@ static void transfer_queue_is_bounded(void)
     }
 }
 
-/* 直接调用业务模块，验证拒绝目标和反馈无需依赖全局链路状态。 */
 void yg_protocol_canfd_test(void);
 void yg_protocol_contract_test(void);
 
@@ -279,14 +230,13 @@ int main(void)
     assert(test_reset_protocol(3U));
     frame_round_trip();
     can_id_round_trip();
-    readonly_request_to_response();
-    readonly_payload_codecs();
-    motor_status_adapter();
+    readonly_device_queries();
     fragments_reassemble();
     transfer_queue_is_bounded();
     yg_protocol_canfd_test();
     yg_protocol_contract_test();
-    puts("PASS yg_protocol core interfaces: codec, CAN ID, services, fragments and queue");
+    puts("PASS yg_protocol core interfaces: codec, CAN ID, device queries, app dispatch, fragments "
+         "and queue");
     return 0;
 }
 

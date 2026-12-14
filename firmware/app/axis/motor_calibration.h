@@ -17,7 +17,6 @@ typedef struct
     LinearHall *hall;
     OutputEncoder *output;
     MotorAxisRecord *record;
-    ParameterPersistence *parameters;
     BspResult (*write_record)(const void *data, size_t length);
     /* 前台登记待发布 LUT 的会话，ADC 在下一拍安装并确认。零值无请求。 */
     volatile uint32_t lut_request_epoch, lut_published_epoch;

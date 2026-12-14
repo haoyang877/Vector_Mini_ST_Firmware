@@ -35,57 +35,55 @@ typedef struct
     CurrentOffsetCalibration current_offsets;
     LinearHall linear_hall;
     OutputEncoder output_encoder;
-
-    ParameterPersistence parameters;
 #if BSP_ENABLED_LINEAR_HALL
     /* 外环选定读槽后，ADC 只更新另一槽。两槽均在启动时清零。 */
     volatile OutputEncoderCalibSample hall_samples[2];
     volatile uint8_t hall_read_slot, hall_published_slot;
 #endif
 
-    /* 外环单线程独占的工作副本，置于大数组前以保持 Thumb-2 短偏移寻址。 */
-    MotorOuterWork outer_work;
     MotorOuterLoop outer;
     MotorStateMachine state_machine;
     MotorCalibration calibration;
     MotorTemperatureTelemetry motor_temperature;
     MotorOutputTelemetry output_feedback;
+    bool fast_sample_valid;
 } MotorAxis;
 
 /**
- * @brief 停机前台提交一个有版本约束的参数，重新装配控制器。
+ * @brief 读取当前活动配置中的单个参数值。
  * @param axis 所属轴。
- * @param request 含原始定点值及期望活动版本。
- * @return 校验或提交结果；相同值重试不增加版本。
- */
-ParameterStatus MotorAxis_WriteParameter(MotorAxis *axis, const ParameterWriteRequest *request);
-/**
- * @brief 显式保存当前整轴记录，成功代表BSP写入和回读均完成。
- * @param axis 所属轴。
- * @param expected_revision 期望活动版本。
- * @return 版本冲突、状态拒绝或实际持久化结果。
- * @note 仅停机前台调用；Flash事务内允许全局临界区。
- */
-ParameterStatus MotorAxis_SaveParameters(MotorAxis *axis, uint32_t expected_revision);
-/**
- * @brief 读取当前或Flash中已保存的标量。
- * @param axis 所属轴，复用记录暂存区。
  * @param id 参数目录编号。
- * @param saved 为true时读取并验证Flash记录。
- * @param value 成功时填写标量。
- * @return 实际读取或验证结果。
- * @note 仅串行前台调用；不改变活动配置。
+ * @param value_type 输出值类型（I32 或 U32）。
+ * @param raw_value 输出原始值。
+ * @return 读取结果码。
  */
 ParameterStatus
-MotorAxis_ReadParameter(MotorAxis *axis, uint8_t id, bool saved, ParameterValue *value);
+MotorAxis_ReadParameter(MotorAxis *axis, uint8_t id, uint8_t *value_type, uint32_t *raw_value);
+
 /**
- * @brief 恢复控制调参默认值，保留节点、生产身份及全部传感器标定。
+ * @brief 停机前台写入单个参数并重新装配控制器。
  * @param axis 所属轴。
- * @param expected_revision 期望活动版本。
- * @return RAM提交结果；随后由122显式保存。
- * @note 仅关相IDLE前台调用，不恢复电机模型或安装几何。
+ * @param id 参数目录编号。
+ * @param value_type 写入值类型。
+ * @param raw_value 原始值位模式。
+ * @return 校验或提交结果码。
  */
-ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *axis, uint32_t expected_revision);
+ParameterStatus
+MotorAxis_WriteParameter(MotorAxis *axis, uint8_t id, uint8_t value_type, uint32_t raw_value);
+
+/**
+ * @brief 显式保存当前整轴记录到 Flash（保持 schema14 + OEN3 二进制格式兼容）。
+ * @param axis 所属轴。
+ * @return 保存结果码。
+ */
+ParameterStatus MotorAxis_SaveParameters(MotorAxis *axis);
+
+/**
+ * @brief 恢复控制调参默认值，保留节点身份与全部传感器标定数据。
+ * @param axis 所属轴。
+ * @return 恢复结果码。
+ */
+ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *axis);
 
 /** @brief AT32 测试通道只读借用本机 Hall 状态。 */
 typedef struct

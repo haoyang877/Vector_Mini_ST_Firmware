@@ -1,6 +1,6 @@
 # 架构边界
 
-核对日期：2026-12-13。本文件定义稳定职责、依赖、数据所有权与运行边界。
+核对日期：2026-12-14。本文件定义稳定职责、依赖、数据所有权与运行边界。
 编程决策与命名统一见 [STYLE.md](STYLE.md)，执行与验证入口见 [AGENTS.md](AGENTS.md)。
 当前实现详图见[软件架构](docs/architecture/software_architecture.md)，
 文件归属见[代码框架](docs/architecture/software_architecture.md#产品及依赖)；历史方案不覆盖当前边界。
@@ -26,9 +26,9 @@ APP、Loader、主机应用保持独立可构建。shared 不依赖 APP、硬件
 | --- | --- | --- |
 | projects/main | 板级入口、中断连接、调用启动和主循环 | 寄存器操作与领域算法 |
 | app 的 app、app_loader、app_rtt | 顶层组装、主循环调度、RTT 输出与 Loader 交接 | 底层算法与 MCU 寄存器 |
-| app/protocol（app_protocol、app_motor_configuration） | 协议值转换、电机型号配置事务提交 | 底层算法、产测与 MCU 寄存器 |
-| app/diagnostics（app_hardware_check*） | 可选产线硬件检测，经对齐存储复用轴维护区 | 修改轴控制核心或依赖协议适配 |
-| app/axis（motor_axis、motor_axis_parameters、motor_state_machine*、motor_calibration） | 独立轴数据、快慢环调度、五态机与功率许可、标定发布与前台参数维护 | 协议层、产测与厂商驱动 |
+| app/protocol（app_protocol） | 统一精简协议（v2 Lean）编解码与轴服务分发 | 底层算法、产测与 MCU 寄存器 |
+| app/diagnostics（app_hardware_check、hardware_check_state） | 可选产线硬件检测，经对齐存储复用轴维护区 | 修改轴控制核心或依赖协议适配 |
+| app/axis（motor_axis、motor_axis_parameters、motor_state_machine、motor_calibration） | 独立轴数据、快慢环调度、五态机与功率许可、标定发布与前台参数维护 | 协议层、产测与厂商驱动 |
 | motor | 控制、测量、反馈、标定、保护等领域功能 | APP 调度实现和具体厂商依赖 |
 | communication | 接收、解包、通过约定接口交付业务、打包回复 | 直接访问 APP 运行私有对象或 Watch 入口 |
 | parameters / config | 参数默认值、验证、存储转换及板型/电机配置 | 在线控制状态或重复的活动参数所有权 |

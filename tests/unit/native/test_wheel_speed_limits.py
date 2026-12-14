@@ -54,7 +54,9 @@ bool LoaderPlatform_ReadParameters(uint32_t offset, void *output, uint32_t count
     utils = (ROOT / "firmware/motor/math/control_math.c").read_text(encoding="utf-8")
     sensing = (ROOT / "firmware/motor/sensing/motor_current.c").read_text(encoding="utf-8")
     prelude += function_source(sensing, "MotorCurrentOffsets_IsValid")
-    prelude += "\n".join(function_source(utils, n) for n in ("Math_Constrain", "Math_Min"))
+    prelude += "\n".join(
+        function_source(utils, n) for n in ("Math_Constrain", "Math_Min", "Math_RoundInt")
+    )
     production = (ROOT / "firmware/parameters/parameter_record.c").read_text(encoding="utf-8")
     prelude += re.sub(r"^#include.*$", "", production, flags=re.M)
     prelude += "\n" + (ROOT / "loader/product/parameters.c").read_text(encoding="utf-8")
@@ -161,7 +163,15 @@ int main(void) {
     /* 轴配置仅收窄应用；同一地址不随AXS1/AXS2角色改变，输入始终不变。 */
     for(unsigned format=0;format<2;format++) {
         p=saved; p.node_id=7; p.speed_limit_rad_s=20;
-        if(format==0) { assert(MotorAxisProfile_Create(&p.axis_profile,"roll",-1,1,.7f)); }
+        if(format==0) {
+            p.axis_profile=(MotorAxisProfile){.magic=MOTOR_AXIS_PROFILE_MAGIC,
+                                              .version=MOTOR_AXIS_PROFILE_VERSION,
+                                              .minimum_position_rad=-1.0f,
+                                              .maximum_position_rad=1.0f,
+                                              .maximum_speed_rad_s=.7f};
+            memcpy(p.axis_profile.identity.legacy_name,"roll",4);
+            p.axis_profile.crc32=Crc32_Compute(&p.axis_profile,offsetof(MotorAxisProfile,crc32),0U);
+        }
         else { assert(MotorAxisProfile_CreateJoint(&p.axis_profile,MOTOR_JOINT_ROLL,1,-.3f,.9f,.7f)); }
         p.record_crc32=ParameterRecord_RecordCrc(&p); InterfaceParam before=p;
         ParameterRecord_Download(&p,sizeof(p),&configuration);

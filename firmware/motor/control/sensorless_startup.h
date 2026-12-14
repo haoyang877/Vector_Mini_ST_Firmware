@@ -67,10 +67,6 @@ void SensorlessStartup_Run(const MotorConfiguration *configuration,
                            MotorControlState *motor_state,
                            PiController *controller,
                            FluxObserverState *flux_observer,
-                           SensorlessStartupState *startup,
-                           const SensorlessStartupConfig *config);
-
-/** 编码器标定（Mode 13）观测器启动参数集；由 encoder_calibration 模块消费。 */
-extern const SensorlessStartupConfig SensorlessStartup_EncoderCalibConfig;
+                           SensorlessStartupState *startup);
 
 #endif

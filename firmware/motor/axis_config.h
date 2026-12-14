@@ -131,27 +131,12 @@ static inline bool MotorAxisProfile_AllowsPosition(const MotorAxisProfile *profi
     {
         return false;
     }
-    if (!MotorAxisProfile_UsesPositionLimits(profile))
+    if (profile->magic == 0U || !MotorAxisProfile_UsesPositionLimits(profile))
     {
         return true;
     }
-    if (profile->magic == MOTOR_AXIS_PROFILE_NUMERIC_MAGIC)
-    {
-        uint32_t rev = profile->identity.numeric.config_revision;
-        uint32_t joint = profile->identity.numeric.joint_type;
-        bool rev1_ok = rev == MOTOR_JOINT_CONFIG_REVISION &&
-                       (joint == MOTOR_JOINT_ROLL || joint == MOTOR_JOINT_PITCH);
-        bool rev2_ok =
-            rev == MOTOR_PRODUCT_AXIS_REVISION &&
-            ((joint >= MOTOR_JOINT_ROLL && joint <= MOTOR_JOINT_YAW) || joint == MOTOR_JOINT_LIFT);
-        if (!rev1_ok && !rev2_ok)
-        {
-            return false;
-        }
-    }
-    return profile->magic == 0U ||
-           (actual > profile->minimum_position_rad && actual < profile->maximum_position_rad &&
-            target >= profile->minimum_position_rad && target <= profile->maximum_position_rad);
+    return actual > profile->minimum_position_rad && actual < profile->maximum_position_rad &&
+           target >= profile->minimum_position_rad && target <= profile->maximum_position_rad;
 }
 
 /**
@@ -162,29 +147,13 @@ static inline bool MotorAxisProfile_AllowsPosition(const MotorAxisProfile *profi
  */
 static inline uint32_t MotorAxisProfile_JointType(const MotorAxisProfile *profile)
 {
-    if (profile == NULL)
-    {
-        return MOTOR_JOINT_UNKNOWN;
-    }
-    if (profile->magic == MOTOR_AXIS_PROFILE_NUMERIC_MAGIC &&
+    if (profile != NULL && profile->magic == MOTOR_AXIS_PROFILE_NUMERIC_MAGIC &&
         profile->version == MOTOR_AXIS_PROFILE_NUMERIC_VERSION &&
         (profile->identity.numeric.joint_type <= MOTOR_JOINT_WHEEL_LEFT ||
          (profile->identity.numeric.config_revision == MOTOR_PRODUCT_AXIS_REVISION &&
           profile->identity.numeric.joint_type == MOTOR_JOINT_LIFT)))
     {
         return profile->identity.numeric.joint_type;
-    }
-    if (profile->magic == MOTOR_AXIS_PROFILE_MAGIC &&
-        profile->version == MOTOR_AXIS_PROFILE_VERSION)
-    {
-        if (memcmp(profile->identity.legacy_name, "roll\0\0\0", 8) == 0)
-        {
-            return MOTOR_JOINT_ROLL;
-        }
-        if (memcmp(profile->identity.legacy_name, "pitch\0\0", 8) == 0)
-        {
-            return MOTOR_JOINT_PITCH;
-        }
     }
     return MOTOR_JOINT_UNKNOWN;
 }

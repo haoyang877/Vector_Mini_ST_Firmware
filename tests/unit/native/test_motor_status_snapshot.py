@@ -14,25 +14,31 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=ROOT / "outputs/motor_status_snapshot")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    source = (ROOT / "firmware/app/axis/motor_state_machine_foreground.c").read_text(
-        encoding="utf-8"
-    )
+    source = (ROOT / "firmware/app/axis/motor_state_machine.c").read_text(encoding="utf-8")
     feedback = (ROOT / "firmware/motor/feedback/encoder_feedback.c").read_text(encoding="utf-8")
-    functions = function_source(feedback, "Encoder_IsOnline") + "\n"
+    math_src = (ROOT / "firmware/motor/math/control_math.c").read_text(encoding="utf-8")
+    functions = (
+        function_source(feedback, "Encoder_IsOnline")
+        + "\n"
+        + function_source(math_src, "Math_RoundInt")
+        + "\n"
+    )
     functions += "\n".join(
         function_source(source, name)
         for name in (
-            "output_feedback_age_ms",
+            "MotorStateMachine_ControlSampleIsFinite",
+            "MotorStateMachine_MotorTemperatureIsFresh",
             "MotorStateMachine_ReadOutputCoordinates",
-            "motor_temperature_is_fresh",
-            "read_slow_feedback",
-            "read_status_metadata",
-            "MotorStateMachine_ReadStatusMetadata",
-            "MotorStateMachine_ReadStatus",
         )
     )
     status_adapter = (ROOT / "firmware/app/protocol/app_protocol.c").read_text(encoding="utf-8")
-    functions += "\n" + function_source(status_adapter, "encode_motor_state")
+    functions += "\nstatic const uint8_t s_wire_modes[] = {"
+    functions += "[MOTOR_CONTROL_CURRENT] = 1U, [MOTOR_CONTROL_SPEED] = 2U, "
+    functions += "[MOTOR_CONTROL_POSITION] = 3U, [MOTOR_CONTROL_VQ] = 6U, "
+    functions += "[MOTOR_CONTROL_OPEN_VOLTAGE] = 9U, [MOTOR_CONTROL_OPEN_CURRENT] = 10U};\n"
+    functions += "\n".join(
+        function_source(status_adapter, name) for name in ("encode_scaled", "write_feedback")
+    )
     fixture = (ROOT / "tests/unit/native/motor_status_snapshot_test.c").read_text(encoding="utf-8")
     generated = args.out / "snapshot.c"
     generated.write_text(fixture.replace("/* REAL_FUNCTIONS */", functions), encoding="utf-8")

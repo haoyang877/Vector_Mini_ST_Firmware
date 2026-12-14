@@ -328,18 +328,13 @@ bool MotorFault_SourceRecovered(const MotorConfiguration *configuration,
                configuration->application.current_limit_a > 0.0f;
     case MOTOR_FAULT_CAN_DISCONNECTED:
         return samples_fresh;
-    case MOTOR_FAULT_PHASE_RESISTANCE:
-    case MOTOR_FAULT_PHASE_INDUCTANCE:
-    case MOTOR_FAULT_ENCODER_NOT_CALIBRATED:
-    case MOTOR_FAULT_SENSORLESS:
-    case MOTOR_FAULT_FRICTION_IDENTIFICATION:
-    case MOTOR_FAULT_COGGING_CALIBRATION:
-    case MOTOR_FAULT_LINEAR_HALL_CALIBRATION:
-    case MOTOR_FAULT_CALIBRATION_OVERSPEED:
-    case MOTOR_FAULT_CALIBRATION_STORAGE:
-        /* 终止型辨识故障由显式 CLEAR 确认；资源已释放才允许重试，各模式标定准入不变。 */
-        return configuration->application.axis_profile_valid && maintenance_released;
     default:
-        return false;
+        return (error & (MOTOR_FAULT_PHASE_RESISTANCE | MOTOR_FAULT_PHASE_INDUCTANCE |
+                         MOTOR_FAULT_ENCODER_NOT_CALIBRATED | MOTOR_FAULT_SENSORLESS |
+                         MOTOR_FAULT_FRICTION_IDENTIFICATION | MOTOR_FAULT_COGGING_CALIBRATION |
+                         MOTOR_FAULT_LINEAR_HALL_CALIBRATION | MOTOR_FAULT_CALIBRATION_OVERSPEED |
+                         MOTOR_FAULT_CALIBRATION_STORAGE)) != 0U &&
+               (error & (error - 1U)) == 0U && configuration->application.axis_profile_valid &&
+               maintenance_released;
     }
 }

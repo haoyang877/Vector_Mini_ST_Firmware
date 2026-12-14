@@ -5,17 +5,16 @@
 | 文件 | 公共入口与职责 | 执行上下文 |
 | --- | --- | --- |
 | [app.h](app.h)、[app.c](app.c)、[app_rtt.c](app_rtt.c) | `App_Init` 装配轴、协议和 Loader，`App_Start` 启动通信，`App_Process` 推进前台；`app.h` 同时定义板级 `AppContext`，`app_rtt.c` 提供 RTT 快拍输出 | 启动、前台、ADC |
-| [axis/motor_axis.h](axis/motor_axis.h)、[axis/motor_axis.c](axis/motor_axis.c)、[axis/motor_axis_parameters.c](axis/motor_axis_parameters.c) | `SampleFast` 采样，`ControlFast` 执行控制或标定，`SupervisorTick` 监督，`OuterTick` 计算外环，`ProcessPositionPlan` 在前台建表；参数读写、保存与恢复默认独立于 `motor_axis_parameters.c` | ADC、监督、外环、前台 |
-| [axis/motor_state_machine.c](axis/motor_state_machine.c)、[axis/motor_state_machine_foreground.c](axis/motor_state_machine_foreground.c)、[axis/motor_state_machine_calibration.c](axis/motor_state_machine_calibration.c)、[axis/motor_state_machine.h](axis/motor_state_machine.h) | 实时五态迁移核心、前台请求与只读快照查询、标定准入与发布交接；非初始化主状态写入唯一收口于 `MotorStateMachine_Transition`，公开入口统一使用 `MotorStateMachine_*` | 前台、ADC、监督与外环 |
+| [axis/motor_axis.h](axis/motor_axis.h)、[axis/motor_axis.c](axis/motor_axis.c)、[axis/motor_axis_parameters.c](axis/motor_axis_parameters.c) | `SampleFast` 采样，`ControlFast` 执行控制或标定，`SupervisorTick` 监督，`OuterTick` 计算实时位置/速度外环；参数读写、保存与恢复默认独立于 `motor_axis_parameters.c` | ADC、监督、外环、前台 |
+| [axis/motor_state_machine.c](axis/motor_state_machine.c)、[axis/motor_state_machine.h](axis/motor_state_machine.h) | 单文件扁平五态机：实时启停/故障关相、外环/监督节拍、目标校验、标定准入与发布交接、运行期与启动健康查询；公开入口统一使用 `MotorStateMachine_*` | 前台、ADC、监督与外环 |
 | [axis/motor_calibration.h](axis/motor_calibration.h)、[axis/motor_calibration.c](axis/motor_calibration.c) | `StepFast` 推进 LUT、电气零位、机械零位或相电阻测量；`ProcessPublication` 处理停稳、发布、保存和失败 | ADC、停机前台 |
-| [protocol/app_motor_configuration.h](protocol/app_motor_configuration.h)、[protocol/app_motor_configuration.c](protocol/app_motor_configuration.c) | 电机轴配置准备、查询、激活与提交，绑定轴配置区并在关相边界写入 Flash | 前台 |
-| [diagnostics/app_hardware_check.h](diagnostics/app_hardware_check.h)、[diagnostics/app_hardware_check.c](diagnostics/app_hardware_check.c)、[diagnostics/app_hardware_check_stages.c](diagnostics/app_hardware_check_stages.c) | 实例持有的完整硬件检测：快环采样捕获、静态/动态阶段判定、协议回调与结果回读 | ADC、前台 |
-| [protocol/app_protocol.h](protocol/app_protocol.h)、[protocol/app_protocol.c](protocol/app_protocol.c) | `Init` 绑定本端点的请求和状态读取回调；108 查询或 124 回包各读一次所属轴的快照；目标重发记录属于本端点，STOP 按实际关相状态回复 | 前台 |
+| [diagnostics/app_hardware_check.h](diagnostics/app_hardware_check.h)、[diagnostics/app_hardware_check.c](diagnostics/app_hardware_check.c)、[diagnostics/hardware_check_state.h](diagnostics/hardware_check_state.h) | 实例持有的单文件并行采集硬件自检：快环采样捕获、静态/测阻/驱动三阶段判定、协议回调与结果回读 | ADC、前台 |
+| [protocol/app_protocol.h](protocol/app_protocol.h)、[protocol/app_protocol.c](protocol/app_protocol.c) | 统一精简应用协议（v2 Lean）：通过单一 `app_handler` 直接编解码控制、44 字节反馈、KV 参数读写/保存/恢复、标定与硬件自检命令 | 前台 |
 | [app_loader.h](app_loader.h)、[app_loader.c](app_loader.c) | `Init/Process` 管理两板 LoaderApp 的停机票据、发送完成、超时复核和镜像确认 | 前台 |
 
 ## 镜像边界
 
-普通 G431 和 AT32F456 共享 app、motor_axis、motor_state_machine（含前台与标定单元）、motor_calibration、app_motor_configuration、app_hardware_check、app_protocol 生产模块。每轴的状态、功率许可和目标读写都通过 `axis.state_machine`。各事件的提交时机见[五态主线](../../docs/architecture/motor_state_machine_v1.md)。普通 APP 没有应用看门狗。采样新鲜度、功率保护、STOP 和 Flash 事务仍由轴与 BSP 执行。
+普通 G431 和 AT32F456 共享 app、motor_axis、motor_state_machine、motor_calibration、app_protocol 生产模块（AT32F456 另外编入 app_hardware_check 并关闭正式镜像中的 RTT）。每轴的状态、功率许可和目标读写都通过 `axis.state_machine`。各事件的提交时机见[五态主线](../../docs/architecture/motor_state_machine_v1.md)。普通 APP 没有应用看门狗。采样新鲜度、功率保护、STOP 和 Flash 事务仍由轴与 BSP 执行。
 
 独立 Loader 负责接收并写入升级镜像；配套 LoaderApp 通过 `YG_APP_LOADER_IMAGE` 编入 app_loader，保留停机交接、健康窗口、镜像确认和继承看门狗。STM32G431 和 AT32F456 均由目标清单生成配套 LoaderApp 工程。[Loader 说明](../../loader/README.md)
 
@@ -39,7 +38,7 @@
 | 入口 | 状态写入者 | 跟踪路径 |
 | --- | --- | --- |
 | 上电与前台 | AppContext | 板级 main → App_Init / App_Start / App_Process |
-| 快采样、控制、外环 | MotorAxis | ADC → SampleFast → ControlFast；监督或 PendSV → OuterTick → ReadOuterInputs / CommitOuterResult |
+| 快采样、控制、外环 | MotorAxis | ADC → SampleFast → ControlFast；监督或 PendSV → OuterTick → BeginOuterTick / FinishOuterTick |
 | 启停与故障 | MotorStateMachine | [电机状态机](axis/motor_state_machine.c) 在本轴上复核事件条件、操作功率并提交主状态 |
 | 标定与保存 | MotorCalibration | 关相后由前台登记 LUT 会话，ADC 在本拍读角前复核并安装，前台复核同一会话后保存参数 |
 | CAN 反馈 | ProtocolEndpoint、AppProtocol | 108 查询或 116 目标处理 → 读取所属轴一次 → 直接填写 108 或 124 回复 |

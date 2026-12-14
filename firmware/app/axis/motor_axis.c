@@ -49,7 +49,6 @@ static void load_axis_configuration(MotorAxis *axis)
         ParameterRecord_Download(&axis->calibration.storage.record.motor,
                                  sizeof(axis->calibration.storage.record.motor),
                                  &axis->configuration);
-        axis->parameters.stored_record_crc = axis->calibration.storage.record.motor.record_crc32;
     }
     else
     {
@@ -76,19 +75,11 @@ static void load_axis_configuration(MotorAxis *axis)
             (6.283185307f / 65536.0f);
         axis->output_encoder.params.status |= OUTPUT_ENCODER_ZERO_SET;
     }
-    bool output_record_valid = false;
     if (axis->configuration.configuration_source == MOTOR_CONFIGURATION_STORED)
     {
-        output_record_valid = ParameterRecord_RestoreOutputEncoder(
+        (void)ParameterRecord_RestoreOutputEncoder(
             &axis->calibration.storage.record, &axis->output_encoder, &axis->linear_hall);
     }
-    axis->parameters.revision = 1U;
-    axis->parameters.saved_revision =
-        output_record_valid &&
-                axis->calibration.storage.record.output.magic == PARAM_OUTPUT_ENCODER_V3
-            ? 1U
-            : 0U;
-    axis->parameters.save_status = PARAMETER_OK;
 }
 
 void MotorAxis_Init(MotorAxis *axis)
@@ -105,7 +96,6 @@ void MotorAxis_Init(MotorAxis *axis)
     axis->foc.bus_voltage_filtered_v = NAN;
 #endif
     load_axis_configuration(axis);
-    axis->calibration.parameters = &axis->parameters;
     MotorCurrentOffsets_Init(
         &axis->current_offsets, &axis->configuration, &axis->foc, BSP_ENABLED_BUS_CURRENT != 0);
     axis->current_offsets.phases_disabled = axis->hardware->power.phases_disabled;
@@ -121,7 +111,6 @@ void MotorAxis_Init(MotorAxis *axis)
     axis->calibration.output = &axis->output_encoder;
     axis->calibration.record = &axis->calibration.storage.record;
     const MotorStateMachineBindings bindings = {.configuration = &axis->configuration,
-                                                .parameter_revision = &axis->parameters.revision,
                                                 .motor = &axis->motor,
                                                 .foc = &axis->foc,
                                                 .speed_pi = &axis->speed_pi,
@@ -268,8 +257,7 @@ __attribute__((noinline)) static void update_outer_telemetry(MotorAxis *axis)
         flags |= 1U << 4;
         const LinearHallSample *hall = &axis->linear_hall.val;
         if (axis->linear_hall.calibration_success &&
-            (axis->linear_hall.lut_status & LINEAR_HALL_LUT_OK) != 0U &&
-            isfinite(hall->sin_counts) && isfinite(hall->cos_counts) && hall->sin_counts > 0.0f &&
+            (axis->linear_hall.lut_status & LINEAR_HALL_LUT_OK) != 0U && hall->sin_counts > 0.0f &&
             hall->sin_counts < 4095.0f && hall->cos_counts > 0.0f && hall->cos_counts < 4095.0f &&
             (hall->sin_cal != 0.0f || hall->cos_cal != 0.0f) && isfinite(hall->angle_rad))
         {
@@ -291,34 +279,34 @@ __attribute__((noinline)) static void update_outer_telemetry(MotorAxis *axis)
     output->speed_rad_s = output_speed_rad_s;
     flags |= ((output->params.status & OUTPUT_ENCODER_ZERO_SET) != 0U) ? (1U << 2) : 0U;
     flags |= ((output->params.status & OUTPUT_ENCODER_CAL_OK) != 0U) ? (1U << 3) : 0U;
-    float angle = Math_Wrap2Pi(axis->linear_hall.val.angle_rad - output->params.zero_rad);
-    MotorOutputTelemetry *fb = &axis->output_feedback;
-    fb->hall_position_rad = angle;
-    fb->tracked_position_rad = output->position_rad;
-    fb->speed_rad_s = output->speed_rad_s;
-    fb->zero_rad = output->params.zero_rad;
-    fb->gear_ratio = output->params.gear_ratio;
-    fb->sample_ms = BspSystem_TimeMs();
-    fb->sample_counter = sample_counter;
-    fb->flags = flags;
-    fb->direction = output->params.direction;
+    axis->output_feedback =
+        (MotorOutputTelemetry){.hall_position_rad = Math_Wrap2Pi(axis->linear_hall.val.angle_rad -
+                                                                 output->params.zero_rad),
+                               .tracked_position_rad = output->position_rad,
+                               .speed_rad_s = output_speed_rad_s,
+                               .zero_rad = output->params.zero_rad,
+                               .gear_ratio = output->params.gear_ratio,
+                               .sample_ms = BspSystem_TimeMs(),
+                               .sample_counter = sample_counter,
+                               .flags = flags,
+                               .direction = output->params.direction};
 }
 
 void MotorAxis_OuterTick(MotorAxis *axis)
 {
     update_outer_loop_encoder_feedback(axis);
-    MotorOuterWork *work = &axis->outer_work;
-    MotorStateMachine_ReadOuterInputs(&axis->state_machine, work);
-    if (work->allowed)
+    uint32_t epoch = 0U;
+    bool allowed = MotorStateMachine_BeginOuterTick(&axis->state_machine, &epoch);
+    if (allowed)
     {
         MotorOuterLoop_SlowTick(&axis->outer,
                                 &axis->configuration,
-                                &work->motor,
-                                &work->speed_pi,
+                                &axis->motor,
+                                &axis->speed_pi,
                                 &axis->rotor_encoder);
     }
     update_outer_telemetry(axis);
-    MotorStateMachine_CommitOuterResult(&axis->state_machine, work);
+    MotorStateMachine_FinishOuterTick(&axis->state_machine, allowed, epoch);
 }
 
 #if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME
@@ -372,6 +360,7 @@ void MotorAxis_SampleFast(MotorAxis *axis)
         !MOTOR_FIVE_PROTECTIONS_ENABLED ||
         (isfinite(axis->foc.bus_voltage_filtered_v) && isfinite(axis->foc.phase_current_a.a) &&
          isfinite(axis->foc.phase_current_a.b) && isfinite(axis->foc.phase_current_a.c));
+    axis->fast_sample_valid = control_sample_valid;
     if (control_sample_valid)
     {
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
@@ -429,16 +418,12 @@ void MotorAxis_ControlFast(MotorAxis *axis)
     /* 捕获本拍代际；标定和正常控制互斥执行。 */
     uint32_t work_epoch = axis->state_machine.epoch;
     MotorTaskResult outcome = {MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE};
-    bool control_sample_valid =
-        !MOTOR_FIVE_PROTECTIONS_ENABLED ||
-        (isfinite(axis->foc.bus_voltage_filtered_v) && isfinite(axis->foc.phase_current_a.a) &&
-         isfinite(axis->foc.phase_current_a.b) && isfinite(axis->foc.phase_current_a.c));
     /* 测阻有独立无效输入中止，须继续把本拍原始测量交给辨识器。 */
     bool resistance_test = MOTOR_FIVE_PROTECTIONS_ENABLED &&
                            MotorStateMachine_GetCalibrationType(&axis->state_machine) ==
                                MOTOR_CALIBRATION_PHASE_RESISTANCE;
     if (axis->current_offsets.complete && axis->motor.fault_code == MOTOR_FAULT_NONE &&
-        (control_sample_valid || resistance_test))
+        (!MOTOR_FIVE_PROTECTIONS_ENABLED || axis->fast_sample_valid || resistance_test))
     {
         if (axis->state_machine.state == MOTOR_STATE_RUNNING)
         {

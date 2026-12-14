@@ -76,7 +76,9 @@ float Math_Wrap2Pi(float angle)
 
 int32_t Math_RoundInt(float x)
 {
-    return (int32_t)(x >= 0.0f ? x + 0.5f : x - 0.5f);
+    int32_t i = (int32_t)x;
+    float f = x - (float)i;
+    return f >= 0.5f ? i + 1 : (f <= -0.5f ? i - 1 : i);
 }
 
 int32_t Math_FloorInt(float x)

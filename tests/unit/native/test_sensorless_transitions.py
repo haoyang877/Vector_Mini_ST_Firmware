@@ -64,27 +64,6 @@ void Encoder_ResetVelocity(EncoderState *e) { e->velocity_ready=false; }
 """
 
 CASES = r"""
-/* 编码器标定配置已随 foc-Calibration 功能移除：夹具内联同参配置供无感用例使用。 */
-static const SensorlessStartupConfig test_startup_config = {
-    SENSORLESS_ENCODER_CALIB_ALIGN_CURRENT_RAMP_TIME_S,
-    SENSORLESS_ENCODER_CALIB_ALIGN_HOLD_TIME_S,
-    SENSORLESS_ENCODER_CALIB_ALIGN_CURRENT_A,
-    SENSORLESS_ENCODER_CALIB_STARTUP_IQ_INITIAL_A,
-    SENSORLESS_ENCODER_CALIB_STARTUP_IQ_A,
-    SENSORLESS_ENCODER_CALIB_STARTUP_IQ_RAMP_TIME_S,
-    SENSORLESS_ENCODER_CALIB_STARTUP_ID_A,
-    SENSORLESS_ENCODER_CALIB_MIN_CURRENT_LIMIT_A,
-    SENSORLESS_ENCODER_CALIB_MIN_ELEC_VEL_RAD_S,
-    SENSORLESS_ENCODER_CALIB_TARGET_ELEC_VEL_RAD_S,
-    SENSORLESS_ENCODER_CALIB_STARTUP_RAMP_TIME_S,
-    SENSORLESS_ENCODER_CALIB_SPEED_LOCK_TIME_S,
-    SENSORLESS_ENCODER_CALIB_SPEED_LOCK_FILTER_ALPHA,
-    SENSORLESS_ENCODER_CALIB_OBSERVER_LOCK_RATIO,
-    SENSORLESS_ENCODER_CALIB_ANGLE_HANDOFF_TIME_S,
-    SENSORLESS_ENCODER_CALIB_LOCK_TIMEOUT_S,
-    SENSORLESS_ENCODER_CALIB_ID_RAMP_DOWN_TIME_S,
-    SENSORLESS_ENCODER_CALIB_OBSERVER_LOSS_TIME_S, 0.02f, 0.5f};
-static const SensorlessStartupConfig *cfg=&test_startup_config;
 static void setup(void) {
     memset(&configuration,0,sizeof(configuration));
     memset(&motor,0,sizeof(motor)); memset(&foc,0,sizeof(foc));
@@ -96,15 +75,15 @@ static void setup(void) {
     configuration.application.speed_kp=.02f; configuration.application.speed_ki=.5f;
     configuration.application.speed_acceleration_rad_s2=configuration.application.speed_deceleration_rad_s2=314.159f;
     motor.control_mode=MOTOR_CONTROL_NONE;
-    motor.speed_target_rad_s=cfg->target_electrical_velocity_rad_s/21;
+    motor.speed_target_rad_s=SENSORLESS_ENCODER_CALIB_TARGET_ELEC_VEL_RAD_S/21;
     motor.speed_ramped_rad_s=motor.speed_target_rad_s;
-    observer.electrical_velocity_rad_s=cfg->target_electrical_velocity_rad_s;
+    observer.electrical_velocity_rad_s=SENSORLESS_ENCODER_CALIB_TARGET_ELEC_VEL_RAD_S;
     encoder.has_valid_sample=true; encoder.velocity_ready=true;
     encoder.mechanical_velocity_continuous_rad_s=motor.speed_target_rad_s; configuration.device.encoder.calib_flag=ENC_CALIB_LINEARIZED;
     startup.speed_feedback_rad_s=motor.speed_target_rad_s;
     current_calls=stop_calls=0; pwm_enabled=true;
 }
-static void tick(void) { SensorlessStartup_Run(&configuration,&foc,&motor,&pi,&observer,&startup,cfg); }
+static void tick(void) { SensorlessStartup_Run(&configuration,&foc,&motor,&pi,&observer,&startup); }
 static void enter_handoff(float direction, float phase_delta) {
     setup(); motor.speed_target_rad_s*=direction; motor.speed_ramped_rad_s=motor.speed_target_rad_s;
     observer.electrical_velocity_rad_s*=direction;
@@ -113,9 +92,9 @@ static void enter_handoff(float direction, float phase_delta) {
     startup.direction=direction;
     startup.open_loop_velocity_rad_s=observer.electrical_velocity_rad_s;
     startup.open_loop_angle_rad=Math_NormalizeAngle(observer.electrical_angle_rad+phase_delta-observer.electrical_velocity_rad_s*FOC_TS_S);
-    startup.lock_ticks=(uint32_t)(cfg->speed_lock_time_s/FOC_TS_S)-1U;
+    startup.lock_ticks=(uint32_t)(SENSORLESS_ENCODER_CALIB_SPEED_LOCK_TIME_S/FOC_TS_S)-1U;
     tick(); assert(startup.state==SENSORLESS_STARTUP_HANDOFF);
-    assert(pi.proportional_gain==cfg->speed_kp && pi.integral_gain==cfg->speed_ki);
+    assert(pi.proportional_gain==s_default_tuning.speed_kp && pi.integral_gain==0.5f);
 }
 static void check_handoff(float direction) {
     float delta=-direction*.7f;
@@ -135,7 +114,7 @@ static void check_handoff(float direction) {
         assert(++steps<10000);
     }
     assert(max_error<.005f && motor.fault_code==MOTOR_FAULT_NONE);
-    assert(fabsf(motor.id_target_a-cfg->startup_id_a)<.001f);
+    assert(fabsf(motor.id_target_a-SENSORLESS_ENCODER_CALIB_STARTUP_ID_A)<.001f);
     float last_iq=motor.iq_target_a, last_ui=pi.integral_output;
     tick(); assert(fabsf(motor.iq_target_a-last_iq)<.0001f && fabsf(pi.integral_output-last_ui)<.0001f);
 
@@ -167,16 +146,11 @@ static void check_braking_cap(void) {
     assert(motor.iq_target_a>0); /* Ordinary mode retains its positive torque authority. */
 }
 int main(void) {
-    assert(s_encoder_startup_config_valid == sensorless_startup_config_is_valid(&SensorlessStartup_EncoderCalibConfig));
-    for (unsigned variant=0; variant<2; ++variant) {
-        cfg=variant ? &SensorlessStartup_EncoderCalibConfig : &test_startup_config;
-        check_handoff(1); check_handoff(-1); check_voltage_rotation();
-        check_braking_cap();
-    }
+    check_handoff(1); check_handoff(-1); check_voltage_rotation();
+    check_braking_cap();
     for (unsigned node = 3; node <= 8; ++node) {
         const MotorAxisPreset *preset = MotorAxisProfile_ForNode(node);
         assert(preset->calibration_mechanical_turns == (node <= 5 ? 10U : 100U));
-        cfg = preset->startup;
         setup();
         configuration.preset = preset;
         configuration.model.motor_pole_pairs = preset->electrical->pole_pairs;
@@ -188,7 +162,8 @@ int main(void) {
         assert(observer.gamma == preset->electrical->observer_gamma);
         assert(startup_current_limit(&configuration) == preset->calibration_limit_a);
         startup.state = SENSORLESS_STARTUP_CLOSED_LOOP;
-        observer.electrical_velocity_rad_s = cfg->target_electrical_velocity_rad_s;
+        observer.electrical_velocity_rad_s =
+            preset->calibration_speed_rad_s * (float)preset->electrical->pole_pairs;
         for(unsigned i=0;i<SPEED_LOOP_DIVIDER;++i) tick();
         const float kp[] = {.05f,.05f,.05f,.012f,.012f,.012f};
         const float ki[] = {.5f,.5f,.5f,.5f,.5f,.5f};

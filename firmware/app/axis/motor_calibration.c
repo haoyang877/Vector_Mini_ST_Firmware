@@ -198,26 +198,9 @@ static void commit_calibration_record(MotorCalibration *calibration,
         if (save != BSP_OK)
         {
             fault = MOTOR_FAULT_CALIBRATION_STORAGE;
-            if (calibration->parameters != NULL)
-            {
-                calibration->parameters->saved_revision = 0U;
-                calibration->parameters->save_status = PARAMETER_PERSIST_FAILED;
-            }
         }
         else
         {
-            /* 保存失败状态/上次系数也会改写记录，持久效果必须如实登记。 */
-            if (calibration->parameters != NULL)
-            {
-                if (calibration->parameters->revision != UINT32_MAX)
-                {
-                    ++calibration->parameters->revision;
-                }
-                calibration->parameters->saved_revision = calibration->parameters->revision;
-                calibration->parameters->stored_record_crc =
-                    calibration->record->motor.record_crc32;
-                calibration->parameters->save_status = PARAMETER_OK;
-            }
             MotorStateMachine_CompleteCalibrationPublication(
                 calibration->state_machine, epoch, true);
         }
@@ -278,11 +261,6 @@ void MotorCalibration_ProcessPublication(MotorCalibration *calibration)
                                                 &calibration->drive.configuration->device.encoder);
         if (!hall_ok)
         {
-            OutputEncoder_CalibHallDiagnostic(&calibration->storage.output_calibration,
-                                              &calibration->hall_sweep,
-                                              hall,
-                                              &output,
-                                              &calibration->drive.configuration->device.encoder);
             fault = MOTOR_FAULT_LINEAR_HALL_CALIBRATION;
         }
         else if (!output_ok)
@@ -298,11 +276,6 @@ void MotorCalibration_ProcessPublication(MotorCalibration *calibration)
         ParameterRecord_StoreLinearHall(&calibration->record->motor, hall);
     }
     ParameterRecord_StoreOutputEncoder(calibration->record, &output, hall);
-    if (hall->lut_status == LINEAR_HALL_LUT_DIAGNOSTIC)
-    {
-        memset(hall->lut_q15, 0, sizeof(hall->lut_q15));
-        hall->lut_status = 0U;
-    }
 #else
     ParameterRecord_StoreOutputEncoder(calibration->record, &output, NULL);
 #endif

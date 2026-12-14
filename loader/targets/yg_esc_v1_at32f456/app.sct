@@ -12,7 +12,6 @@ LR_APP 0x08004000 0x18000 {
     system.o (.text.BspSystem_ReadUid)
     system.o (.text.BspSystem_ReadIdentity)
     system.o (.text.BspSystem_StartCycleCounter)
-    system.o (.text.BspSystem_Reset)
     system.o (.text.BspSystem_CompareExchange32)
     system.o (.text.Bsp_Start)
     can.o (.text.BspCan_ConfigureBitrate)

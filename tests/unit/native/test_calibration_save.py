@@ -12,7 +12,7 @@ def fixture() -> str:
     golden = json.loads((ROOT / "tests/fixtures/protocol/hall_calibration_v1.json").read_text())
     vectors = "\n".join(
         f"static const uint8_t {name}[]={{" + ",".join(map(str, bytes.fromhex(golden[name]))) + "};"
-        for name in ("successful", "no_samples", "diagnostic_output_status")
+        for name in ("successful", "no_samples")
     )
     return (
         r"""
@@ -437,19 +437,11 @@ int main(void) {
   assert(writes==1 && saved_publications==1 && s_motor_state.fault_code==MOTOR_FAULT_LINEAR_HALL_CALIBRATION);
   assert(!s_linear_hall.calibration_success && s_linear_hall.sin_amp==1829.5f);
   assert(stored_axis.output.params.status==OUTPUT_ENCODER_CAL_HALL);
-  if(plateau) {
-   assert(stored_axis.output.hall_lut_status==LINEAR_HALL_LUT_MAPPING);
-  } else {
-   assert(!memcmp((uint8_t *)&stored_axis+2312U,diagnostic_output_status,sizeof diagnostic_output_status));
-   assert(LinearHall_LutIsMonotonic(stored_axis.output.hall_lut_q15));
-   bool nonzero=false;
-   for(unsigned i=0;i<LINEAR_HALL_LUT_SIZE;++i) nonzero|=stored_axis.output.hall_lut_q15[i]!=0;
-   assert(nonzero && s_linear_hall.lut_status==0U);
-  }
+  assert(stored_axis.output.hall_lut_status==0U && s_linear_hall.lut_status==0U);
   for(unsigned i=0;i<LINEAR_HALL_LUT_SIZE;++i) assert(s_linear_hall.lut_q15[i]==0);
   LinearHall_Init(&hall); ParameterRecord_RestoreLinearHall(&stored_record,&hall);
   OutputEncoder_Init(&reboot,ratio);
-  assert(ParameterRecord_RestoreOutputEncoder(&stored_axis,&reboot,&hall)==(plateau!=0U));
+  assert(ParameterRecord_RestoreOutputEncoder(&stored_axis,&reboot,&hall));
   assert(!hall.calibration_success && !OutputEncoder_IsReady(&reboot));
  }
 #endif

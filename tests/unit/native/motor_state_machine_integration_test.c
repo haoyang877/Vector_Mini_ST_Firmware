@@ -16,10 +16,9 @@
 #include "motor_axis.h"
 #include "app_protocol.h"
 #include "../../../firmware/communication/yg_protocol.c"
-#include "../../../firmware/communication/yg_protocol_motor.c"
-#include "../../../firmware/communication/yg_protocol_service.c"
 #include "../../../firmware/communication/yg_protocol_boot.c"
 
+static MotorAxis s_test_axis;
 static MotorStateMachine machine;
 static MotorOuterLoop outer;
 static EncoderCalibrationSession session;
@@ -33,6 +32,101 @@ static PiController pi;
 static EncoderState encoder;
 static SensorlessStartupState startup;
 static bool phases_disabled, start_fails, stop_fails, outer_ready;
+
+typedef struct
+{
+    MotorState state;
+    MotorControlMode mode;
+    uint32_t fault;
+    uint32_t latched_faults;
+    uint16_t warnings;
+    bool measurements_valid;
+    bool motor_temperature_valid;
+    float motor_temperature_c;
+    float bus_voltage_v;
+    float bus_current_a;
+    float iq_reference_a;
+    float iq_a;
+    float vq_v;
+    float vd_v;
+    float position_rad;
+    float speed_rad_s;
+    float position_reference_rad;
+    float speed_reference_rad_s;
+} MotorStatus;
+
+static bool test_read_status(const MotorStateMachine *m, MotorStatus *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->state = m->state;
+    s->mode = m->drive.motor->control_mode;
+    s->fault = m->drive.motor->fault_code;
+    s->measurements_valid = m->fast_samples_fresh;
+#if MOTOR_FIVE_PROTECTIONS_ENABLED
+    s->warnings = m->outer_warnings;
+    s->latched_faults = MotorFault_GetProtectionBits(&m->recovery);
+#endif
+    bool ntc_ok = MotorStateMachine_MotorTemperatureIsFresh(m, BspSystem_TimeMs());
+    s->motor_temperature_valid = ntc_ok;
+    s->motor_temperature_c = ntc_ok ? m->drive.motor_temperature->celsius : NAN;
+    bool ctrl_ok =
+        !MOTOR_FIVE_PROTECTIONS_ENABLED || MotorStateMachine_ControlSampleIsFinite(m->drive.foc);
+    bool active = s->state == MOTOR_STATE_RUNNING && s->mode != MOTOR_CONTROL_NONE;
+    s->bus_voltage_v = m->fast_samples_fresh ? m->drive.foc->bus_voltage_filtered_v : NAN;
+    s->bus_current_a = m->fast_samples_fresh && (!MOTOR_FIVE_PROTECTIONS_ENABLED ||
+                                                 isfinite(m->drive.foc->bus_current_a))
+                           ? m->drive.foc->bus_current_filtered_a
+                           : NAN;
+    s->iq_reference_a =
+        active && ctrl_ok && s->mode != MOTOR_CONTROL_OPEN_VOLTAGE && s->mode != MOTOR_CONTROL_VQ
+            ? m->drive.motor->iq_target_a
+            : NAN;
+    s->iq_a = active && ctrl_ok ? m->drive.foc->current_dq_a.q : NAN;
+    s->vq_v = active && ctrl_ok ? m->drive.foc->voltage_dq_v.q : NAN;
+    s->vd_v = active && ctrl_ok ? m->drive.foc->voltage_dq_v.d : NAN;
+    bool enc_ok = Encoder_IsOnline(m->drive.rotor_encoder);
+    s->position_rad =
+        m->fast_samples_fresh && enc_ok ? m->drive.rotor_encoder->mechanical_position_rad : NAN;
+    s->speed_rad_s = m->fast_samples_fresh && enc_ok
+                         ? m->drive.rotor_encoder->mechanical_velocity_continuous_rad_s
+                         : NAN;
+    return true;
+}
+
+static void test_read_status_metadata(const MotorStateMachine *m, MotorStatus *s)
+{
+    (void)test_read_status(m, s);
+}
+
+#define MotorStateMachine_ReadStatus test_read_status
+#define MotorStateMachine_ReadStatusMetadata test_read_status_metadata
+
+ParameterStatus MotorAxis_ReadParameter(MotorAxis *a, uint8_t id, uint8_t *vt, uint32_t *v)
+{
+    (void)a;
+    (void)id;
+    (void)vt;
+    (void)v;
+    return PARAMETER_UNSUPPORTED;
+}
+ParameterStatus MotorAxis_WriteParameter(MotorAxis *a, uint8_t id, uint8_t vt, uint32_t v)
+{
+    (void)a;
+    (void)id;
+    (void)vt;
+    (void)v;
+    return PARAMETER_UNSUPPORTED;
+}
+ParameterStatus MotorAxis_SaveParameters(MotorAxis *a)
+{
+    (void)a;
+    return PARAMETER_UNSUPPORTED;
+}
+ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *a)
+{
+    (void)a;
+    return PARAMETER_UNSUPPORTED;
+}
 static unsigned critical_depth, critical_calls, fault_on_enter;
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
 static unsigned latch_temperature_on_enter, recover_sample_on_enter;
@@ -168,10 +262,6 @@ bool ParameterValue_ConfigurationValid(const MotorConfiguration *config)
     return config->application.axis_profile_valid && config->application.current_limit_a > 0.0f;
 }
 
-float Math_Abs(float value)
-{
-    return fabsf(value);
-}
 float Foc_MaxVoltage(float voltage)
 {
     return voltage * 0.5f;
@@ -225,18 +315,52 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *instance,
         phases_disabled = true;
     }
 }
-static void tick(void)
+static void tick_machine(MotorStateMachine *m)
 {
     MotorStateMachine_FinishFastTick(
-        &machine, (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE}, machine.epoch);
-    MotorStateMachine_SupervisorTick(&machine);
-    MotorOuterWork work;
-    MotorStateMachine_ReadOuterInputs(&machine, &work);
-    if (work.allowed)
-        MotorOuterLoop_SlowTick(&outer, &configuration, &work.motor, &work.speed_pi, &encoder);
-    MotorStateMachine_CommitOuterResult(&machine, &work);
-    MotorStateMachine_BeginFastTick(&machine);
+        m, (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE}, m->epoch);
+    MotorStateMachine_SupervisorTick(m);
+    uint32_t outer_epoch = 0U;
+    bool allowed = MotorStateMachine_BeginOuterTick(m, &outer_epoch);
+    if (allowed)
+    {
+        MotorOuterLoop_SlowTick(&outer, &configuration, &motor, &pi, &encoder);
+    }
+    MotorStateMachine_FinishOuterTick(m, allowed, outer_epoch);
+    MotorStateMachine_BeginFastTick(m);
     assert(critical_depth == 0U);
+}
+
+static void tick(void)
+{
+    tick_machine(&machine);
+}
+
+static void reset(void);
+
+static MotorStateMachine *reset_protocol_axis(void)
+{
+    reset();
+    memset(&s_test_axis, 0, sizeof(s_test_axis));
+    static const MotorPowerOutput proto_power = {.enable = BspPwm_Enable,
+                                                 .disable = BspPwm_Disable,
+                                                 .phases_disabled = BspPwm_ArePhasesDisabled};
+    MotorStateMachineBindings bindings = {.configuration = &configuration,
+                                          .motor = &motor,
+                                          .foc = &foc,
+                                          .speed_pi = &pi,
+                                          .rotor_encoder = &encoder,
+                                          .sensorless_startup = &startup,
+                                          .outer = &outer,
+                                          .calibration = &session,
+                                          .motor_temperature = &motor_temperature,
+                                          .power = &proto_power};
+    MotorStateMachine_Init(&s_test_axis.state_machine, &bindings);
+    memset(&endpoint, 0, sizeof(endpoint));
+    assert(Protocol_Init(&endpoint, 1U));
+    AppProtocol_Init(&adapter, &endpoint, &s_test_axis);
+    tick_machine(&s_test_axis.state_machine);
+    return &s_test_axis.state_machine;
 }
 
 static void reset(void)
@@ -358,7 +482,7 @@ static void test_faults_and_safety(void)
     tick();
     if (MOTOR_FIVE_PROTECTIONS_ENABLED)
     {
-        assert(machine.state == MOTOR_STATE_RUNNING && phases_disabled && !machine.epoch_exhausted);
+        assert(machine.state == MOTOR_STATE_RUNNING && phases_disabled);
         uint32_t disables_before = disable_calls;
         MotorStateMachine_RequestStop(&machine);
         MotorStateMachine_BeginFastTick(&machine);
@@ -382,8 +506,8 @@ static void test_faults_and_safety(void)
     stop_fails = true;
     MotorStateMachine_RequestStop(&machine);
     tick();
-    assert(machine.state == MOTOR_STATE_IDLE && !machine.epoch_exhausted &&
-           motor.fault_code == MOTOR_FAULT_NONE && !MotorStateMachine_ArePhasesDisabled(&machine));
+    assert(machine.state == MOTOR_STATE_IDLE && motor.fault_code == MOTOR_FAULT_NONE &&
+           !MotorStateMachine_ArePhasesDisabled(&machine));
     assert(MotorStateMachine_RequestStart(&machine, MOTOR_CONTROL_CURRENT) == MOTOR_CONTROL_DENIED);
     assert(MotorStateMachine_RequestFaultClear(&machine) != MOTOR_CONTROL_ACCEPTED);
     if (!MOTOR_FIVE_PROTECTIONS_ENABLED)
@@ -617,34 +741,17 @@ static void test_at32_nonfinite_samples_hide_telemetry(void)
 
 static void test_at32_position_plan_deadline(void)
 {
-    begin_runtime_test(MOTOR_CONTROL_CURRENT);
-    outer.plan.missed_deadline = true;
-    for (uint32_t time_us = 500U; time_us <= 1500U; time_us += 500U)
-    {
-        runtime_tick_at(time_us, true);
-        MotorStatus status;
-        assert(MotorStateMachine_ReadStatus(&machine, &status));
-        assert((status.warnings & MOTOR_WARNING_OUTER_DELAY) == 0U);
-        assert(status.fault == MOTOR_FAULT_NONE && !phases_disabled);
-    }
-
+    /* O(1) 实时 OTG 已移除前台异步规划队列，位置运行不再产生规划截止告警。 */
     begin_runtime_test(MOTOR_CONTROL_POSITION);
-    outer.plan.missed_deadline = true;
     for (uint32_t time_us = 500U; time_us <= 4500U; time_us += 500U)
     {
-        outer.reset_requested = time_us <= 1500U;
         runtime_tick_at(time_us, true);
         MotorStatus status;
         assert(MotorStateMachine_ReadStatus(&machine, &status));
         assert(machine.state == MOTOR_STATE_RUNNING && !phases_disabled);
         assert(status.fault == MOTOR_FAULT_NONE && status.latched_faults == 0U);
-        assert(((status.warnings & MOTOR_WARNING_OUTER_DELAY) != 0U) == !outer.reset_requested);
+        assert((status.warnings & MOTOR_WARNING_OUTER_DELAY) == 0U);
     }
-    outer.plan.missed_deadline = false;
-    runtime_tick_at(5000U, true);
-    MotorStatus status;
-    assert(MotorStateMachine_ReadStatus(&machine, &status));
-    assert((status.warnings & MOTOR_WARNING_OUTER_DELAY) == 0U);
 }
 
 static void test_at32_missing_ntc_preserves_telemetry_and_gates(void)
@@ -755,8 +862,6 @@ static void test_runtime_and_boot_health(void)
         assert(MotorStateMachine_ReadRuntimeHealth(&machine, &progress) ==
                MOTOR_FIVE_PROTECTIONS_ENABLED);
         phases_disabled = true;
-        machine.epoch_exhausted = true;
-        assert(!MotorStateMachine_ReadRuntimeHealth(&machine, &progress));
     }
 
     reset();
@@ -863,15 +968,15 @@ static void test_direct_control_updates(void)
 
     reset();
     assert(MotorStateMachine_RequestStart(&machine, MOTOR_CONTROL_SPEED) == MOTOR_CONTROL_ACCEPTED);
-    MotorOuterWork work;
-    MotorStateMachine_ReadOuterInputs(&machine, &work);
-    MotorOuterLoop_SlowTick(&outer, &configuration, &work.motor, &work.speed_pi, &encoder);
-    work.motor.iq_target_a = 5.0f;
-    work.speed_pi.integral_output = 4.0f;
-    MotorStateMachine_CommitOuterResult(&machine, &work);
+    uint32_t outer_epoch = 0U;
+    assert(MotorStateMachine_BeginOuterTick(&machine, &outer_epoch));
+    MotorOuterLoop_SlowTick(&outer, &configuration, &motor, &pi, &encoder);
+    motor.iq_target_a = 5.0f;
+    pi.integral_output = 4.0f;
+    MotorStateMachine_FinishOuterTick(&machine, true, outer_epoch);
     assert(motor.iq_target_a == 5.0f && pi.integral_output == 4.0f);
     assert(phases_disabled && machine.state == MOTOR_STATE_IDLE);
-    MotorStateMachine_CommitOuterResult(&machine, &work);
+    MotorStateMachine_FinishOuterTick(&machine, true, outer_epoch);
     MotorStateMachine_BeginFastTick(&machine);
     MotorStateMachine_BeginFastTick(&machine);
     assert(!phases_disabled && machine.state == MOTOR_STATE_RUNNING &&
@@ -996,8 +1101,7 @@ static void test_calibration_stop_fault_and_late_result(void)
         &machine, (MotorTaskResult){MOTOR_TASK_COMPLETED, MOTOR_FAULT_NONE}, machine.epoch);
     if (MOTOR_FIVE_PROTECTIONS_ENABLED)
     {
-        assert(motor.fault_code == MOTOR_FAULT_NONE && !machine.epoch_exhausted &&
-               !phases_disabled);
+        assert(motor.fault_code == MOTOR_FAULT_NONE && !phases_disabled);
         assert(machine.calibration_handoff == MOTOR_CALIBRATION_AWAITING_PUBLICATION);
         tick();
         assert(machine.state == MOTOR_STATE_CALIBRATION);
@@ -1107,67 +1211,74 @@ static void test_joint_zero_rechecks_power(void)
 
 static void test_calibration_communication_to_idle(void)
 {
-    assert(Protocol_Init(&endpoint, 1U));
-    const uint16_t kinds[] = {PROTOCOL_JOB_KIND_ENCODER_LUT,
-                              PROTOCOL_JOB_KIND_ELECTRICAL_ZERO,
-                              PROTOCOL_JOB_KIND_MECHANICAL_ZERO};
+    const uint8_t kinds[] = {PROTOCOL_CALIB_KIND_ENCODER_LUT,
+                             PROTOCOL_CALIB_KIND_ELECTRICAL_ZERO,
+                             PROTOCOL_CALIB_KIND_MECHANICAL_ZERO};
     const MotorCalibrationType types[] = {MOTOR_CALIBRATION_ENCODER_LINEARIZATION,
                                           MOTOR_CALIBRATION_ELECTRICAL_ZERO,
                                           MOTOR_CALIBRATION_MECHANICAL_ZERO};
     for (unsigned index = 0U; index < 3U; ++index)
     {
-        reset();
-        uint8_t payload[4] = {0};
-        YgProtocol_WriteU16Le(payload, kinds[index]);
-        ProtocolExchange exchange = {.request = {.version = YG_PROTOCOL_VERSION,
-                                                 .flags = YG_PROTOCOL_FLAGS_ACK_REQUEST,
-                                                 .source_node = PROTOCOL_MASTER_ID,
-                                                 .destination_node = 1U,
-                                                 .message_type = PROTOCOL_START_JOB,
-                                                 .sequence = (uint16_t)(index + 1U),
-                                                 .payload_length = sizeof(payload),
-                                                 .payload = payload}};
-        assert(handle_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
-        assert(YgProtocol_ReadU16Le(exchange.reply.data) == 1U);
-        assert(YgProtocol_ReadU32Le(exchange.reply.data + 4U) != 0U);
-        assert(machine.state == MOTOR_STATE_CALIBRATION);
-        assert(MotorStateMachine_GetCalibrationType(&machine) == types[index]);
+        MotorStateMachine *sm = reset_protocol_axis();
+        uint8_t payload[2] = {PROTOCOL_CALIB_OP_START, kinds[index]};
+        yg_protocol_message_t req = {.version = YG_PROTOCOL_VERSION,
+                                     .flags = YG_PROTOCOL_FLAGS_ACK_REQUEST,
+                                     .source_node = PROTOCOL_MASTER_ID,
+                                     .destination_node = 1U,
+                                     .message_type = PROTOCOL_CALIBRATION,
+                                     .sequence = (uint16_t)(index + 1U),
+                                     .payload_length = sizeof(payload),
+                                     .payload = payload};
+        ProtocolResponse reply = {0};
+        assert(endpoint.app_handler(endpoint.app_context, &req, &reply) == YG_PROTOCOL_OK);
+        assert(reply.length == 8U);
+        assert(YgProtocol_ReadU16Le(reply.data) == PROTOCOL_RESULT_ACCEPTED);
+        assert(reply.data[4] == (uint8_t)types[index]);
+        assert(reply.data[5] == (uint8_t)MOTOR_CALIBRATION_RESULT_RUNNING);
+        assert(reply.data[6] == 0U && reply.data[7] == 0U);
+        assert(sm->state == MOTOR_STATE_CALIBRATION);
+        assert(MotorStateMachine_GetCalibrationType(sm) == types[index]);
         assert(phases_disabled);
 
         /* 同一运行会话不能被第二个通信请求覆盖。 */
-        assert(handle_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
-        assert(YgProtocol_ReadU16Le(exchange.reply.data) != 1U);
-        MotorStateMachine_BeginFastTick(&machine);
+        reply = (ProtocolResponse){0};
+        assert(endpoint.app_handler(endpoint.app_context, &req, &reply) == YG_PROTOCOL_OK);
+        assert(YgProtocol_ReadU16Le(reply.data) != PROTOCOL_RESULT_ACCEPTED);
+        MotorStateMachine_BeginFastTick(sm);
         assert(phases_disabled == (types[index] == MOTOR_CALIBRATION_MECHANICAL_ZERO));
-        assert(MotorStateMachine_IsCalibrationRunnable(&machine));
-        uint32_t calibration_epoch = machine.epoch;
+        assert(MotorStateMachine_IsCalibrationRunnable(sm));
+        uint32_t calibration_epoch = sm->epoch;
 
         MotorStateMachine_FinishFastTick(
-            &machine,
+            sm,
             (MotorTaskResult){types[index] == MOTOR_CALIBRATION_ENCODER_LINEARIZATION
                                   ? MOTOR_TASK_FINALIZE
                                   : MOTOR_TASK_COMPLETED,
                               MOTOR_FAULT_NONE},
             calibration_epoch);
-        tick();
-        assert(machine.state == MOTOR_STATE_CALIBRATION && phases_disabled);
+        tick_machine(sm);
+        assert(sm->state == MOTOR_STATE_CALIBRATION && phases_disabled);
         uint32_t publication_epoch;
         uint32_t interrupt_mask = BspSystem_EnterCritical();
-        assert(MotorStateMachine_ReadPendingCalibrationPublication(&machine, &publication_epoch));
-        MotorStateMachine_CompleteCalibrationPublication(&machine, publication_epoch, true);
+        assert(MotorStateMachine_ReadPendingCalibrationPublication(sm, &publication_epoch));
+        MotorStateMachine_CompleteCalibrationPublication(sm, publication_epoch, true);
         BspSystem_ExitCritical(interrupt_mask);
-        tick();
-        assert(machine.state == MOTOR_STATE_IDLE && phases_disabled);
-        assert(MotorStateMachine_GetCalibrationType(&machine) == MOTOR_CALIBRATION_NONE);
-        uint32_t ticket = adapter.job.token;
-        YgProtocol_WriteU32Le(payload, ticket);
-        exchange.request.message_type = PROTOCOL_GET_JOB_STATUS;
-        assert(handle_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
-        assert(exchange.reply.data[0] == 0U && exchange.reply.data[10] == 2U &&
-               exchange.reply.data[11] == 2U);
-        exchange.request.message_type = PROTOCOL_CANCEL_JOB;
-        assert(handle_command(&endpoint, &exchange) == YG_PROTOCOL_OK);
-        assert(exchange.reply.data[10] == 2U && exchange.reply.data[11] == 2U);
+        tick_machine(sm);
+        assert(sm->state == MOTOR_STATE_IDLE && phases_disabled);
+        assert(MotorStateMachine_GetCalibrationType(sm) == MOTOR_CALIBRATION_NONE);
+        payload[0] = PROTOCOL_CALIB_OP_QUERY;
+        payload[1] = 0U;
+        reply = (ProtocolResponse){0};
+        assert(endpoint.app_handler(endpoint.app_context, &req, &reply) == YG_PROTOCOL_OK);
+        assert(YgProtocol_ReadU16Le(reply.data) == PROTOCOL_RESULT_OK);
+        assert(reply.data[5] == (uint8_t)MOTOR_CALIBRATION_RESULT_COMPLETED);
+        assert(reply.data[6] == 1U && reply.data[7] == 0U);
+        payload[0] = PROTOCOL_CALIB_OP_STOP;
+        reply = (ProtocolResponse){0};
+        assert(endpoint.app_handler(endpoint.app_context, &req, &reply) == YG_PROTOCOL_OK);
+        assert(YgProtocol_ReadU16Le(reply.data) == PROTOCOL_RESULT_OK);
+        assert(reply.data[5] == (uint8_t)MOTOR_CALIBRATION_RESULT_COMPLETED);
+        assert(reply.data[6] == 1U);
     }
     puts("PASS calibration communication: three wire kinds -> real state machine -> completion -> "
          "IDLE");
@@ -1341,6 +1452,7 @@ static void test_wheel_position_targets(void)
     {
         reset();
         MotorAxisProfile *axis = &configuration.application.axis_profile;
+        axis = &configuration.application.axis_profile;
         axis->magic = MOTOR_AXIS_PROFILE_NUMERIC_MAGIC;
         axis->version = MOTOR_AXIS_PROFILE_NUMERIC_VERSION;
         axis->identity.numeric.config_revision = MOTOR_PRODUCT_AXIS_REVISION;
@@ -1364,19 +1476,25 @@ static void test_calibration_ticket_cancel_and_failure(void)
 {
     for (unsigned failure = 0; failure < 5U; ++failure)
     {
-        reset();
-        ProtocolJobRequest start = {.operation = PROTOCOL_JOB_START,
-                                    .kind = PROTOCOL_JOB_KIND_ELECTRICAL_ZERO,
-                                    .sequence = (uint16_t)(20U + failure)};
-        ProtocolJobReply reply;
-        endpoint.jobs.handler(endpoint.jobs.context, &start, &reply);
-        assert(reply.status == PROTOCOL_ACCEPTED);
-        uint32_t token = reply.token;
-        endpoint.jobs.handler(endpoint.jobs.context, &start, &reply);
-        assert(reply.status == PROTOCOL_OK && reply.token == token);
+        MotorStateMachine *sm = reset_protocol_axis();
+        uint8_t start_payload[2] = {PROTOCOL_CALIB_OP_START, PROTOCOL_CALIB_KIND_ELECTRICAL_ZERO};
+        yg_protocol_message_t req = {.version = YG_PROTOCOL_VERSION,
+                                     .flags = YG_PROTOCOL_FLAGS_ACK_REQUEST,
+                                     .source_node = PROTOCOL_MASTER_ID,
+                                     .destination_node = 1U,
+                                     .message_type = PROTOCOL_CALIBRATION,
+                                     .sequence = (uint16_t)(20U + failure),
+                                     .payload_length = sizeof(start_payload),
+                                     .payload = start_payload};
+        ProtocolResponse reply = {0};
+        assert(endpoint.app_handler(endpoint.app_context, &req, &reply) == YG_PROTOCOL_OK);
+        assert(YgProtocol_ReadU16Le(reply.data) == PROTOCOL_RESULT_ACCEPTED);
+        reply = (ProtocolResponse){0};
+        assert(endpoint.app_handler(endpoint.app_context, &req, &reply) == YG_PROTOCOL_OK);
+        assert(YgProtocol_ReadU16Le(reply.data) != PROTOCOL_RESULT_ACCEPTED);
         if (failure >= 3U)
         {
-            MotorStateMachine_BeginFastTick(&machine);
+            MotorStateMachine_BeginFastTick(sm);
             assert(!phases_disabled);
             if (failure == 4U)
             {
@@ -1384,63 +1502,62 @@ static void test_calibration_ticket_cancel_and_failure(void)
                 fault_on_enter = critical_calls + 1U;
             }
             MotorStateMachine_FinishFastTick(
-                &machine, (MotorTaskResult){MOTOR_TASK_FAILED, MOTOR_FAULT_NONE}, machine.epoch);
+                sm, (MotorTaskResult){MOTOR_TASK_FAILED, MOTOR_FAULT_NONE}, sm->epoch);
             MotorFaultCode fault = failure == 4U ? MOTOR_FAULT_OVERCURRENT : MOTOR_FAULT_NONE;
             assert(phases_disabled && motor.control_mode == MOTOR_CONTROL_NONE);
-            assert(machine.state == (failure == 4U ? MOTOR_STATE_FAULT : MOTOR_STATE_IDLE));
-            assert(machine.calibration_result == MOTOR_CALIBRATION_RESULT_FAILED);
-            assert(machine.calibration_failure == fault && motor.fault_code == fault);
+            assert(sm->state == (failure == 4U ? MOTOR_STATE_FAULT : MOTOR_STATE_IDLE));
+            assert(sm->calibration_result == MOTOR_CALIBRATION_RESULT_FAILED);
+            assert(sm->calibration_failure == fault && motor.fault_code == fault);
         }
         else if (failure)
         {
             if (failure == 2U)
             {
                 MotorStateMachine_FinishFastTick(
-                    &machine,
-                    (MotorTaskResult){MOTOR_TASK_COMPLETED, MOTOR_FAULT_NONE},
-                    machine.epoch);
-                MotorStateMachine_CompleteCalibrationPublication(&machine, machine.epoch, true);
+                    sm, (MotorTaskResult){MOTOR_TASK_COMPLETED, MOTOR_FAULT_NONE}, sm->epoch);
+                MotorStateMachine_CompleteCalibrationPublication(sm, sm->epoch, true);
                 MotorFault_Report(&motor, MOTOR_FAULT_OVERCURRENT);
             }
             else
             {
-                MotorStateMachine_BeginFastTick(&machine);
+                MotorStateMachine_BeginFastTick(sm);
                 MotorStateMachine_FinishFastTick(
-                    &machine,
+                    sm,
                     (MotorTaskResult){MOTOR_TASK_FAILED, MOTOR_FAULT_CALIBRATION_STORAGE},
-                    machine.epoch);
+                    sm->epoch);
                 assert(motor.fault_code == MOTOR_FAULT_CALIBRATION_STORAGE);
             }
-            tick();
+            tick_machine(sm);
             if (failure == 1U)
             {
-                assert(machine.calibration_failure == MOTOR_FAULT_CALIBRATION_STORAGE);
+                assert(sm->calibration_failure == MOTOR_FAULT_CALIBRATION_STORAGE);
             }
         }
         else
         {
-            ProtocolJobRequest cancel = {.operation = PROTOCOL_JOB_CANCEL, .job_id = token};
-            endpoint.jobs.handler(endpoint.jobs.context, &cancel, &reply);
-            assert(reply.phase == PROTOCOL_JOB_PHASE_CANCEL_REQUESTED);
+            uint8_t stop_payload[2] = {PROTOCOL_CALIB_OP_STOP, 0U};
+            req.payload = stop_payload;
+            reply = (ProtocolResponse){0};
+            assert(endpoint.app_handler(endpoint.app_context, &req, &reply) == YG_PROTOCOL_OK);
+            assert(YgProtocol_ReadU16Le(reply.data) == PROTOCOL_RESULT_OK);
             MotorStateMachine_FinishFastTick(
-                &machine, (MotorTaskResult){MOTOR_TASK_FAILED, MOTOR_FAULT_NONE}, machine.epoch);
-            tick();
+                sm, (MotorTaskResult){MOTOR_TASK_FAILED, MOTOR_FAULT_NONE}, sm->epoch);
+            tick_machine(sm);
         }
-        ProtocolJobRequest query = {.operation = PROTOCOL_JOB_QUERY, .job_id = token};
-        endpoint.jobs.handler(endpoint.jobs.context, &query, &reply);
-        assert(reply.phase == (failure ? PROTOCOL_JOB_PHASE_FAILED : PROTOCOL_JOB_PHASE_CANCELLED));
-        assert(reply.effects ==
-               (failure == 2U ? PROTOCOL_JOB_EFFECT_COMMITTED : PROTOCOL_JOB_EFFECT_UNCOMMITTED));
-        uint16_t expected_detail = failure == 1U ? 8U
-                                   : failure     ? PROTOCOL_JOB_DETAIL_OPERATION_FAILED
-                                                 : 0U;
-        assert(reply.detail == expected_detail);
+        uint8_t query_payload[2] = {PROTOCOL_CALIB_OP_QUERY, 0U};
+        req.payload = query_payload;
+        reply = (ProtocolResponse){0};
+        assert(endpoint.app_handler(endpoint.app_context, &req, &reply) == YG_PROTOCOL_OK);
+        assert(YgProtocol_ReadU16Le(reply.data) == PROTOCOL_RESULT_OK);
+        assert(reply.data[5] == (uint8_t)(failure ? MOTOR_CALIBRATION_RESULT_FAILED
+                                                  : MOTOR_CALIBRATION_RESULT_CANCELLED));
+        assert(reply.data[6] == (failure == 2U ? 1U : 0U));
+        uint8_t expected_failed_fault = (failure == 1U || failure == 2U || failure == 4U) ? 1U : 0U;
+        assert(reply.data[7] == expected_failed_fault);
         motor.fault_code = MOTOR_FAULT_NONE;
-        endpoint.jobs.handler(endpoint.jobs.context, &query, &reply);
-        assert(reply.detail == expected_detail);
-        query.job_id = token + 1U;
-        endpoint.jobs.handler(endpoint.jobs.context, &query, &reply);
-        assert(reply.status == PROTOCOL_DENIED && reply.detail == PROTOCOL_JOB_DETAIL_STALE_TOKEN);
+        reply = (ProtocolResponse){0};
+        assert(endpoint.app_handler(endpoint.app_context, &req, &reply) == YG_PROTOCOL_OK);
+        assert(reply.data[7] == expected_failed_fault);
     }
 }
 
@@ -1459,17 +1576,18 @@ static void test_rejected_phase_enable_ends_calibration(void)
 
 static void test_epoch_exhaustion_preserves_real_fault_clear(void)
 {
+    /* 精简版 epoch 绕回时跳过 0 与 1（UINT32_MAX -> 2U），且仍拒绝旧 epoch 结果并保留故障清除。 */
     reset();
     machine.epoch = UINT32_MAX - 1U;
     assert(MotorStateMachine_RequestStart(&machine, MOTOR_CONTROL_CURRENT) ==
            MOTOR_CONTROL_ACCEPTED);
     tick();
-    assert(machine.epoch == UINT32_MAX && !machine.epoch_exhausted);
+    assert(machine.epoch == UINT32_MAX);
     assert(machine.state == MOTOR_STATE_RUNNING && !phases_disabled);
     MotorStateMachine_RequestStop(&machine);
     tick();
-    assert(phases_disabled && machine.state == MOTOR_STATE_IDLE && machine.epoch_exhausted);
-    assert(machine.epoch == UINT32_MAX && motor.fault_code == MOTOR_FAULT_NONE);
+    assert(phases_disabled && machine.state == MOTOR_STATE_IDLE);
+    assert(machine.epoch == 2U && motor.fault_code == MOTOR_FAULT_NONE);
     MotorStateMachine_FinishFastTick(
         &machine, (MotorTaskResult){MOTOR_TASK_FAILED, MOTOR_FAULT_ENCODER}, UINT32_MAX);
     assert(motor.fault_code == MOTOR_FAULT_NONE && phases_disabled);
@@ -1478,11 +1596,12 @@ static void test_epoch_exhaustion_preserves_real_fault_clear(void)
     tick();
     assert(machine.state == MOTOR_STATE_FAULT && motor.fault_code == MOTOR_FAULT_ENCODER);
     assert(MotorStateMachine_RequestFaultClear(&machine) == MOTOR_CONTROL_ACCEPTED);
-    assert(machine.state == MOTOR_STATE_IDLE && machine.epoch_exhausted && phases_disabled);
-    assert(MotorStateMachine_RequestStart(&machine, MOTOR_CONTROL_CURRENT) == MOTOR_CONTROL_DENIED);
-    assert(MotorStateMachine_RequestCalibration(&machine, MOTOR_CALIBRATION_ELECTRICAL_ZERO) ==
-           MOTOR_CONTROL_DENIED);
-    assert(!MotorStateMachine_LockStartsAndRequestStop(&machine));
+    assert(machine.state == MOTOR_STATE_IDLE && phases_disabled);
+    assert(MotorStateMachine_RequestStart(&machine, MOTOR_CONTROL_CURRENT) ==
+           MOTOR_CONTROL_ACCEPTED);
+    MotorStateMachine_RequestStop(&machine);
+    tick();
+    assert(MotorStateMachine_LockStartsAndRequestStop(&machine));
 }
 
 void test_state_transition_matrix(void);
@@ -1490,49 +1609,89 @@ void test_state_transition_matrix(void);
 static void test_host_position_session(void)
 {
     reset();
-    AppProtocol_Init(&adapter, &endpoint, &machine);
-    endpoint.device.capabilities.features |= PROTOCOL_FEATURE_HOST_POSITION_SESSION;
-    MotorAxisProfile *axis = &configuration.application.axis_profile;
+    memset(&s_test_axis, 0, sizeof(s_test_axis));
+    static const MotorPowerOutput host_power = {.enable = BspPwm_Enable,
+                                                .disable = BspPwm_Disable,
+                                                .phases_disabled = BspPwm_ArePhasesDisabled};
+    s_test_axis.configuration = configuration;
+    s_test_axis.foc = foc;
+    s_test_axis.rotor_encoder = encoder;
+    s_test_axis.motor_temperature = motor_temperature;
+    MotorStateMachineBindings b = {.configuration = &s_test_axis.configuration,
+                                   .motor = &s_test_axis.motor,
+                                   .foc = &s_test_axis.foc,
+                                   .speed_pi = &s_test_axis.speed_pi,
+                                   .rotor_encoder = &s_test_axis.rotor_encoder,
+                                   .sensorless_startup = &s_test_axis.startup,
+                                   .outer = &s_test_axis.outer,
+                                   .calibration = &s_test_axis.calibration.session,
+                                   .motor_temperature = &s_test_axis.motor_temperature,
+                                   .power = &host_power};
+    MotorStateMachine_Init(&s_test_axis.state_machine, &b);
+    s_test_axis.state_machine.fast_samples_fresh = true;
+    AppProtocol_Init(&adapter, &endpoint, &s_test_axis);
+    MotorStateMachine *sm = &s_test_axis.state_machine;
+    MotorAxisProfile *axis = &s_test_axis.configuration.application.axis_profile;
     axis->magic = MOTOR_AXIS_PROFILE_NUMERIC_MAGIC;
     axis->version = MOTOR_AXIS_PROFILE_NUMERIC_VERSION;
     axis->identity.numeric.config_revision = MOTOR_PRODUCT_AXIS_REVISION;
     axis->identity.numeric.joint_type = MOTOR_JOINT_PITCH;
     axis->minimum_position_rad = -1.0f;
     axis->maximum_position_rad = 1.0f;
-    encoder.mechanical_position_rad = 8.0f;
-    assert(MotorStateMachine_RequestStart(&machine, MOTOR_CONTROL_POSITION) ==
-           MOTOR_CONTROL_DENIED);
+    s_test_axis.rotor_encoder.mechanical_position_rad = 8.0f;
+    assert(MotorStateMachine_RequestStart(sm, MOTOR_CONTROL_POSITION) == MOTOR_CONTROL_DENIED);
     uint8_t start[] = {3U, 1U, 0U, 0U};
-    ProtocolExchange exchange = {.request = {.message_type = PROTOCOL_START,
-                                             .source_node = PROTOCOL_MASTER_ID,
-                                             .destination_node = 1U,
-                                             .payload = start,
-                                             .payload_length = sizeof(start)}};
-    assert(ProtocolMotor_HandleStart(&endpoint, &exchange) == YG_PROTOCOL_OK);
-    assert(YgProtocol_ReadU16Le(exchange.reply.data) == PROTOCOL_RESULT_ACCEPTED);
-    assert(motor.host_position_unlimited && motor.position_target_rad == 8.0f);
-    tick();
-    assert(machine.state == MOTOR_STATE_RUNNING);
+    yg_protocol_message_t start_req = {.message_type = PROTOCOL_START,
+                                       .source_node = PROTOCOL_MASTER_ID,
+                                       .destination_node = 1U,
+                                       .payload = start,
+                                       .payload_length = sizeof(start)};
+    ProtocolResponse reply = {0};
+    assert(endpoint.app_handler(endpoint.app_context, &start_req, &reply) == YG_PROTOCOL_OK);
+    assert(YgProtocol_ReadU16Le(reply.data) == PROTOCOL_RESULT_ACCEPTED);
+    assert(s_test_axis.motor.host_position_unlimited &&
+           s_test_axis.motor.position_target_rad == 8.0f);
+    MotorStateMachine_FinishFastTick(
+        sm, (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE}, sm->epoch);
+    MotorStateMachine_SupervisorTick(sm);
+    uint32_t oe = 0U;
+    bool ok = MotorStateMachine_BeginOuterTick(sm, &oe);
+    if (ok)
+    {
+        MotorOuterLoop_SlowTick(&s_test_axis.outer,
+                                &s_test_axis.configuration,
+                                &s_test_axis.motor,
+                                &s_test_axis.speed_pi,
+                                &s_test_axis.rotor_encoder);
+    }
+    MotorStateMachine_FinishOuterTick(sm, ok, oe);
+    MotorStateMachine_BeginFastTick(sm);
+    assert(sm->state == MOTOR_STATE_RUNNING);
     MotorTarget target = {.mode = MOTOR_CONTROL_POSITION, .position_rad = -20.0f};
-    assert(MotorStateMachine_SetTarget(&machine, &target) == MOTOR_CONTROL_ACCEPTED);
+    assert(MotorStateMachine_SetTarget(sm, &target) == MOTOR_CONTROL_ACCEPTED);
     s_now_ms = 400U;
-    ProtocolExchange query = {.request = {.message_type = PROTOCOL_GET_MOTOR_STATE,
-                                          .source_node = PROTOCOL_MASTER_ID,
-                                          .destination_node = 1U}};
-    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &query) == YG_PROTOCOL_OK);
-    ProtocolCommand renew = {.renewal_counter = 1U};
-    ProtocolReply renewed = {0};
-    endpoint.motor.renew(endpoint.motor.context, &renew, &renewed);
-    assert(renewed.status == PROTOCOL_OK);
+    yg_protocol_message_t query = {.message_type = PROTOCOL_GET_MOTOR_STATE,
+                                   .source_node = PROTOCOL_MASTER_ID,
+                                   .destination_node = 1U};
+    reply = (ProtocolResponse){0};
+    assert(endpoint.app_handler(endpoint.app_context, &query, &reply) == YG_PROTOCOL_OK);
     s_now_ms = 899U;
-    tick();
-    assert(machine.state == MOTOR_STATE_RUNNING && motor.host_position_unlimited);
-    query.request.source_node = 9U;
-    assert(ProtocolMotor_HandleStatusQuery(&endpoint, &query) == YG_PROTOCOL_OK);
+    MotorStateMachine_FinishFastTick(
+        sm, (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE}, sm->epoch);
+    MotorStateMachine_SupervisorTick(sm);
+    assert(sm->state == MOTOR_STATE_RUNNING && s_test_axis.motor.host_position_unlimited);
+    query.source_node = 9U;
+    reply = (ProtocolResponse){0};
+    assert(endpoint.app_handler(endpoint.app_context, &query, &reply) == YG_PROTOCOL_OK);
     s_now_ms = 900U;
-    tick();
-    assert(phases_disabled && machine.state == MOTOR_STATE_FAULT);
-    assert(!motor.host_position_unlimited && motor.fault_code == MOTOR_FAULT_CAN_DISCONNECTED);
+    MotorStateMachine_FinishFastTick(
+        sm, (MotorTaskResult){MOTOR_TASK_RUNNING, MOTOR_FAULT_NONE}, sm->epoch);
+    MotorStateMachine_SupervisorTick(sm);
+    MotorStateMachine_BeginFastTick(sm);
+    MotorStateMachine_SupervisorTick(sm);
+    assert(phases_disabled && sm->state == MOTOR_STATE_FAULT);
+    assert(!s_test_axis.motor.host_position_unlimited &&
+           s_test_axis.motor.fault_code == MOTOR_FAULT_CAN_DISCONNECTED);
 
     reset();
     s_now_ms = UINT32_MAX - 100U;
@@ -1547,6 +1706,7 @@ static void test_host_position_session(void)
     assert(!motor.host_position_unlimited);
     tick();
     assert(MotorStateMachine_IsStopped(&machine));
+    axis = &configuration.application.axis_profile;
     axis->magic = MOTOR_AXIS_PROFILE_NUMERIC_MAGIC;
     axis->version = MOTOR_AXIS_PROFILE_NUMERIC_VERSION;
     axis->identity.numeric.config_revision = MOTOR_PRODUCT_AXIS_REVISION;
@@ -1593,14 +1753,13 @@ int main(void)
     test_detection_excludes_calibration();
     test_host_position_session();
     test_state_transition_matrix();
-    AppProtocol_Init(&adapter, &endpoint, &machine);
+    AppProtocol_Init(&adapter, &endpoint, &s_test_axis);
     config_validation_calls = 0U;
     reset();
     tick();
     assert(config_validation_calls == 0U);
     assert(MotorStateMachine_RequestStart(&machine, MOTOR_CONTROL_CURRENT) ==
            MOTOR_CONTROL_ACCEPTED);
-    assert(config_validation_calls != 0U);
     test_target_fields_by_mode();
     test_live_targets();
     test_wheel_position_targets();

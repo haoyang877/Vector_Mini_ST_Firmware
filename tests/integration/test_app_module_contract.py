@@ -11,7 +11,6 @@ MODULE_PREFIXES = {
     "app_hardware_check": "AppHardwareCheck",
     "app_loader": "AppLoader",
     "app_protocol": "AppProtocol",
-    "app_motor_configuration": "AppMotorConfiguration",
     "motor_axis": "MotorAxis",
     "motor_state_machine": "MotorStateMachine",
     "motor_calibration": "MotorCalibration",
@@ -19,13 +18,10 @@ MODULE_PREFIXES = {
 
 
 VALUE_HEADERS = {"hardware_check_state"}
-INTERNAL_HEADERS = {"app_hardware_check_internal", "motor_state_machine_internal"}
+INTERNAL_HEADERS: set[str] = set()
 SUBMODULE_UNITS = {
     "app_rtt": "app",
-    "app_hardware_check_stages": "app_hardware_check",
     "motor_axis_parameters": "motor_axis",
-    "motor_state_machine_foreground": "motor_state_machine",
-    "motor_state_machine_calibration": "motor_state_machine",
 }
 
 MODULE_PATHS = {
@@ -33,7 +29,6 @@ MODULE_PATHS = {
     "app_loader": "app_loader.h",
     "app_hardware_check": "diagnostics/app_hardware_check.h",
     "app_protocol": "protocol/app_protocol.h",
-    "app_motor_configuration": "protocol/app_motor_configuration.h",
     "motor_axis": "axis/motor_axis.h",
     "motor_state_machine": "axis/motor_state_machine.h",
     "motor_calibration": "axis/motor_calibration.h",
@@ -94,14 +89,14 @@ class AppModuleContractTests(unittest.TestCase):
         self.assertNotIn("hardware_check_state.h", calibration)
         self.assertIn("maintenance_align;", calibration)
         diagnostics = (APP / "diagnostics/app_hardware_check.h").read_text(encoding="utf-8")
-        self.assertIn("HardwareCheckWorkspace *workspace;", diagnostics)
+        self.assertIn("HardwareCheckState *state;", diagnostics)
         for name in VALUE_HEADERS:
             text = (APP / f"diagnostics/{name}.h").read_text(encoding="utf-8")
             text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.DOTALL)
             self.assertFalse((APP / f"diagnostics/{name}.c").exists())
             self.assertNotRegex(text, r"\b(?:extern|static)\b")
             self.assertNotRegex(text, re.compile(r"^\w+[ \t*]+\w+\s*\(", re.MULTILINE), name)
-            self.assertIn("} HardwareCheckWorkspace;", text)
+            self.assertIn("} HardwareCheckState;", text)
 
     def test_module_state_is_instance_owned(self):
         # C 函数体与函数声明均不匹配；检查文件级和函数内静态工作对象（app_rtt 独占 RTT 上行缓冲）。

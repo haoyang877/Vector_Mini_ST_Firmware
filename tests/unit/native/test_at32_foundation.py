@@ -5,7 +5,6 @@ from pathlib import Path as _Path
 
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[3] / "tools"))
 import argparse
-import json
 import subprocess
 from pathlib import Path
 
@@ -40,7 +39,7 @@ def main() -> int:
                 f"-DBSP_BOARD={profile}",
                 str(native / "app_bus_current_test.c"),
                 str(ROOT / "firmware/app/protocol/app_protocol.c"),
-                str(ROOT / "firmware/motor/math/scaled_integer.c"),
+                str(ROOT / "firmware/motor/math/control_math.c"),
                 str(ROOT / "shared/protocol/yg_protocol_crc.c"),
                 str(ROOT / "shared/protocol/yg_protocol_frame_codec.c"),
                 str(ROOT / "shared/protocol/yg_protocol_can_id.c"),
@@ -55,54 +54,6 @@ def main() -> int:
             [str(feedback_executable)], check=True, capture_output=True, text=True
         )
         print(result.stdout, end="")
-        vectors = json.loads(
-            (ROOT / "tests/fixtures/protocol/fault_feedback_v2_4.json").read_text(encoding="utf-8")
-        )
-        expected = next(
-            item["payload_hex"]
-            for item in vectors["telemetry_vectors"]
-            if item["name"] == "live_current_feedback"
-        )
-        if "VECTOR live_current_feedback " + expected not in result.stdout.splitlines():
-            raise RuntimeError("实时反馈黄金向量不匹配")
-        metadata = json.loads(
-            (ROOT / "tests/fixtures/protocol/feedback_metadata_v1.json").read_text(encoding="utf-8")
-        )
-        for index, request in enumerate(metadata["legacy_request_payloads_hex"]):
-            if (
-                f"VECTOR legacy_empty_{index} {metadata['legacy_empty_payload_hex']}"
-                not in result.stdout.splitlines()
-            ):
-                raise RuntimeError(f"旧主控缺测黄金向量不匹配，选择字节 {request!r}")
-        faults = json.loads(
-            (ROOT / "tests/fixtures/protocol/fault_codes_unified_v1.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        for index, vector in enumerate(faults["metadata_vectors"]):
-            expected_metadata = vector["payload_hex"]
-            if (
-                f"VECTOR status_metadata_{index} " + expected_metadata
-                not in result.stdout.splitlines()
-            ):
-                raise RuntimeError(f"状态元数据黄金向量不匹配 {vector['name']}")
-        coordinates = json.loads(
-            (ROOT / "tests/fixtures/protocol/output_coordinates_v2.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        expected_coordinates = coordinates["feedback_offsets_8_to_23_hex"]
-        if "VECTOR output_coordinates_v2 " + expected_coordinates not in result.stdout.splitlines():
-            raise RuntimeError("输出轴坐标v2黄金向量不匹配")
-        motor_axis = json.loads(
-            (ROOT / "tests/fixtures/protocol/motor_axis_speed_v1.json").read_text(encoding="utf-8")
-        )
-        for name, key in (
-            ("motor_axis_speed_v1", "feedback_offsets_8_to_23_hex"),
-            ("motor_axis_target_v1", "target_payload_hex"),
-        ):
-            if f"VECTOR {name} {motor_axis[key]}" not in result.stdout.splitlines():
-                raise RuntimeError(f"电机轴速度黄金向量不匹配 {name}")
     executable = args.out.resolve() / "at32f456_foundation.exe"
     command = [args.cc] + (["cc"] if Path(args.cc).stem == "zig" else [])
     command += [

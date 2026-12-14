@@ -100,16 +100,18 @@ void OutputEncoder_CalibSample(OutputEncoderCalib *cal,
     cal->sin_sum_counts += sin_counts;
     cal->cos_sum_counts += cos_counts;
     ++cal->sample_count;
-    if (fabsf((float)(cal->motor_counts - cal->first_counts)) >=
-        (float)cal->count * (float)cal->step_counts)
+    int32_t dist = cal->motor_counts - cal->first_counts;
+    if ((dist < 0 ? -dist : dist) >= (int32_t)cal->count * cal->step_counts)
     {
         uint32_t n = cal->sample_count;
+        int32_t ms = cal->motor_sum_counts;
+        int32_t half = (int32_t)(n >> 1U);
         OutputEncoder_CalibSetSample(
             cal,
             cal->count++,
-            (OutputEncoderCalibSample){Math_RoundInt((float)cal->motor_sum_counts / (float)n),
-                                       (uint16_t)((cal->sin_sum_counts + n / 2U) / n),
-                                       (uint16_t)((cal->cos_sum_counts + n / 2U) / n)});
+            (OutputEncoderCalibSample){(ms + (ms >= 0 ? half : -half)) / (int32_t)n,
+                                       (uint16_t)((cal->sin_sum_counts + (n >> 1U)) / n),
+                                       (uint16_t)((cal->cos_sum_counts + (n >> 1U)) / n)});
         cal->motor_sum_counts = 0;
         cal->sin_sum_counts = cal->cos_sum_counts = cal->sample_count = 0U;
     }
@@ -168,14 +170,14 @@ static uint32_t build_hall_lut(const OutputEncoderCalib *cal,
                                int32_t direction,
                                float travel)
 {
-    uint8_t covered[LINEAR_HALL_LUT_SIZE / 8U];
-    memset(covered, 0, sizeof(covered));
+    for (unsigned i = 0U; i < LINEAR_HALL_LUT_SIZE; ++i)
+    {
+        hall->lut_q15[i] = INT16_MIN;
+    }
     unsigned count = 0U;
-    int32_t sum = 0;
-    float first_angle = 0.0f, previous_angle = 0.0f, unwrapped = 0.0f, previous_error = 0.0f;
-    float older_error = 0.0f, filtered_angle = 0.0f, filtered_error = 0.0f;
-    int32_t first_motor = 0;
-    const float step = _2PI / (float)LINEAR_HALL_LUT_SIZE;
+    int32_t sum = 0, first_motor = 0;
+    float first_angle = 0.0f, prev_angle = 0.0f, unwrapped = 0.0f, prev_err = 0.0f;
+    const float inv_step = (float)LINEAR_HALL_LUT_SIZE / _2PI;
     for (unsigned i = 0U; i < OUTPUT_ENCODER_CAL_SAMPLES - 8U; ++i)
     {
         int32_t motor_counts = read_filtered_pair(cal, i + 4U, hall, motor);
@@ -183,69 +185,57 @@ static uint32_t build_hall_lut(const OutputEncoderCalib *cal,
         if (i == 0U)
         {
             first_motor = motor_counts;
-            first_angle = previous_angle = unwrapped = angle;
+            first_angle = prev_angle = unwrapped = angle;
             continue;
         }
-        float span = delta(angle - previous_angle);
+        float span = delta(angle - prev_angle);
         if (span * travel <= 0.0f)
         {
             return LINEAR_HALL_LUT_MAPPING;
         }
         float end = unwrapped + span;
-        float reference =
+        float ref =
             (float)direction * (float)(motor_counts - first_motor) * (_2PI / 65536.0f) / ratio;
-        float error = reference - (end - first_angle);
-        /* 先抑制配对点间的高频误差，再从 2048 点重采样至 1024 点。 */
+        float err = ref - (end - first_angle);
         if (i >= 2U)
         {
-            float filtered = (older_error + 2.0f * previous_error + error) * 0.25f;
-            if (i > 2U)
+            int n0 = (int)Math_CeilInt(fminf(unwrapped, end) * inv_step);
+            int n1 = (int)Math_FloorInt(fmaxf(unwrapped, end) * inv_step);
+            for (int node = n0; node <= n1; ++node)
             {
-                int begin_node = (int)Math_CeilInt(fminf(filtered_angle, unwrapped) / step);
-                int end_node = (int)Math_FloorInt(fmaxf(filtered_angle, unwrapped) / step);
-                for (int node = begin_node; node <= end_node; ++node)
+                unsigned idx = (unsigned)node & (LINEAR_HALL_LUT_SIZE - 1U);
+                if (hall->lut_q15[idx] == INT16_MIN)
                 {
-                    float fraction =
-                        ((float)node * step - filtered_angle) / (unwrapped - filtered_angle);
-                    unsigned index = (unsigned)node & (LINEAR_HALL_LUT_SIZE - 1U);
-                    uint8_t bit = (uint8_t)(1U << (index & 7U));
-                    if ((covered[index >> 3U] & bit) == 0U)
+                    float frac = ((float)node / inv_step - unwrapped) / span;
+                    int32_t corr =
+                        Math_RoundInt((prev_err + frac * (err - prev_err)) * (65536.0f / _2PI));
+                    if (corr <= INT16_MIN || corr > INT16_MAX)
                     {
-                        int32_t correction = Math_RoundInt(
-                            (filtered_error + fraction * (filtered - filtered_error)) *
-                            (65536.0f / _2PI));
-                        if (correction < INT16_MIN || correction > INT16_MAX)
-                        {
-                            return LINEAR_HALL_LUT_MAPPING;
-                        }
-                        hall->lut_q15[index] = (int16_t)correction;
-                        covered[index >> 3U] |= bit;
-                        sum += (int32_t)correction;
-                        ++count;
+                        return LINEAR_HALL_LUT_MAPPING;
                     }
+                    hall->lut_q15[idx] = (int16_t)corr;
+                    sum += corr;
+                    ++count;
                 }
             }
-            filtered_angle = unwrapped;
-            filtered_error = filtered;
         }
-        previous_angle = angle;
-        older_error = previous_error;
-        previous_error = error;
+        prev_angle = angle;
+        prev_err = err;
         unwrapped = end;
     }
     if (count != LINEAR_HALL_LUT_SIZE)
     {
         return LINEAR_HALL_LUT_COVERAGE;
     }
-    int32_t mean = Math_RoundInt((float)sum / (float)LINEAR_HALL_LUT_SIZE);
+    int32_t mean = Math_RoundInt((float)sum * (1.0f / (float)LINEAR_HALL_LUT_SIZE));
     for (unsigned i = 0U; i < LINEAR_HALL_LUT_SIZE; ++i)
     {
-        int32_t correction = hall->lut_q15[i] - mean;
-        if (correction < INT16_MIN || correction > INT16_MAX)
+        int32_t corr = (int32_t)hall->lut_q15[i] - mean;
+        if (corr < INT16_MIN || corr > INT16_MAX)
         {
             return LINEAR_HALL_LUT_MAPPING;
         }
-        hall->lut_q15[i] = (int16_t)correction;
+        hall->lut_q15[i] = (int16_t)corr;
     }
     return LinearHall_LutIsMonotonic(hall->lut_q15) ? LINEAR_HALL_LUT_OK : LINEAR_HALL_LUT_MAPPING;
 }
@@ -281,7 +271,7 @@ bool OutputEncoder_CalibEnd(OutputEncoder *encoder,
     hall->lut_status = 0U;
     LinearHallSample saved_value = hall->val;
     float travel = 0.0f, previous = 0.0f;
-    for (uint16_t i = 0U; i < OUTPUT_ENCODER_CAL_SAMPLES; ++i)
+    for (uint16_t i = 0U; i < OUTPUT_ENCODER_CAL_SAMPLES; i += 16U)
     {
         OutputEncoderCalibSample s = OutputEncoder_CalibGetSample(cal, i);
         LinearHall_Update(hall, s.sin_counts, s.cos_counts);
@@ -291,6 +281,10 @@ bool OutputEncoder_CalibEnd(OutputEncoder *encoder,
         }
         previous = hall->val.angle_rad;
     }
+    OutputEncoderCalibSample s_last =
+        OutputEncoder_CalibGetSample(cal, OUTPUT_ENCODER_CAL_SAMPLES - 1U);
+    LinearHall_Update(hall, s_last.sin_counts, s_last.cos_counts);
+    travel += delta(hall->val.angle_rad - previous);
     hall->val = saved_value;
     float motor_travel =
         (float)(corrected_counts(
@@ -333,60 +327,6 @@ bool OutputEncoder_CalibEnd(OutputEncoder *encoder,
     }
     encoder->params = (OutputEncoderParams){ratio, phase, 0.0f, direction, OUTPUT_ENCODER_CAL_OK};
     return true;
-}
-
-void OutputEncoder_CalibHallDiagnostic(const OutputEncoderCalib *cal,
-                                       const LinearHallCalibration *sweep,
-                                       LinearHall *hall,
-                                       const OutputEncoder *encoder,
-                                       const EncoderCalibration *motor)
-{
-    const uint8_t extrema_faults = LINEAR_HALL_CAL_FAULT_SIN_LOW | LINEAR_HALL_CAL_FAULT_SIN_HIGH |
-                                   LINEAR_HALL_CAL_FAULT_COS_LOW | LINEAR_HALL_CAL_FAULT_COS_HIGH;
-    if (hall->calibration_success || hall->calibration_faults == 0U ||
-        (hall->calibration_faults & ~extrema_faults) != 0U ||
-        cal->count != OUTPUT_ENCODER_CAL_SAMPLES)
-    {
-        return;
-    }
-    OutputEncoderCalibSample previous = OutputEncoder_CalibGetSample(cal, 0U);
-    for (unsigned i = 1U; i < OUTPUT_ENCODER_CAL_SAMPLES; ++i)
-    {
-        OutputEncoderCalibSample sample = OutputEncoder_CalibGetSample(cal, i);
-        bool sin_at_limit =
-            sample.sin_counts <= HALL_CAL_MIN_COUNTS || sample.sin_counts >= HALL_CAL_MAX_COUNTS;
-        bool cos_at_limit =
-            sample.cos_counts <= HALL_CAL_MIN_COUNTS || sample.cos_counts >= HALL_CAL_MAX_COUNTS;
-        if (sin_at_limit && cos_at_limit && sample.sin_counts == previous.sin_counts &&
-            sample.cos_counts == previous.cos_counts &&
-            sample.motor_counts != previous.motor_counts)
-        {
-            /* 两路同锁于限幅区而参考在动，滤波不能恢复丢失的角度。 */
-            hall->lut_status = LINEAR_HALL_LUT_MAPPING;
-            return;
-        }
-        previous = sample;
-    }
-    float sin_offset = hall->sin_off_counts, cos_offset = hall->cos_off_counts;
-    float sin_amplitude = hall->sin_amp, cos_amplitude = hall->cos_amp;
-    LinearHallSample value = hall->val;
-    hall->sin_off_counts = (sweep->sin_max + sweep->sin_min) * 0.5f;
-    hall->cos_off_counts = (sweep->cos_max + sweep->cos_min) * 0.5f;
-    hall->sin_amp = (sweep->sin_max - sweep->sin_min) * 0.5f;
-    hall->cos_amp = (sweep->cos_max - sweep->cos_min) * 0.5f;
-    hall->calibration_success = true;
-    OutputEncoder diagnostic;
-    OutputEncoder_Init(&diagnostic, encoder->params.gear_ratio);
-    if (OutputEncoder_CalibEnd(&diagnostic, cal, hall, motor))
-    {
-        hall->lut_status = LINEAR_HALL_LUT_DIAGNOSTIC;
-    }
-    hall->calibration_success = false;
-    hall->sin_off_counts = sin_offset;
-    hall->cos_off_counts = cos_offset;
-    hall->sin_amp = sin_amplitude;
-    hall->cos_amp = cos_amplitude;
-    hall->val = value;
 }
 
 #if defined(__CC_ARM) && defined(BSP_TARGET_OPTIMIZE_FOR_TIME) && BSP_TARGET_OPTIMIZE_FOR_TIME

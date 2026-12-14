@@ -9,16 +9,13 @@
 #include "../../firmware/parameters/parameter_values.c"
 static int ref_parameter(float value, float scale, uint32_t *raw)
 {
-    if (!isfinite(value))
+    float s = value * scale;
+    if (!isfinite(s) || fabsf(s) >= 2147483648.0f)
     {
         return 0;
     }
-    double rounded = (double)value * scale;
+    double rounded = (double)s;
     rounded += rounded >= 0.0 ? 0.5 : -0.5;
-    if (rounded > INT32_MAX || rounded < INT32_MIN)
-    {
-        return 0;
-    }
     *raw = (uint32_t)(int32_t)rounded;
     return 1;
 }
@@ -60,15 +57,15 @@ static void check_catalog(void)
         for (unsigned j = 0; j < sizeof(samples) / sizeof(samples[0]); ++j)
         {
             memcpy((uint8_t *)&motor + s_fields[i].offset, &samples[j], sizeof(float));
-            ParameterValue value;
+            uint8_t value_type = 0U;
+            uint32_t raw_value = 0U;
             uint32_t expected = 0U;
             bool valid =
                 ref_parameter(samples[j], (float)s_scales[s_fields[i].scale_index], &expected) != 0;
-            ParameterStatus result = ParameterValue_Read(&motor, 42U, s_fields[i].id, &value);
+            ParameterStatus result =
+                ParameterValue_Read(&motor, s_fields[i].id, &value_type, &raw_value);
             if ((result == PARAMETER_OK) != valid ||
-                (valid &&
-                 (value.raw_value != expected || value.revision != 42U ||
-                  value.parameter_id != s_fields[i].id || value.value_type != PARAMETER_VALUE_I32)))
+                (valid && (raw_value != expected || value_type != PARAMETER_VALUE_I32)))
             {
                 printf("CATALOG mismatch: field %u sample %u\n", s_fields[i].id, j);
                 exit(1);

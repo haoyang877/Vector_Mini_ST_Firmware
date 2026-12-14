@@ -390,11 +390,6 @@
               <FilePath>..\..\..\firmware\app\diagnostics\app_hardware_check.c</FilePath>
             </File>
             <File>
-              <FileName>app_hardware_check_stages.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\diagnostics\app_hardware_check_stages.c</FilePath>
-            </File>
-            <File>
               <FileName>motor_axis.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\firmware\app\axis\motor_axis.c</FilePath>
@@ -415,24 +410,9 @@
               <FilePath>..\..\..\firmware\app\axis\motor_state_machine.c</FilePath>
             </File>
             <File>
-              <FileName>motor_state_machine_foreground.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\axis\motor_state_machine_foreground.c</FilePath>
-            </File>
-            <File>
-              <FileName>motor_state_machine_calibration.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\axis\motor_state_machine_calibration.c</FilePath>
-            </File>
-            <File>
               <FileName>app_protocol.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\firmware\app\protocol\app_protocol.c</FilePath>
-            </File>
-            <File>
-              <FileName>app_motor_configuration.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\app\protocol\app_motor_configuration.c</FilePath>
             </File>
             <File>
               <FileName>app_loader.c</FileName>
@@ -879,16 +859,6 @@
               <FileName>yg_protocol.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\..\firmware\communication\yg_protocol.c</FilePath>
-            </File>
-            <File>
-              <FileName>yg_protocol_motor.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\communication\yg_protocol_motor.c</FilePath>
-            </File>
-            <File>
-              <FileName>yg_protocol_service.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\..\..\firmware\communication\yg_protocol_service.c</FilePath>
             </File>
             <File>
               <FileName>yg_protocol_boot.c</FileName>

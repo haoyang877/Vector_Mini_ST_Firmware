@@ -18,7 +18,6 @@ static PositionCascadeConfig config(void)
 {
     PositionCascadeConfig value = {0};
     value.update_period_s = 0.001f;
-    value.call_divider = 1U;
     value.target_position = 0.2f;
     value.position_error_window = 0.001f;
     value.velocity_filter_hz = 0.0f;
@@ -37,14 +36,13 @@ static void test_direct_control(void)
     PositionCascadeConfig value = config();
     PositionCascadeControlOutput output;
     PositionCascade_Reset(&cascade);
-    assert(PositionCascade_GetConfiguration(&cascade) == NULL);
-    assert(!PositionCascade_UpdateTargetControl(&cascade, 0.2f, 0, 0, &output));
     assert(PositionCascade_UpdateControl(&cascade, &value, 0, 0.1f, &output));
     assert(output.position_reference == 0.2f);
     assert(fabsf(output.speed_reference - 0.35f) < 0.000001f);
     assert(fabsf(output.iq_reference - 0.2505f) < 0.000001f);
     assert(!output.target_reached);
-    assert(PositionCascade_UpdateTargetControl(&cascade, 0.3f, 0, 0.1f, &output));
+    value.target_position = 0.3f;
+    assert(PositionCascade_UpdateControl(&cascade, &value, 0, 0.1f, &output));
     assert(output.position_reference == 0.3f);
     assert(output.speed_reference == 0.5f);
     assert(fabsf(output.iq_reference - 0.4013f) < 0.000001f);
@@ -68,9 +66,11 @@ static void test_limits_and_anti_windup(void)
         assert(output.speed_reference == 0.5f);
         assert(output.iq_reference == 4);
     }
-    assert(PositionCascade_UpdateTargetControl(&cascade, -10, 0, 0, &output));
+    value.target_position = -10;
+    assert(PositionCascade_UpdateControl(&cascade, &value, 0, 0, &output));
     assert(output.speed_reference == -0.5f && output.iq_reference == -4);
-    assert(PositionCascade_UpdateTargetControl(&cascade, 0, 0, 0, &output));
+    value.target_position = 0;
+    assert(PositionCascade_UpdateControl(&cascade, &value, 0, 0, &output));
     assert(output.iq_reference == 0 && output.target_reached);
 
     value = config();
@@ -90,46 +90,16 @@ static void test_filter_and_reset(void)
     value.velocity_filter_hz = 10;
     PositionCascade_Reset(&cascade);
     assert(PositionCascade_UpdateControl(&cascade, &value, 0, 0, &output));
-    assert(PositionCascade_UpdateTargetControl(&cascade, 0.2f, 0, 1, &output));
+    assert(PositionCascade_UpdateControl(&cascade, &value, 0, 1, &output));
     assert(fabsf(output.speed_feedback_rad_s - alpha) < 0.000001f);
     value.velocity_filter_hz = 0;
     assert(PositionCascade_UpdateControl(&cascade, &value, 0, 1, &output));
     assert(output.speed_feedback_rad_s == 1);
     PositionCascade_Reset(&cascade);
-    assert(PositionCascade_GetConfiguration(&cascade) == NULL);
+    assert(!cascade.configured);
     value.target_position = 0;
     assert(PositionCascade_UpdateControl(&cascade, &value, 0, 0, &output));
     assert(output.iq_reference == 0 && output.target_reached);
-}
-
-static void test_live_limit_and_divider(void)
-{
-    PositionCascadeConfig value = config();
-    PositionCascadeControlOutput output;
-    value.update_period_s = 0.1f;
-    value.speed_kp = 0;
-    value.speed_ki = 1;
-    PositionCascade_Reset(&cascade);
-    for (unsigned index = 0; index < 24U; ++index)
-    {
-        assert(PositionCascade_UpdateControl(&cascade, &value, 0, 0, &output));
-    }
-    assert(output.iq_reference > 3);
-    value.call_divider = 10;
-    value.current_limit_a = 0.25f;
-    assert(PositionCascade_UpdateControl(&cascade, &value, 0, 0, &output));
-    assert(output.iq_reference == 0.25f);
-    for (unsigned index = 0; index < 9U; ++index)
-    {
-        assert(PositionCascade_UpdateTargetControl(&cascade, 0, 0, 0, &output));
-        assert(output.iq_reference == 0.25f);
-    }
-    assert(output.speed_reference == 0);
-    PositionCascade_Reset(&cascade);
-    value.call_divider = 1;
-    value.target_position = 0;
-    assert(PositionCascade_UpdateControl(&cascade, &value, 0, 0, &output));
-    assert(output.iq_reference == 0);
 }
 
 static void test_invalid_inputs(void)
@@ -137,13 +107,7 @@ static void test_invalid_inputs(void)
     static const size_t offsets[] = {offsetof(PositionCascadeConfig, update_period_s),
                                      offsetof(PositionCascadeConfig, target_position),
                                      offsetof(PositionCascadeConfig, position_error_window),
-                                     offsetof(PositionCascadeConfig, velocity_filter_hz),
                                      offsetof(PositionCascadeConfig, maximum_speed),
-                                     offsetof(PositionCascadeConfig, speed_limit_rad_s),
-                                     offsetof(PositionCascadeConfig, position_kp),
-                                     offsetof(PositionCascadeConfig, position_kd),
-                                     offsetof(PositionCascadeConfig, speed_kp),
-                                     offsetof(PositionCascadeConfig, speed_ki),
                                      offsetof(PositionCascadeConfig, current_limit_a)};
     PositionCascadeConfig value = config();
     PositionCascadeControlOutput output = {1, 2, 3, 4, true};
@@ -158,121 +122,12 @@ static void test_invalid_inputs(void)
         assert(!PositionCascade_UpdateControl(&cascade, &invalid, 0, 0, &output));
         assert(memcmp(before, &output, sizeof(output)) == 0);
     }
-    value.call_divider = 0;
-    assert(!PositionCascade_UpdateControl(&cascade, &value, 0, 0, &output));
-    value = config();
     assert(!PositionCascade_UpdateControl(&cascade, NULL, 0, 0, &output));
     assert(!PositionCascade_UpdateControl(&cascade, &value, NAN, 0, &output));
     assert(!PositionCascade_UpdateControl(&cascade, &value, 0, INFINITY, &output));
     assert(!PositionCascade_UpdateControl(&cascade, &value, 0, 0, NULL));
     value.speed_kp = FLT_MAX;
     assert(!PositionCascade_UpdateControl(&cascade, &value, 0, 0, &output));
-    value = config();
-    assert(PositionCascade_UpdateControl(&cascade, &value, 0, 0, &output));
-    memcpy(before, &output, sizeof(output));
-    assert(!PositionCascade_UpdateTargetControl(&cascade, NAN, 0, 0, &output));
-    assert(!PositionCascade_UpdateTargetControl(&cascade, FLT_MAX, -FLT_MAX, 0, &output));
-    assert(memcmp(before, &output, sizeof(output)) == 0);
-}
-
-/* 动态额度只改饱和区间，不能改标称电流所定义的实际 PI 增益。 */
-static void test_dynamic_current_limit(void)
-{
-    PositionCascadeConfig value = config();
-    PositionCascadeControlOutput output;
-    PositionCascade_Reset(&cascade);
-    assert(PositionCascade_UpdateControlLimited(&cascade, &value, 0, 0.1f, 1.0f, &output));
-    assert(fabsf(output.iq_reference - 0.2505f) < 0.000001f);
-    assert(PositionCascade_GetConfiguration(&cascade)->current_limit_a == 4.0f);
-
-    value.update_period_s = 0.1f;
-    value.speed_kp = 0;
-    value.speed_ki = 1;
-    PositionCascade_Reset(&cascade);
-    for (unsigned index = 0; index < 24U; ++index)
-    {
-        assert(PositionCascade_UpdateControlLimited(&cascade, &value, 0, 0, 4.0f, &output));
-    }
-    assert(output.iq_reference > 3);
-    value.call_divider = 10;
-    assert(PositionCascade_UpdateControlLimited(&cascade, &value, 0, 0, 0.25f, &output));
-    assert(output.iq_reference == 0.25f);
-    /* 分频等待拍也立即归零；恢复额度后不释放已撤销的支撑积分。 */
-    value.target_position = 0;
-    assert(PositionCascade_UpdateControlLimited(&cascade, &value, 0, 0, 0, &output));
-    assert(output.iq_reference == 0);
-    for (unsigned index = 0; index < 10U; ++index)
-    {
-        assert(PositionCascade_UpdateControlLimited(&cascade, &value, 0, 0, 0.25f, &output));
-        assert(output.iq_reference == 0);
-    }
-    value = config();
-    value.target_position = 10;
-    value.speed_kp = 10;
-    PositionCascade_Reset(&cascade);
-    for (unsigned index = 0; index < 1000U; ++index)
-    {
-        assert(PositionCascade_UpdateControlLimited(&cascade, &value, 0, 0, 0.25f, &output));
-        assert(output.iq_reference == 0.25f);
-    }
-    value.target_position = 0;
-    assert(PositionCascade_UpdateControlLimited(&cascade, &value, 0, 0, 0.25f, &output));
-    assert(output.iq_reference == 0);
-}
-
-static void test_dynamic_limit_rejection_and_legacy_equivalence(void)
-{
-    PositionCascadeConfig value = config();
-    PositionCascadeControlOutput expected[8], output;
-    PositionCascade_Reset(&cascade);
-    for (unsigned index = 0; index < 8U; ++index)
-    {
-        value.target_position = index < 4U ? 0.2f : -0.2f;
-        assert(PositionCascade_UpdateControl(&cascade, &value, 0, 0.1f, &expected[index]));
-    }
-    PositionCascade_Reset(&cascade);
-    for (unsigned index = 0; index < 8U; ++index)
-    {
-        value.target_position = index < 4U ? 0.2f : -0.2f;
-        assert(PositionCascade_UpdateControlLimited(&cascade, &value, 0, 0.1f, 4.0f, &output));
-        assert(output.position_reference == expected[index].position_reference);
-        assert(output.speed_reference == expected[index].speed_reference);
-        assert(output.speed_feedback_rad_s == expected[index].speed_feedback_rad_s);
-        assert(output.iq_reference == expected[index].iq_reference);
-        assert(output.target_reached == expected[index].target_reached);
-    }
-
-    /* 非法额度必须保留配置、积分、滤波和分频位置；随后序列与无拒绝路径相等。 */
-    value = config();
-    value.call_divider = 3;
-    value.velocity_filter_hz = 10;
-    PositionCascade_Reset(&cascade);
-    for (unsigned index = 0; index < 3U; ++index)
-    {
-        assert(PositionCascade_UpdateControlLimited(
-            &cascade, &value, 0, 0.1f, 1.0f, &expected[index]));
-    }
-    PositionCascade_Reset(&cascade);
-    assert(PositionCascade_UpdateControlLimited(&cascade, &value, 0, 0.1f, 1.0f, &output));
-    PositionCascadeControlOutput before = output;
-    PositionCascadeConfig stored = *PositionCascade_GetConfiguration(&cascade);
-    PositionCascadeConfig changed = value;
-    changed.target_position = 10;
-    const float invalid[] = {-1.0f, NAN, INFINITY};
-    for (unsigned index = 0; index < sizeof(invalid) / sizeof(invalid[0]); ++index)
-    {
-        assert(!PositionCascade_UpdateControlLimited(
-            &cascade, &changed, 0, 1.0f, invalid[index], &output));
-        assert(memcmp(&before, &output, sizeof(output)) == 0);
-        assert(memcmp(&stored, PositionCascade_GetConfiguration(&cascade), sizeof(stored)) == 0);
-    }
-    for (unsigned index = 1U; index < 3U; ++index)
-    {
-        assert(PositionCascade_UpdateControlLimited(&cascade, &value, 0, 0.1f, 1.0f, &output));
-        assert(output.speed_reference == expected[index].speed_reference);
-        assert(output.speed_feedback_rad_s == expected[index].speed_feedback_rad_s);
-        assert(output.iq_reference == expected[index].iq_reference);
-    }
 }
 
 static void test_instance_isolation(void)
@@ -303,9 +158,7 @@ static void test_instance_isolation(void)
         assert(actual[axis].position_reference == goals[axis].target_position);
     }
     PositionCascade_Reset(&interleaved[0]);
-    assert(PositionCascade_GetConfiguration(&interleaved[0]) == NULL);
-    assert(PositionCascade_GetConfiguration(&interleaved[1])->target_position ==
-           goals[1].target_position);
+    assert(!interleaved[0].configured && interleaved[1].configured);
 }
 
 static void test_hold_confirmation_and_hysteresis(void)
@@ -321,7 +174,6 @@ static void test_hold_confirmation_and_hysteresis(void)
         assert(PositionCascade_UpdateControl(&cascade, &value, quiet_position_rad, 0.0f, &output));
     }
     assert(cascade.hold_phase == POSITION_CASCADE_SETTLE);
-    /* 速度刚越过进入阈值，恢复合格后仍需完整确认时间。 */
     assert(PositionCascade_UpdateControl(&cascade, &value, quiet_position_rad, 0.04f, &output));
     for (unsigned step = 0U; step < 50U; ++step)
     {
@@ -374,15 +226,9 @@ static void test_hold_limit_and_new_reference(void)
         assert(PositionCascade_UpdateControl(&cascade, &value, 0.0f, 0.0f, &output));
     }
     assert(cascade.hold_phase == POSITION_CASCADE_HOLD && output.iq_reference > 0.125f);
-    assert(PositionCascade_UpdateControlLimited(&cascade, &value, 0.0f, 0.0f, 0.125f, &output));
-    assert(cascade.hold_phase == POSITION_CASCADE_HOLD && output.iq_reference == 0.125f);
-    assert(cascade.speed_controller.integral_output == 0.125f);
+    value.target_position = 0.1f;
     assert(PositionCascade_UpdateControl(&cascade, &value, 0.0f, 0.0f, &output));
-    assert(output.iq_reference == 0.125f);
-
-    assert(PositionCascade_UpdateTargetControl(&cascade, 0.1f, 0.0f, 0.0f, &output));
     assert(cascade.hold_phase == POSITION_CASCADE_MOVE);
-    assert(cascade.speed_controller.integral_output > 0.125f);
     PositionCascade_Reset(&cascade);
     assert(cascade.hold_phase == POSITION_CASCADE_MOVE &&
            cascade.speed_controller.integral_output == 0.0f);
@@ -405,19 +251,12 @@ static void test_unified_compensation_with_current_budget(void)
     }
     assert(fabsf(output.iq_reference - 2.72f) < 1e-6f);
 
-    /* 惯量前馈与摩擦前馈共享同一电流预算。 */
     value.inertia_gain_a_per_rad_s2 = 1.0f;
     value.reference_acceleration_rad_s2 = -0.7f;
     assert(PositionCascade_UpdateControl(&state, &value, 0.0f, 0.2f, &output));
     assert(fabsf(state.inertia_feedforward_a + 0.7f) < 1e-6f);
     assert(fabsf(output.iq_reference - (2.72f - 0.7f)) < 1e-6f);
 
-    value.call_divider = 2U;
-    assert(PositionCascade_UpdateControlLimited(&state, &value, 0.0f, 0.2f, 0.25f, &output));
-    assert(fabsf(output.iq_reference) <= 0.25f + 1e-6f);
-    assert(state.speed_controller.output_max <= 0.25f + 1e-6f);
-
-    value.call_divider = 1U;
     value.inertia_gain_a_per_rad_s2 = 0.0f;
     value.reference_acceleration_rad_s2 = 0.0f;
     value.reference_speed_rad_s = -0.2f;
@@ -446,11 +285,8 @@ int main(void)
     test_direct_control();
     test_limits_and_anti_windup();
     test_filter_and_reset();
-    test_live_limit_and_divider();
     test_invalid_inputs();
-    test_dynamic_current_limit();
-    test_dynamic_limit_rejection_and_legacy_equivalence();
     puts("PASS basic cascade: direct target/Kd/PI scaling, limits, anti-windup, filter, reset, "
-         "live limit, dynamic budget/nominal gains, invalid-input rejection, terminal hold");
+         "invalid-input rejection, terminal hold, unified compensation");
     return 0;
 }

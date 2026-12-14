@@ -15,7 +15,6 @@ class PositionServoBoundaryTests(unittest.TestCase):
         header = (ROOT / "firmware/motor/control/position_control.h").read_text(encoding="utf-8")
         for name in (
             "PositionSmooth",
-            "friction",
             "PositionCascadeTelemetry",
             "POSITION_SERVO_PHASE",
             "HAL_",

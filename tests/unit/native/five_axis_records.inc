@@ -5,21 +5,20 @@ static void check_bitrate(const InterfaceParam *original)
     const unsigned data_kbps[] = {500, 1000, 2000, 3000, 4000, 5000};
     InterfaceParam record;
     MotorConfiguration cfg;
-    ParameterValue read;
-    ParameterWriteRequest write = {.parameter_id = 0x71, .value_type = PARAMETER_VALUE_U32};
+    uint8_t read_type = 0U;
+    uint32_t read_raw = 0U;
     ParameterRecord_Download(original, sizeof(*original), &cfg);
     assert(cfg.device.can_bitrate_profile == 11U);
-    assert(ParameterValue_Read(&cfg, 1, 0x71, &read) == PARAMETER_OK);
-    assert(read.raw_value == ((1000UL << 16U) | 5000U));
+    assert(ParameterValue_Read(&cfg, 0x71, &read_type, &read_raw) == PARAMETER_OK);
+    assert(read_raw == ((1000UL << 16U) | 5000U));
     for (unsigned nominal = 500; nominal <= 1000; nominal += 500)
     {
         for (unsigned i = 0; i < 6; ++i)
         {
-            write.raw_value = (nominal << 16) | data_kbps[i];
-            assert(ParameterValue_Apply(&cfg, &write) == PARAMETER_OK);
-            assert(ParameterValue_MatchesRequest(&cfg, &write));
-            assert(ParameterValue_Read(&cfg, 2, 0x71, &read) == PARAMETER_OK);
-            assert(read.raw_value == write.raw_value && read.access == 3 && read.value_type == 2);
+            uint32_t raw = (nominal << 16) | data_kbps[i];
+            assert(ParameterValue_Apply(&cfg, 0x71, PARAMETER_VALUE_U32, raw) == PARAMETER_OK);
+            assert(ParameterValue_Read(&cfg, 0x71, &read_type, &read_raw) == PARAMETER_OK);
+            assert(read_raw == raw && read_type == PARAMETER_VALUE_U32);
             uint8_t profile = cfg.device.can_bitrate_profile;
             ParameterRecord_Upload(&record, &cfg);
             assert(record.can_bitrate_record == (profile == 11U ? 0U : 0x43420100U | profile));
@@ -32,12 +31,12 @@ static void check_bitrate(const InterfaceParam *original)
             assert(cfg.device.node_id == original->node_id);
         }
     }
-    write.raw_value = (250U << 16) | 2000U;
-    assert(ParameterValue_Apply(&cfg, &write) == PARAMETER_OUT_OF_RANGE);
-    write.raw_value = (500U << 16) | 2500U;
-    assert(ParameterValue_Apply(&cfg, &write) == PARAMETER_OUT_OF_RANGE);
-    write.value_type = PARAMETER_VALUE_I32;
-    assert(ParameterValue_Apply(&cfg, &write) == PARAMETER_BAD_TYPE);
+    assert(ParameterValue_Apply(&cfg, 0x71, PARAMETER_VALUE_U32, (250U << 16) | 2000U) ==
+           PARAMETER_OUT_OF_RANGE);
+    assert(ParameterValue_Apply(&cfg, 0x71, PARAMETER_VALUE_U32, (500U << 16) | 2500U) ==
+           PARAMETER_OUT_OF_RANGE);
+    assert(ParameterValue_Apply(&cfg, 0x71, PARAMETER_VALUE_I32, (500U << 16) | 2500U) ==
+           PARAMETER_BAD_FIELD);
     assert(cfg.device.can_bitrate_profile == 11);
     /* v0.7.0 曾显式保存所有非零档位，包括现在的默认档 11。 */
     for (unsigned id = 0; id < 12; ++id)
@@ -95,7 +94,6 @@ int main(void)
         ParameterRecord_Download(&record, sizeof(record), &configuration);
         const MotorAxisPreset *p = configuration.preset;
         assert(configuration.configuration_confirmed && p && p->node_id == node);
-        assert(strcmp(p->model_name, ht ? "HT8115-4" : pitch_parameters ? "YQ-5740" : "YQ-5708") == 0);
         assert(p->joint == roles[node-3] && configuration.model.motor_pole_pairs == (ht ? 21 : 14));
         assert(configuration.model.motor_phase_resistance_ohm == (ht ? 1.905f : .55f));
         assert(configuration.model.calibration_current_a == (node == 5 ? 5.f : ht ? 3.f : 1.6f));
@@ -103,11 +101,11 @@ int main(void)
         if (node == 5)
         {
             assert(fabsf(p->speed_ceiling_rad_s - 5.0f * CONFIG_TWO_PI) < 1e-6f);
-            assert(fabsf(p->control.acceleration_rad_s2 - 3.14159265f) < 1e-6f);
-            assert(fabsf(p->control.deceleration_rad_s2 - 3.14159265f) < 1e-6f);
+            assert(fabsf(p->control->acceleration_rad_s2 - 3.14159265f) < 1e-6f);
+            assert(fabsf(p->control->deceleration_rad_s2 - 3.14159265f) < 1e-6f);
         }
-        assert(configuration.application.speed_acceleration_rad_s2 == (wheel ? 20.0f : p->control.acceleration_rad_s2));
-        assert(configuration.application.speed_deceleration_rad_s2 == (wheel ? 20.0f : p->control.deceleration_rad_s2));
+        assert(configuration.application.speed_acceleration_rad_s2 == (wheel ? 20.0f : p->control->acceleration_rad_s2));
+        assert(configuration.application.speed_deceleration_rad_s2 == (wheel ? 20.0f : p->control->deceleration_rad_s2));
         assert(configuration.application.position_acceleration_rad_s2 == configuration.application.speed_acceleration_rad_s2);
         assert(configuration.application.position_deceleration_rad_s2 == configuration.application.speed_deceleration_rad_s2);
         if (node >= 6)
@@ -115,8 +113,8 @@ int main(void)
             const float ratio = p->gear_ratio;
             const float output_limit = node == 8 ? 30.0f : CONFIG_TWO_PI;
             assert(fabsf(p->speed_ceiling_rad_s / ratio - output_limit) < 1e-6f);
-            assert(fabsf(p->control.acceleration_rad_s2 / ratio - 2.094395102f) < 1e-6f);
-            assert(fabsf(p->control.deceleration_rad_s2 / ratio - 2.094395102f) < 1e-6f);
+            assert(fabsf(p->control->acceleration_rad_s2 / ratio - 2.094395102f) < 1e-6f);
+            assert(fabsf(p->control->deceleration_rad_s2 / ratio - 2.094395102f) < 1e-6f);
             MotorConfiguration full;
             const float travel = continuous ? 0.0f : 1.0f;
             assert(ParameterRecord_CreateAxis(node, -travel, travel, output_limit * ratio, &full));
@@ -161,10 +159,10 @@ int main(void)
         }
         /* 标定使用独立增益；调整标定PI不能改动运行速度PI。 */
         assert(p->startup->speed_kp == (ht ? .05f : .012f));
-        assert(p->startup->speed_ki == .5f);
         assert(fabsf(configuration.model.iq_kp - (ht ? 12.32761f : .60995855f)) < .0001f);
         assert(fabsf(configuration.model.iq_ki - (ht ? 14363.36f : 3226.22067f)) < .01f);
-        assert(p->startup->target_electrical_velocity_rad_s == (ht ? 315 : pitch_parameters ? 336 : 420));
+        assert(fabsf(p->calibration_speed_rad_s * (float)p->electrical->pole_pairs -
+                     (ht ? 315.0f : pitch_parameters ? 336.0f : 420.0f)) < 1e-4f);
         assert(p->electrical->speed_pll_hz == 600);
         assert(p->gear_ratio == (ht ? 1 : 40));
         assert(p->electrical->observer_gamma == 800000);
@@ -174,14 +172,13 @@ int main(void)
             const float limit = node <= 5 ? 5.0f * CONFIG_TWO_PI :
                                 node <= 7 ? CONFIG_TWO_PI * 40.0f : 1200.0f;
             assert(cfg.application.speed_ceiling_rad_s == limit);
-            ParameterWriteRequest request = {.parameter_id=1, .value_type=PARAMETER_VALUE_I32,
-                                              .raw_value=(uint32_t)(limit * 1000)};
-            assert(ParameterValue_Apply(&cfg, &request) == PARAMETER_OK);
+            uint32_t raw_limit = (uint32_t)(limit * 1000);
+            assert(ParameterValue_Apply(&cfg, 1, PARAMETER_VALUE_I32, raw_limit) == PARAMETER_OK);
             assert(cfg.application.speed_limit_rad_s <= limit);
             assert(limit - cfg.application.speed_limit_rad_s < 0.0011f);
             assert(cfg.application.axis_profile.maximum_speed_rad_s == .5f);
-            request.raw_value++;
-            assert(ParameterValue_Apply(&cfg, &request) == PARAMETER_OUT_OF_RANGE);
+            assert(ParameterValue_Apply(&cfg, 1, PARAMETER_VALUE_I32, raw_limit + 1U) ==
+                   PARAMETER_OUT_OF_RANGE);
             assert(cfg.device.encoder.linearization_lut_q15[71] == -42);
             InterfaceParam narrow = record;
             narrow.speed_limit_rad_s = limit;
@@ -286,8 +283,8 @@ int main(void)
             assert(full.preset == NULL);
             assert(!ParameterRecord_CreateAxis(node, -limit, limit + 0.001f, .5f, &full));
         }
-        printf("node %u role %s iq PI %.4f/%.2f speed PI %.4f/%.2f run/cal %.1f/%.1f A\n",
-               node, MotorJointType_Name(p->joint), configuration.model.iq_kp, configuration.model.iq_ki,
+        printf("node %u joint %u iq PI %.4f/%.2f speed PI %.4f/%.2f run/cal %.1f/%.1f A\n",
+               node, (unsigned)p->joint, configuration.model.iq_kp, configuration.model.iq_ki,
                configuration.application.speed_kp, configuration.application.speed_ki,
                configuration.application.current_limit_a, configuration.model.calibration_current_a);
         record.node_id = node == 7 ? 3 : node+1;

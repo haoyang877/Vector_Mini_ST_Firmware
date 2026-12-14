@@ -12,7 +12,6 @@
 typedef struct
 {
     float update_period_s;
-    uint16_t call_divider;
     uint16_t hold_confirm_ticks;         /**< 终点保持确认拍数，0 关闭保持态。 */
     float target_position;               /**< 本拍位置参考，rad。 */
     float reference_speed_rad_s;         /**< 本拍规划速度参考，rad/s。 */
@@ -41,16 +40,14 @@ typedef enum
 /** @brief 单轴独占的位置串级控制器状态；零初始化后串行推进。 */
 typedef struct
 {
-    PositionCascadeConfig config;
     PiController speed_controller;
     float filtered_speed_rad_s;
-    float velocity_filter_alpha;
-    float current_budget_a;
     float friction_feedforward_a;
     float inertia_feedforward_a;
-    PositionCascadeHoldPhase hold_phase;
+    float prev_target_rad;
     uint16_t hold_settle_ticks;
-    uint16_t loop_count;
+    uint16_t prev_hold_ticks;
+    PositionCascadeHoldPhase hold_phase;
     bool configured;
 } PositionCascadeState;
 
@@ -65,7 +62,7 @@ typedef struct
 } PositionCascadeControlOutput;
 
 /**
- * @brief 校验配置并以标称电流上限执行位置串级与统一前馈补偿。
+ * @brief 执行一拍位置串级控制与统一前馈补偿。
  * @param state 调用方持有的实例状态。
  * @param config 非空只读配置。
  * @param measured_position 有限机械位置，rad。
@@ -80,48 +77,9 @@ bool PositionCascade_UpdateControl(PositionCascadeState *state,
                                    PositionCascadeControlOutput *output);
 
 /**
- * @brief 以独立动态电流额度执行位置串级与统一前馈补偿，保持速度 PI 物理增益口径不变。
- * @param state 调用方持有的实例状态。
- * @param config 非空只读配置。
- * @param measured_position 机械位置，rad。
- * @param measured_speed 机械速度，rad/s。
- * @param available_current_a 动态可用电流额度，A。
- * @param output 非空输出。
- * @return 输入与计算有效返回 true。
- */
-bool PositionCascade_UpdateControlLimited(PositionCascadeState *state,
-                                          const PositionCascadeConfig *config,
-                                          float measured_position,
-                                          float measured_speed,
-                                          float available_current_a,
-                                          PositionCascadeControlOutput *output);
-
-/**
- * @brief 复用已生效配置更新目标位置并执行一拍。
- * @param state 已配置的实例状态。
- * @param target_position 新目标位置，rad。
- * @param measured_position 实测机械位置，rad。
- * @param measured_speed 实测机械速度，rad/s。
- * @param output 非空输出。
- * @return 成功返回 true。
- */
-bool PositionCascade_UpdateTargetControl(PositionCascadeState *state,
-                                         float target_position,
-                                         float measured_position,
-                                         float measured_speed,
-                                         PositionCascadeControlOutput *output);
-
-/**
  * @brief 复位位置串级控制器状态与全部前馈记忆。
  * @param state 调用方持有的实例状态。
  */
 void PositionCascade_Reset(PositionCascadeState *state);
-
-/**
- * @brief 查询当前已生效配置；未配置时返回 NULL。
- * @param state 调用方持有的实例状态。
- * @return 只读配置指针或 NULL。
- */
-const PositionCascadeConfig *PositionCascade_GetConfiguration(const PositionCascadeState *state);
 
 #endif

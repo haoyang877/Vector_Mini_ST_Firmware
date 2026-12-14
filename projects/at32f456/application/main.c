@@ -120,7 +120,9 @@ int main(void)
     {
         startup_failed();
     }
-    g_app.endpoint.hardware_check = AppHardwareCheck_Bind(&s_hardware_check, &g_app.axis);
+    AppHardwareCheck_Init(&s_hardware_check, &g_app.axis);
+    g_app.protocol.hardware_check =
+        (AppProtocolHardwareCheck){&s_hardware_check, AppHardwareCheck_Handle};
     App_Init(&g_app);
 #if defined(APP_ENABLE_RTT) && APP_ENABLE_RTT
     RTT_Init();

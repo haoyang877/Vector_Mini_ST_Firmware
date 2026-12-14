@@ -51,12 +51,13 @@ def check(callgraph: Path, memory_map: Path, board: str = "at32") -> dict:
             functions["TIM7_IRQHandler"][1],
             functions["ADC1_2_IRQHandler"][1],
         ]
-    # 协议分发到一个业务回调，涵盖拆分子单元的直接调用栈深；业务中的BSP函数指针额外预留64B。
-    protocol = (
-        sum(functions[name][0] for name in ("main", "App_Process", "Protocol_Process"))
-        + functions["handle_command"][1]
+    # 协议分发经 app_handler 进入应用命令，必要时再经二级回调进入硬件自检；另预留叶函数指针余量。
+    dispatch = functions.get("handle_command", functions["Protocol_Process"])[1]
+    protocol = sum(functions[name][0] for name in ("main", "App_Process")) + dispatch
+    secondary = (
+        functions["AppHardwareCheck_Handle"][1] if "AppHardwareCheck_Handle" in functions else 0
     )
-    foreground = max(functions["main"][1], protocol + max(callbacks) + fg_leaf_margin)
+    foreground = max(functions["main"][1], protocol + max(callbacks) + secondary + fg_leaf_margin)
     # 每层额外64B覆盖功率等叶级指针调用；每层112B含FP扩展硬件帧和对齐。
     # 另留256B覆盖汇编运行库及终止故障入口，不能将链接器Unknown项解释为零。
     required = foreground + sum(interrupts) + 3 * (64 + 112) + 256

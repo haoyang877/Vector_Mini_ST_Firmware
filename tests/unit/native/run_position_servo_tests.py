@@ -91,31 +91,19 @@ static void log_step(unsigned n) { order[count++]=n; }
 void BspPwm_Disable(void);
 static const MotorAxisHardware hardware={.power.disable=BspPwm_Disable};
 void MotorAxis_Init(MotorAxis *axis) { axis->hardware=&hardware;axis->configuration.device.node_id=7U;axis->state_machine=(MotorStateMachine){0};assert(axis==&app.axis); log_step(1); }
-void AppProtocol_Init(AppProtocol *protocol, ProtocolEndpoint *endpoint, MotorStateMachine *machine) { assert(protocol==&app.protocol && endpoint==&app.endpoint && machine==&app.axis.state_machine); }
-void AppMotorConfiguration_Init(AppMotorConfiguration *service, MotorAxis *axis, ProtocolEndpoint *endpoint) { assert(service==&app.motor_configuration && axis==&app.axis && endpoint==&app.endpoint); }
+void AppProtocol_Init(AppProtocol *protocol, ProtocolEndpoint *endpoint, MotorAxis *axis) { assert(protocol==&app.protocol && endpoint==&app.endpoint && axis==&app.axis); }
 bool Protocol_Init(ProtocolEndpoint *endpoint, uint8_t node) { assert(endpoint==&app.endpoint && node==7);log_step(2);return ready; }
 bool BspCan_ConfigureBitrate(uint8_t profile) { assert(profile == 0U);return ready; }
 static bool configure_protocol_device_info(AppContext *context) { assert(context==&app);log_step(4);return ready; }
 bool Protocol_Start(ProtocolEndpoint *endpoint) { assert(endpoint==&app.endpoint);log_step(5);return ready; }
 void BspPwm_Disable(void) { log_step(8); }
-static ProtocolCode read_saved_calibration(void *context,
-                                          const ProtocolCalibrationRequest *request,
-                                          ProtocolCalibrationBlock *block,
-                                          uint16_t *detail) {
- (void)context; (void)request; (void)block; (void)detail;
- return PROTOCOL_RESULT_UNSUPPORTED;
-}
 """
-        + "static void handle_parameter_request(void *c, const ProtocolParameterRequest *q, "
-        "ProtocolParameterReply *r) { (void)c; (void)q; r->status=PROTOCOL_UNSUPPORTED; }\n"
         + function_source(source, "App_Init")
         + function_source(source, "App_Start")
         + r"""
 int main(void) {
  app.axis.state_machine.fast_sample_ticks=app.axis.state_machine.supervisor_ticks=9;
  App_Init(&app);assert(count==3 && app.communication_ready && app.axis.state_machine.fast_sample_ticks==0 && app.axis.state_machine.supervisor_ticks==0);
- assert(app.endpoint.calibration_readback.context==&app.axis &&
-        app.endpoint.calibration_readback.read_record==read_saved_calibration);
  App_Start(&app);assert(count==4 && app.communication_ready);
  const unsigned expected[]={1,2,4,5};
  for(unsigned i=0;i<4;i++) assert(order[i]==expected[i]);
@@ -136,8 +124,9 @@ def application_entry_fixture(platform: str) -> str:
 void RTT_Init(void) { assert(count==2U); }
 void BspSystem_StartCycleCounter(void) { assert(count==2U); }
 static unsigned s_hardware_check;
-static unsigned AppHardwareCheck_Bind(unsigned *check, const unsigned *axis) { assert(check==&s_hardware_check && axis==&g_app.axis && count==1U); return 1U; }
-static void AppHardwareCheck_Process(const unsigned *check) { assert(check==&s_hardware_check && g_app.endpoint.hardware_check==1U && iterations==1U); }
+static int AppHardwareCheck_Handle(void) { return 0; }
+static void AppHardwareCheck_Init(unsigned *check, const unsigned *axis) { assert(check==&s_hardware_check && axis==&g_app.axis && count==1U); }
+static void AppHardwareCheck_Process(const unsigned *check) { assert(check==&s_hardware_check && g_app.protocol.hardware_check.context==&s_hardware_check && iterations==1U); }
 """
     return (
         r"""
@@ -149,7 +138,8 @@ static jmp_buf exit_entry;
 static unsigned trace[8],count,failure,iterations;
 static void step(unsigned n) { trace[count++]=n; }
 static BspResult Bsp_Init(void) { step(1);return failure==1 ? BSP_IO_ERROR : BSP_OK; }
-typedef struct { unsigned axis; struct { unsigned hardware_check; } endpoint; } EntryApp;
+typedef struct { void *context; int (*handle)(void); } AppProtocolHardwareCheck;
+typedef struct { unsigned axis; struct { AppProtocolHardwareCheck hardware_check; } protocol; } EntryApp;
 static EntryApp g_app;
 static void App_Init(EntryApp *app) { assert(app==&g_app);step(2); }
 static BspResult Bsp_Start(void) { step(3);return failure==2 ? BSP_IO_ERROR : BSP_OK; }

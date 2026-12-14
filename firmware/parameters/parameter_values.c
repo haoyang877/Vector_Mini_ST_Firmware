@@ -1,8 +1,9 @@
 #include "parameter_values.h"
 #include "can_bitrate.h"
+#include "control_math.h"
 #include "motor_axis_profile.h"
-#include "scaled_integer.h"
 
+/* 精简参数读写与范围校验表；写入仅在停机独占前台调用，失败不改写原配置。 */
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
@@ -10,7 +11,6 @@
 #include "board_config.h"
 #include "application_config.h"
 
-/* 单一标量元数据表：合并缩放、权限、配置合法性校验标志与固定增益上界索引。 */
 enum
 {
     FIELD_CHECK_NONE = 0U,
@@ -21,7 +21,13 @@ enum
     FIELD_BOUND_CURRENT_KI = 2U,
     FIELD_BOUND_SPEED_KI = 3U,
     FIELD_BOUND_POS_KP = 4U,
-    FIELD_BOUND_POS_KD = 5U
+    FIELD_BOUND_POS_KD = 5U,
+    FIELD_BOUND_SPEED = 6U,
+    FIELD_BOUND_CURRENT = 7U,
+    FIELD_BOUND_ACCEL = 8U,
+    FIELD_BOUND_DECEL = 9U,
+    FIELD_BOUND_POS_SPEED = 10U,
+    FIELD_BOUND_FF = 11U
 };
 
 static const uint32_t s_scales[] = {1000U, 1000000U, 1000000000U};
@@ -35,94 +41,77 @@ static const float s_gain_max[] = {0.0f,
 typedef struct
 {
     uint8_t id;
-    uint8_t access;
+    uint8_t writable;
     uint8_t scale_index;
-    uint8_t rule; /* 低 2 位为配置校验标志，高 4 位为固定增益上界索引。 */
+    uint8_t rule;
     uint16_t offset;
 } ScalarField;
 
 #define SCALE_INDEX(scale) ((scale) == 1000U ? 0U : (scale) == 1000000U ? 1U : 2U)
 #define FIELD_RULE(check, bound) ((uint8_t)(((bound) << 4U) | (check)))
-#define READ_FIELD(id, field, scale)                                                               \
-    (id), PARAMETER_ACCESS_READ, SCALE_INDEX(scale), offsetof(MotorConfiguration, field)
-#define WRITE_FIELD(id, field, scale)                                                              \
-    (id), PARAMETER_ACCESS_READ | PARAMETER_ACCESS_WRITE_IDLE, SCALE_INDEX(scale),                 \
-        offsetof(MotorConfiguration, field)
-#define CAL_FIELD(id, field, scale)                                                                \
-    (id), PARAMETER_ACCESS_READ | PARAMETER_ACCESS_CALIBRATION, SCALE_INDEX(scale),                \
-        offsetof(MotorConfiguration, field)
-
-/* 保持三参数宏形式与共享参数目录契约一致，附加单事实源校验/上界元数据。 */
-#define SCALAR_ENTRY(id_val, access_val, scale_idx, offset_val, check, bound)                      \
-    {(id_val), (access_val), (scale_idx), FIELD_RULE((check), (bound)), (uint16_t)(offset_val)}
-#define SPEC(macro_call, check, bound) SCALAR_ENTRY(macro_call, check, bound)
+#define RO_F(id, field, scale, check)                                                              \
+    {(id),                                                                                         \
+     0U,                                                                                           \
+     SCALE_INDEX(scale),                                                                           \
+     FIELD_RULE((check), FIELD_BOUND_NONE),                                                        \
+     (uint16_t)offsetof(MotorConfiguration, field)}
+#define RW_F(id, field, scale, check, bound)                                                       \
+    {(id),                                                                                         \
+     1U,                                                                                           \
+     SCALE_INDEX(scale),                                                                           \
+     FIELD_RULE((check), (bound)),                                                                 \
+     (uint16_t)offsetof(MotorConfiguration, field)}
 
 static const ScalarField s_fields[] = {
-    SPEC(WRITE_FIELD(1U, application.speed_limit_rad_s, 1000U),
-         FIELD_CHECK_POSITIVE,
-         FIELD_BOUND_NONE),
-    SPEC(WRITE_FIELD(2U, application.current_limit_a, 1000U),
-         FIELD_CHECK_POSITIVE,
-         FIELD_BOUND_NONE),
-    SPEC(READ_FIELD(6U, model.motor_flux_wb, 1000000000U), FIELD_CHECK_POSITIVE, FIELD_BOUND_NONE),
-    SPEC(READ_FIELD(7U, model.motor_phase_resistance_ohm, 1000000U),
-         FIELD_CHECK_POSITIVE,
-         FIELD_BOUND_NONE),
-    SPEC(READ_FIELD(8U, model.motor_d_inductance_h, 1000000000U),
-         FIELD_CHECK_POSITIVE,
-         FIELD_BOUND_NONE),
-    SPEC(READ_FIELD(9U, model.motor_q_inductance_h, 1000000000U),
-         FIELD_CHECK_POSITIVE,
-         FIELD_BOUND_NONE),
-    SPEC(WRITE_FIELD(11U, model.id_kp, 1000U), FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_PI_KP),
-    SPEC(WRITE_FIELD(12U, model.id_ki, 1000U), FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_CURRENT_KI),
-    SPEC(WRITE_FIELD(13U, model.iq_kp, 1000U), FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_PI_KP),
-    SPEC(WRITE_FIELD(14U, model.iq_ki, 1000U), FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_CURRENT_KI),
-    SPEC(WRITE_FIELD(16U, application.speed_kp, 1000000U),
-         FIELD_CHECK_NONNEGATIVE,
-         FIELD_BOUND_PI_KP),
-    SPEC(WRITE_FIELD(17U, application.speed_ki, 1000000U),
-         FIELD_CHECK_NONNEGATIVE,
-         FIELD_BOUND_SPEED_KI),
-    SPEC(WRITE_FIELD(19U, application.speed_acceleration_rad_s2, 1000U),
-         FIELD_CHECK_POSITIVE,
-         FIELD_BOUND_NONE),
-    SPEC(WRITE_FIELD(20U, application.speed_deceleration_rad_s2, 1000U),
-         FIELD_CHECK_POSITIVE,
-         FIELD_BOUND_NONE),
-    SPEC(WRITE_FIELD(21U, application.cascade_position_kp, 1000000U),
+    RW_F(1U, application.speed_limit_rad_s, 1000U, FIELD_CHECK_POSITIVE, FIELD_BOUND_SPEED),
+    RW_F(2U, application.current_limit_a, 1000U, FIELD_CHECK_POSITIVE, FIELD_BOUND_CURRENT),
+    RO_F(6U, model.motor_flux_wb, 1000000000U, FIELD_CHECK_POSITIVE),
+    RO_F(7U, model.motor_phase_resistance_ohm, 1000000U, FIELD_CHECK_POSITIVE),
+    RO_F(8U, model.motor_d_inductance_h, 1000000000U, FIELD_CHECK_POSITIVE),
+    RO_F(9U, model.motor_q_inductance_h, 1000000000U, FIELD_CHECK_POSITIVE),
+    RW_F(11U, model.id_kp, 1000U, FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_PI_KP),
+    RW_F(12U, model.id_ki, 1000U, FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_CURRENT_KI),
+    RW_F(13U, model.iq_kp, 1000U, FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_PI_KP),
+    RW_F(14U, model.iq_ki, 1000U, FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_CURRENT_KI),
+    RW_F(16U, application.speed_kp, 1000000U, FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_PI_KP),
+    RW_F(17U, application.speed_ki, 1000000U, FIELD_CHECK_NONNEGATIVE, FIELD_BOUND_SPEED_KI),
+    RW_F(
+        19U, application.speed_acceleration_rad_s2, 1000U, FIELD_CHECK_POSITIVE, FIELD_BOUND_ACCEL),
+    RW_F(
+        20U, application.speed_deceleration_rad_s2, 1000U, FIELD_CHECK_POSITIVE, FIELD_BOUND_DECEL),
+    RW_F(21U, application.cascade_position_kp, 1000000U, FIELD_CHECK_NONE, FIELD_BOUND_POS_KP),
+    RW_F(22U, application.cascade_position_kd, 1000000U, FIELD_CHECK_NONE, FIELD_BOUND_POS_KD),
+    RW_F(23U,
+         application.position_maximum_speed_rad_s,
+         1000U,
          FIELD_CHECK_NONE,
-         FIELD_BOUND_POS_KP),
-    SPEC(WRITE_FIELD(22U, application.cascade_position_kd, 1000000U),
+         FIELD_BOUND_POS_SPEED),
+    RW_F(24U, application.position_acceleration_rad_s2, 1000U, FIELD_CHECK_NONE, FIELD_BOUND_ACCEL),
+    RW_F(25U, application.position_deceleration_rad_s2, 1000U, FIELD_CHECK_NONE, FIELD_BOUND_DECEL),
+    RO_F(26U, application.position_error_window_rad, 1000U, FIELD_CHECK_NONE),
+    RO_F(0x44U, device.phase_a_offset_counts, 1000U, FIELD_CHECK_NONE),
+    RO_F(0x45U, device.phase_b_offset_counts, 1000U, FIELD_CHECK_NONE),
+    RO_F(0x46U, device.phase_c_offset_counts, 1000U, FIELD_CHECK_NONE),
+    RW_F(0x69U,
+         application.speed_feedforward.gain_a_per_rad_s2,
+         1000000U,
          FIELD_CHECK_NONE,
-         FIELD_BOUND_POS_KD),
-    SPEC(WRITE_FIELD(23U, application.position_maximum_speed_rad_s, 1000U),
+         FIELD_BOUND_FF),
+    RW_F(0x6AU,
+         application.speed_feedforward.acceleration_limit_rad_s2,
+         1000U,
          FIELD_CHECK_NONE,
-         FIELD_BOUND_NONE),
-    SPEC(WRITE_FIELD(24U, application.position_acceleration_rad_s2, 1000U),
+         FIELD_BOUND_FF),
+    RW_F(0x6BU,
+         application.speed_feedforward.jerk_limit_rad_s3,
+         1000U,
          FIELD_CHECK_NONE,
-         FIELD_BOUND_NONE),
-    SPEC(WRITE_FIELD(25U, application.position_deceleration_rad_s2, 1000U),
+         FIELD_BOUND_FF),
+    RW_F(0x6CU,
+         application.speed_feedforward.current_limit_a,
+         1000U,
          FIELD_CHECK_NONE,
-         FIELD_BOUND_NONE),
-    SPEC(READ_FIELD(26U, application.position_error_window_rad, 1000U),
-         FIELD_CHECK_NONE,
-         FIELD_BOUND_NONE),
-    SPEC(CAL_FIELD(0x44U, device.phase_a_offset_counts, 1000U), FIELD_CHECK_NONE, FIELD_BOUND_NONE),
-    SPEC(CAL_FIELD(0x45U, device.phase_b_offset_counts, 1000U), FIELD_CHECK_NONE, FIELD_BOUND_NONE),
-    SPEC(CAL_FIELD(0x46U, device.phase_c_offset_counts, 1000U), FIELD_CHECK_NONE, FIELD_BOUND_NONE),
-    SPEC(WRITE_FIELD(0x69U, application.speed_feedforward.gain_a_per_rad_s2, 1000000U),
-         FIELD_CHECK_NONE,
-         FIELD_BOUND_NONE),
-    SPEC(WRITE_FIELD(0x6AU, application.speed_feedforward.acceleration_limit_rad_s2, 1000U),
-         FIELD_CHECK_NONE,
-         FIELD_BOUND_NONE),
-    SPEC(WRITE_FIELD(0x6BU, application.speed_feedforward.jerk_limit_rad_s3, 1000U),
-         FIELD_CHECK_NONE,
-         FIELD_BOUND_NONE),
-    SPEC(WRITE_FIELD(0x6CU, application.speed_feedforward.current_limit_a, 1000U),
-         FIELD_CHECK_NONE,
-         FIELD_BOUND_NONE),
+         FIELD_BOUND_FF),
 };
 
 bool ParameterValue_ConfigurationValid(const MotorConfiguration *configuration)
@@ -155,155 +144,102 @@ bool ParameterValue_ConfigurationValid(const MotorConfiguration *configuration)
     return true;
 }
 
-/* 返回的描述符属于只读常量表，不含可变控制对象地址。 */
 static const ScalarField *find_field(uint8_t id)
 {
-    for (unsigned index = 0U; index < sizeof(s_fields) / sizeof(s_fields[0]); ++index)
+    for (unsigned i = 0U; i < sizeof(s_fields) / sizeof(s_fields[0]); ++i)
     {
-        if (s_fields[index].id == id)
+        if (s_fields[i].id == id)
         {
-            return &s_fields[index];
+            return &s_fields[i];
         }
     }
     return NULL;
 }
 
-/* 参数端点只接受精确半值；遥测编码另保留最小值作为无效哨兵。 */
 static ParameterStatus encode_float(float value, uint32_t scale, uint32_t *raw)
 {
-    ScaledInteger rounded;
-    if (!ScaledInteger_Round(value, scale, &rounded))
+    float s = value * (float)scale;
+    if (!isfinite(s) || fabsf(s) >= 2147483648.0f)
     {
         return PARAMETER_OUT_OF_RANGE;
     }
-    uint32_t limit = rounded.negative ? 0x80000000U : 0x7fffffffU;
-    if (rounded.magnitude > limit || (rounded.magnitude == limit && !rounded.exact_half))
-    {
-        return PARAMETER_OUT_OF_RANGE;
-    }
-    *raw = rounded.negative ? 0U - rounded.magnitude : rounded.magnitude;
+    *raw = (uint32_t)Math_RoundInt(s);
     return PARAMETER_OK;
 }
 
-static ParameterStatus read_discrete_parameter(const MotorConfiguration *configuration,
-                                               uint32_t revision,
-                                               uint8_t parameter_id,
-                                               ParameterValue *candidate)
+ParameterStatus ParameterValue_Read(const MotorConfiguration *configuration,
+                                    uint8_t parameter_id,
+                                    uint8_t *value_type,
+                                    uint32_t *raw_value)
 {
+    if (configuration == NULL || value_type == NULL || raw_value == NULL)
+    {
+        return PARAMETER_BAD_FIELD;
+    }
+    const ScalarField *field = find_field(parameter_id);
+    if (field != NULL)
+    {
+        float si;
+        memcpy(&si, (const uint8_t *)configuration + field->offset, sizeof(si));
+        *value_type = PARAMETER_VALUE_I32;
+        return encode_float(si, s_scales[field->scale_index], raw_value);
+    }
+    *value_type = PARAMETER_VALUE_U32;
     switch (parameter_id)
     {
-    case 0U:
-        candidate->raw_value = revision;
-        break;
     case 3U:
-        candidate->raw_value = configuration->device.node_id;
-        break;
+        *raw_value = configuration->device.node_id;
+        return PARAMETER_OK;
     case 4U:
-        candidate->raw_value = 1U;
-        break;
+        *raw_value = 1U;
+        return PARAMETER_OK;
     case 5U:
         if (configuration->model.motor_pole_pairs <= 0)
         {
             return PARAMETER_OUT_OF_RANGE;
         }
-        candidate->raw_value = (uint32_t)configuration->model.motor_pole_pairs;
-        break;
+        *raw_value = (uint32_t)configuration->model.motor_pole_pairs;
+        return PARAMETER_OK;
     case 10U:
-        candidate->value_type = PARAMETER_VALUE_I32;
-        if (encode_float((configuration->model.motor_d_inductance_h +
-                          configuration->model.motor_q_inductance_h) *
-                             0.5f,
-                         1000000000.0f,
-                         &candidate->raw_value) != PARAMETER_OK)
-        {
-            return PARAMETER_OUT_OF_RANGE;
-        }
-        break;
+        *value_type = PARAMETER_VALUE_I32;
+        return encode_float((configuration->model.motor_d_inductance_h +
+                             configuration->model.motor_q_inductance_h) *
+                                0.5f,
+                            1000000000U,
+                            raw_value);
     case 0x40U:
-        candidate->raw_value = configuration->device.encoder.electrical_zero_q15;
-        break;
+        *raw_value = configuration->device.encoder.electrical_zero_q15;
+        return PARAMETER_OK;
     case 0x41U:
-        candidate->raw_value = configuration->device.encoder.mechanical_zero_q15;
-        break;
+        *raw_value = configuration->device.encoder.mechanical_zero_q15;
+        return PARAMETER_OK;
     case 0x42U:
-        candidate->raw_value = configuration->device.encoder.reverse;
-        break;
+        *raw_value = configuration->device.encoder.reverse;
+        return PARAMETER_OK;
     case 0x43U:
-        /* 参数目录定义的是完整有效布尔值，不能把部分标志 0x01 解释为有效。 */
-        candidate->raw_value =
+        *raw_value =
             (configuration->device.encoder.calib_flag & ENC_CALIB_ALL) == ENC_CALIB_ALL ? 1U : 0U;
-        break;
+        return PARAMETER_OK;
     case 0x4CU:
-        candidate->raw_value = CURRENT_SENSE_SHUNT_MILLIOHM;
-        break;
+        *raw_value = CURRENT_SENSE_SHUNT_MILLIOHM;
+        return PARAMETER_OK;
     case 0x4DU:
-        candidate->raw_value = configuration->configuration_confirmed ? 1U : 0U;
-        candidate->access |= PARAMETER_ACCESS_WRITE_IDLE;
-        break;
-#if BSP_ENABLED_CAN_BITRATE_CONFIG
-    case 0x71U:
-        candidate->raw_value = CanBitrate_Value(configuration->device.can_bitrate_profile);
-        candidate->access |= PARAMETER_ACCESS_WRITE_IDLE;
-        break;
-#endif
+        *raw_value = configuration->configuration_confirmed ? 1U : 0U;
+        return PARAMETER_OK;
     case 0x4EU:
-        candidate->raw_value = (uint32_t)configuration->configuration_source;
-        break;
+        *raw_value = (uint32_t)configuration->configuration_source;
+        return PARAMETER_OK;
     case 0x68U:
-        candidate->raw_value = configuration->application.speed_feedforward.enabled ? 1U : 0U;
-        candidate->access |= PARAMETER_ACCESS_WRITE_IDLE;
-        break;
+        *raw_value = configuration->application.speed_feedforward.enabled ? 1U : 0U;
+        return PARAMETER_OK;
+#if BSP_ENABLED_CAN_BITRATE_CONFIG
+    case CAN_BITRATE_PARAMETER_ID:
+        *raw_value = CanBitrate_Value(configuration->device.can_bitrate_profile);
+        return PARAMETER_OK;
+#endif
     default:
         return PARAMETER_UNSUPPORTED;
     }
-    if (parameter_id >= 0x40U && parameter_id <= 0x4BU)
-    {
-        candidate->access |= PARAMETER_ACCESS_CALIBRATION;
-    }
-    return PARAMETER_OK;
-}
-
-ParameterStatus ParameterValue_Read(const MotorConfiguration *configuration,
-                                    uint32_t revision,
-                                    uint8_t parameter_id,
-                                    ParameterValue *value)
-{
-    if (value == NULL)
-    {
-        return PARAMETER_INVALID_ARGUMENT;
-    }
-    *value = (ParameterValue){0};
-    if (configuration == NULL)
-    {
-        return PARAMETER_INVALID_ARGUMENT;
-    }
-    ParameterValue candidate = {
-        parameter_id, PARAMETER_VALUE_U32, PARAMETER_ACCESS_READ, 0U, revision, 0U};
-    const ScalarField *field = find_field(parameter_id);
-    if (field != NULL)
-    {
-        float si_value;
-        memcpy(&si_value, (const uint8_t *)configuration + field->offset, sizeof(si_value));
-        ParameterStatus status =
-            encode_float(si_value, s_scales[field->scale_index], &candidate.raw_value);
-        if (status != PARAMETER_OK)
-        {
-            return status;
-        }
-        candidate.value_type = PARAMETER_VALUE_I32;
-        candidate.access = field->access;
-    }
-    else
-    {
-        ParameterStatus status =
-            read_discrete_parameter(configuration, revision, parameter_id, &candidate);
-        if (status != PARAMETER_OK)
-        {
-            return status;
-        }
-    }
-    *value = candidate;
-    return PARAMETER_OK;
 }
 
 static float speed_ceiling(const MotorConfiguration *configuration)
@@ -320,121 +256,80 @@ static float speed_ceiling(const MotorConfiguration *configuration)
     return limit;
 }
 
-static bool decode_scalar(const MotorConfiguration *configuration,
-                          const ScalarField *field,
-                          uint32_t raw,
-                          float *value)
+ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
+                                     uint8_t parameter_id,
+                                     uint8_t value_type,
+                                     uint32_t raw_value)
 {
-    uint32_t scale = s_scales[field->scale_index];
-    int32_t signed_raw;
-    memcpy(&signed_raw, &raw, sizeof(signed_raw));
-    *value = (float)signed_raw / (float)scale;
-    if (field->id != 19U && field->id != 20U && field->id != 24U && field->id != 25U)
+    if (configuration == NULL)
     {
-        return true;
+        return PARAMETER_BAD_FIELD;
     }
-
-    float maximum = PARAM_APP_POSITION_ACCEL_MAX_RAD_S2;
-    if (configuration->preset != NULL)
+    if ((BSP_ENABLED_CAN_BITRATE_CONFIG && parameter_id == CAN_BITRATE_PARAMETER_ID) ||
+        parameter_id == 0x4DU || parameter_id == 0x68U)
     {
-        maximum = field->id == 19U || field->id == 24U
-                      ? configuration->preset->control.acceleration_rad_s2
-                      : configuration->preset->control.deceleration_rad_s2;
-    }
-    uint32_t encoded_maximum;
-    if (signed_raw <= 0 || maximum <= 0.0f ||
-        encode_float(maximum, scale, &encoded_maximum) != PARAMETER_OK || raw > encoded_maximum)
-    {
-        return false;
-    }
-    if (*value > maximum)
-    {
-        /* 产品上限向上舍入时，仅读回的那一档映射到原始物理上限。 */
-        *value = maximum;
-    }
-    return true;
-}
-
-bool ParameterValue_MatchesRequest(const MotorConfiguration *configuration,
-                                   const ParameterWriteRequest *request)
-{
-    if (request->parameter_id == CAN_BITRATE_PARAMETER_ID)
-    {
-        return BSP_ENABLED_CAN_BITRATE_CONFIG && request->value_type == PARAMETER_VALUE_U32 &&
-               request->raw_value == CanBitrate_Value(configuration->device.can_bitrate_profile);
-    }
-    if (request->parameter_id == 0x4DU || request->parameter_id == 0x68U)
-    {
-        bool active = request->parameter_id == 0x4DU
-                          ? configuration->configuration_confirmed
-                          : configuration->application.speed_feedforward.enabled;
-        return request->value_type == PARAMETER_VALUE_U32 && request->raw_value <= 1U &&
-               active == (request->raw_value == 1U);
-    }
-    const ScalarField *field = find_field(request->parameter_id);
-    if (field == NULL || request->value_type != PARAMETER_VALUE_I32)
-    {
-        return false;
-    }
-    float current, decoded;
-    memcpy(&current, (const uint8_t *)configuration + field->offset, sizeof(current));
-    return decode_scalar(configuration, field, request->raw_value, &decoded) && current == decoded;
-}
-
-static bool is_read_only_parameter_id(uint8_t id)
-{
-    static const uint8_t s_read_only_ids[] = {
-        0U, 3U, 4U, 5U, 10U, 0x40U, 0x41U, 0x42U, 0x43U, 0x4BU, 0x4CU, 0x4EU, 0x4FU, 0x50U, 0x51U};
-    return memchr(s_read_only_ids, id, sizeof(s_read_only_ids)) != NULL;
-}
-
-static ParameterStatus apply_discrete_parameter(MotorConfiguration *configuration,
-                                                const ParameterWriteRequest *request)
-{
-    uint8_t id = request->parameter_id;
-    if (request->value_type != PARAMETER_VALUE_U32)
-    {
-        return PARAMETER_BAD_TYPE;
-    }
-    if (BSP_ENABLED_CAN_BITRATE_CONFIG && id == CAN_BITRATE_PARAMETER_ID)
-    {
-        uint8_t profile = CanBitrate_Profile(request->raw_value);
-        if (profile == UINT8_MAX)
+        if (value_type != PARAMETER_VALUE_U32)
+        {
+            return PARAMETER_BAD_FIELD;
+        }
+#if BSP_ENABLED_CAN_BITRATE_CONFIG
+        if (parameter_id == CAN_BITRATE_PARAMETER_ID)
+        {
+            uint8_t profile = CanBitrate_Profile(raw_value);
+            if (profile == UINT8_MAX)
+            {
+                return PARAMETER_OUT_OF_RANGE;
+            }
+            configuration->device.can_bitrate_profile = profile;
+            return PARAMETER_OK;
+        }
+#endif
+        bool enable = raw_value == 1U;
+        bool valid = parameter_id == 0x4DU
+                         ? (!enable || ParameterValue_ConfigurationValid(configuration))
+                         : SpeedFeedforward_IsValid(&configuration->application.speed_feedforward);
+        if (raw_value > 1U || !valid)
         {
             return PARAMETER_OUT_OF_RANGE;
         }
-        configuration->device.can_bitrate_profile = profile;
+        if (parameter_id == 0x4DU)
+        {
+            configuration->configuration_confirmed = enable;
+            configuration->configuration_source = MOTOR_CONFIGURATION_ACTIVE;
+        }
+        else
+        {
+            configuration->application.speed_feedforward.enabled = enable;
+        }
         return PARAMETER_OK;
     }
-    bool enable = request->raw_value == 1U;
-    bool valid = id == 0x4DU
-                     ? (!enable || ParameterValue_ConfigurationValid(configuration))
-                     : SpeedFeedforward_IsValid(&configuration->application.speed_feedforward);
-    if (request->raw_value > 1U || !valid)
+    const ScalarField *field = find_field(parameter_id);
+    if (field == NULL)
     {
-        return PARAMETER_OUT_OF_RANGE;
+        uint8_t dummy_type;
+        uint32_t dummy_value;
+        return ParameterValue_Read(configuration, parameter_id, &dummy_type, &dummy_value) ==
+                       PARAMETER_OK
+                   ? PARAMETER_DENIED
+                   : PARAMETER_UNSUPPORTED;
     }
-    if (id == 0x4DU)
+    if (!field->writable)
     {
-        configuration->configuration_confirmed = enable;
-        configuration->configuration_source = MOTOR_CONFIGURATION_ACTIVE;
+        return PARAMETER_DENIED;
     }
-    else
+    if (value_type != PARAMETER_VALUE_I32)
     {
-        configuration->application.speed_feedforward.enabled = enable;
+        return PARAMETER_BAD_FIELD;
     }
-    return PARAMETER_OK;
-}
-
-static ParameterStatus
-apply_scalar_parameter(MotorConfiguration *configuration, const ScalarField *field, float si_value)
-{
-    uint8_t id = field->id;
-    if (id >= 0x69U && id <= 0x6CU)
+    int32_t signed_raw;
+    memcpy(&signed_raw, &raw_value, sizeof(signed_raw));
+    float si = (float)signed_raw / (float)s_scales[field->scale_index];
+    uint8_t bound = field->rule >> 4U;
+    if (bound == FIELD_BOUND_FF)
     {
         SpeedFeedforwardConfig candidate = configuration->application.speed_feedforward;
-        size_t offset = field->offset - offsetof(MotorConfiguration, application.speed_feedforward);
-        memcpy((uint8_t *)&candidate + offset, &si_value, sizeof(si_value));
+        size_t off = field->offset - offsetof(MotorConfiguration, application.speed_feedforward);
+        memcpy((uint8_t *)&candidate + off, &si, sizeof(si));
         if (!SpeedFeedforward_IsValid(&candidate))
         {
             return PARAMETER_OUT_OF_RANGE;
@@ -442,99 +337,64 @@ apply_scalar_parameter(MotorConfiguration *configuration, const ScalarField *fie
         configuration->application.speed_feedforward = candidate;
         return PARAMETER_OK;
     }
-    uint8_t bound = field->rule >> 4U;
-    if (bound != FIELD_BOUND_NONE)
+    float hi = 0.0f;
+    bool strict_pos = true;
+    switch (bound)
     {
-        if (si_value < 0.0f || si_value > s_gain_max[bound])
+    case FIELD_BOUND_PI_KP:
+    case FIELD_BOUND_CURRENT_KI:
+    case FIELD_BOUND_SPEED_KI:
+    case FIELD_BOUND_POS_KP:
+    case FIELD_BOUND_POS_KD:
+        hi = s_gain_max[bound];
+        strict_pos = false;
+        break;
+    case FIELD_BOUND_ACCEL:
+    case FIELD_BOUND_DECEL:
+        hi = configuration->preset == NULL
+                 ? PARAM_APP_POSITION_ACCEL_MAX_RAD_S2
+                 : (bound == FIELD_BOUND_ACCEL
+                        ? configuration->preset->control->acceleration_rad_s2
+                        : configuration->preset->control->deceleration_rad_s2);
+        if (signed_raw <= 0 || hi <= 0.0f || signed_raw > Math_RoundInt(hi * 1000.0f))
         {
             return PARAMETER_OUT_OF_RANGE;
         }
-        memcpy((uint8_t *)configuration + field->offset, &si_value, sizeof(si_value));
-        return PARAMETER_OK;
-    }
-    switch (id)
-    {
-    case 19U:
-    case 20U:
-    case 24U:
-    case 25U:
-        memcpy((uint8_t *)configuration + field->offset, &si_value, sizeof(si_value));
-        return PARAMETER_OK;
-    case 1U:
-        if (si_value <= 0.0f || si_value > speed_ceiling(configuration))
+        si = fminf(si, hi);
+        break;
+    case FIELD_BOUND_SPEED:
+        hi = speed_ceiling(configuration);
+        break;
+    case FIELD_BOUND_CURRENT:
+        hi = CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A;
+        if (configuration->preset != NULL)
         {
-            return PARAMETER_OUT_OF_RANGE;
+            hi = fminf(hi, configuration->preset->control->maximum_current_a);
         }
-        configuration->application.speed_limit_rad_s = si_value;
-        configuration->application.position_maximum_speed_rad_s =
-            fminf(configuration->application.position_maximum_speed_rad_s, si_value);
-        return PARAMETER_OK;
-    case 2U:
-    {
-        float limit = CURRENT_SENSE_PROFILE_COMMAND_LIMIT_MAX_A;
-        if (configuration->application.axis_profile.magic == MOTOR_AXIS_PROFILE_NUMERIC_MAGIC)
+        break;
+    case FIELD_BOUND_POS_SPEED:
+        hi = fminf(configuration->application.speed_limit_rad_s, speed_ceiling(configuration));
+        if (configuration->application.axis_profile.magic != 0U)
         {
-            MotorJointControlConfig config;
-            if (!MotorAxisProfile_Resolve(&configuration->application.axis_profile, &config))
-            {
-                return PARAMETER_OUT_OF_RANGE;
-            }
-            limit = fminf(limit, config.maximum_current_a);
+            hi = fminf(hi, configuration->application.axis_profile.maximum_speed_rad_s);
         }
-        if (si_value <= 0.0f || si_value > limit)
+        if (configuration->preset == NULL)
         {
-            return PARAMETER_OUT_OF_RANGE;
+            hi = fminf(hi, PARAM_APP_POSITION_RESTORE_SPEED_MAX_RAD_S);
         }
-        configuration->application.current_limit_a = si_value;
-        return PARAMETER_OK;
-    }
-    case 23U:
-        if (si_value <= 0.0f || si_value > configuration->application.speed_limit_rad_s ||
-            si_value > speed_ceiling(configuration) ||
-            (configuration->application.axis_profile.magic != 0U &&
-             si_value > configuration->application.axis_profile.maximum_speed_rad_s) ||
-            (configuration->preset == NULL &&
-             si_value > PARAM_APP_POSITION_RESTORE_SPEED_MAX_RAD_S))
-        {
-            return PARAMETER_OUT_OF_RANGE;
-        }
-        configuration->application.position_maximum_speed_rad_s = si_value;
-        return PARAMETER_OK;
+        break;
     default:
-        return PARAMETER_READ_ONLY;
+        return PARAMETER_DENIED;
     }
-}
-
-ParameterStatus ParameterValue_Apply(MotorConfiguration *configuration,
-                                     const ParameterWriteRequest *request)
-{
-    if (configuration == NULL || request == NULL)
-    {
-        return PARAMETER_INVALID_ARGUMENT;
-    }
-    uint8_t id = request->parameter_id;
-    if ((BSP_ENABLED_CAN_BITRATE_CONFIG && id == CAN_BITRATE_PARAMETER_ID) || id == 0x4DU ||
-        id == 0x68U)
-    {
-        return apply_discrete_parameter(configuration, request);
-    }
-    const ScalarField *field = find_field(id);
-    if (field == NULL)
-    {
-        return is_read_only_parameter_id(id) ? PARAMETER_READ_ONLY : PARAMETER_UNSUPPORTED;
-    }
-    if ((field->access & PARAMETER_ACCESS_WRITE_IDLE) == 0U)
-    {
-        return PARAMETER_READ_ONLY;
-    }
-    if (request->value_type != PARAMETER_VALUE_I32)
-    {
-        return PARAMETER_BAD_TYPE;
-    }
-    float si_value;
-    if (!decode_scalar(configuration, field, request->raw_value, &si_value))
+    if ((strict_pos ? si <= 0.0f : si < 0.0f) || si > hi)
     {
         return PARAMETER_OUT_OF_RANGE;
     }
-    return apply_scalar_parameter(configuration, field, si_value);
+    memcpy((uint8_t *)configuration + field->offset, &si, sizeof(si));
+    if (bound == FIELD_BOUND_SPEED)
+    {
+        configuration->application.position_maximum_speed_rad_s =
+            fminf(configuration->application.position_maximum_speed_rad_s, si);
+    }
+    return PARAMETER_OK;
 }

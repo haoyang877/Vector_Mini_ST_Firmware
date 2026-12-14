@@ -21,9 +21,9 @@ flowchart TD
 
 | 产品/目录 | 所有者与职责 |
 | --- | --- |
-| `firmware/app` | 顶层 `AppContext` 组装、`app_loader`、`app_rtt`；下分三个单向受控子域：`axis/`（`MotorAxis`、前台参数维护、五态状态机与标定发布，零依赖协议与产测）、`protocol/`（协议与型号配置适配）、`diagnostics/`（可选产线硬件检测） |
-| `firmware/motor` | 控制律、传感器反馈、观测器、标定和保护算法 |
-| `firmware/communication` | 值类型头（`yg_protocol_types.h`）与端点契约（`yg_protocol.h`）分离，负责帧、队列、校验、游标编解码及电机/服务/引导命令处理 |
+| `firmware/app` | 顶层 `AppContext` 组装、`app_loader`、`app_rtt`（AT32 正式镜像默认关闭）；下分三个单向受控子域：`axis/`（`MotorAxis`、前台参数维护、单文件五态状态机与标定发布，零依赖协议与产测）、`protocol/`（统一精简协议 `app_protocol`）、`diagnostics/`（可选单文件产线硬件检测） |
+| `firmware/motor` | 控制律（含 O(1) 实时 `position_otg` 与四段位置级联）、传感器反馈、观测器、标定和保护算法 |
+| `firmware/communication` | 值类型头（`yg_protocol_types.h`）与端点契约（`yg_protocol.h`）分离，负责 CAN-FD 帧、队列、校验、设备信息/引导命令与单一应用分发钩子 |
 | `firmware/parameters`、`config` | 默认值、校验、记录转换、板型及电机输入 |
 | `firmware/platform/bsp` | 统一公共接口及各MCU真实硬件操作 |
 | `loader` | 独立启动、下载、校验、激活和端口；不链接到APP |
@@ -36,7 +36,7 @@ flowchart TD
 各板main静态持有一个AppContext，顺序为 `Bsp_Init → App_Init → Bsp_Start → App_Start`，
 前台持续调用App_Process。中断开放前完成对象和回调绑定。
 ADC快拍执行采样、控制或标定；独立监督处理状态和慢任务；AT32可由有效快拍分频请求PendSV外环。
-前台负责通信、位置段表构建、关相后的参数保存及升级交接。
+前台负责通信、关相后的参数保存及升级交接；位置轨迹由外环 O(1) 实时推进，无需前台建表。
 频率与板级触发由配置定义，详细时序见[采样](sampling_chain_v1.md)。
 
 ## 对象、状态与并发
@@ -61,7 +61,7 @@ AppLoader拥有停机交接票据、截止时间和镜像确认条件。
 检测结果和事务身份独立保存；消费者须遵循占用状态，不缓存已被下一阶段覆盖的视图。
 AT32 APP的代码/数据/栈预算由链接输入约束；邮箱地址与大小服从shared目标及Loader ABI。
 双板 APP 均通过静态调用图核算最坏三级中断嵌套栈预算，前台协议缓冲与外环工作槽由所属对象独占以消除大结构体压栈；
-冷路径（参数、协议、前台与外环规划）与 20 kHz 快环分离优化，参数默认值/标量/schema14 共享单事实源描述符表。
+AT32F456 正式镜像采用 AC6 (`armclang -Oz` + MicroLIB)，仅 6 个 20 kHz FOC 热路径源码保持 `-O2` 并放入 `ER_FAST` SRAM；参数默认值、标量目录与 schema14 / OEN3 保持对已标定 Flash 记录的二进制兼容。
 资源上限与运行栈水位是不同约束，源码布局不证明最坏嵌套栈已经测得。
 
 ## 硬件与控制边界

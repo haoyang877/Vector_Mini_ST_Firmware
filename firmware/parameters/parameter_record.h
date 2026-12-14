@@ -105,14 +105,6 @@ typedef struct
 } MotorAxisRecord;
 
 /**
- * @brief 从当前schema14/OEN3规范字节计算坐标指纹v1。
- * @param record 已校验或由 ParameterRecord_Upload/Store 生成的整轴记录。
- * @return 编码器零位/方向/LUT、Hall系数/LUT及输出安装关系的CRC32。
- * @note 不含PI、电流零偏和RAM修订号；跨重启相同坐标得到相同值。
- */
-uint32_t ParameterRecord_CoordinateCrc(const MotorAxisRecord *record);
-
-/**
  * @brief 编码输出轴标定扩展，绑定同次保存的电机及 Hall 参数。
  * @param record 已完成基础参数编码的整轴记录。
  * @param encoder 输出轴标定结果与零位。

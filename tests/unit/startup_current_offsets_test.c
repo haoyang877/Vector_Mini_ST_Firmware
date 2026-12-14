@@ -95,10 +95,11 @@ MotorCalibrationType MotorStateMachine_GetCalibrationType(const MotorStateMachin
                                                                : MOTOR_CALIBRATION_NONE;
 }
 
-void MotorStateMachine_ReadOuterInputs(MotorStateMachine *machine, MotorOuterWork *work)
+bool MotorStateMachine_BeginOuterTick(const MotorStateMachine *machine, uint32_t *epoch_out)
 {
     (void)machine;
-    work->allowed = false;
+    *epoch_out = 0U;
+    return false;
 }
 void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
                              const MotorConfiguration *config,
@@ -113,10 +114,11 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
     (void)encoder;
     assert(false);
 }
-void MotorStateMachine_CommitOuterResult(MotorStateMachine *machine, const MotorOuterWork *work)
+void MotorStateMachine_FinishOuterTick(MotorStateMachine *machine, bool allowed, uint32_t epoch)
 {
     (void)machine;
-    (void)work;
+    (void)allowed;
+    (void)epoch;
 }
 
 void Encoder_UpdateSlowEstimate(EncoderState *encoder)

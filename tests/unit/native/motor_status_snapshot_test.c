@@ -1,162 +1,135 @@
-/* 验证整帧状态重试和目标坐标直接读取各自的行为。 */
+/* 验证精简临界区反馈快照、温度/输出鲜活检查与目标坐标读取。 */
 #include <assert.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
-#include <math.h>
-#include "motor_state_machine.h"
+#include "app_protocol.h"
 #include "bsp_system.h"
-static MotorControlState motor;
-static FocState foc;
-static EncoderState encoder;
-static MotorOutputTelemetry s_output;
+#include "control_math.h"
+#include "motor_axis.h"
+#include "motor_state_machine.h"
+
+static MotorAxis s_axis;
+static ProtocolEndpoint s_endpoint = {.node_id = 7U};
+static AppProtocol s_adapter = {.axis = &s_axis, .endpoint = &s_endpoint};
 static uint32_t s_now_ms;
-static unsigned s_fast_on_clock_read, s_outer_on_clock_read, s_supervisor_on_clock_read;
-static MotorTemperatureTelemetry s_ntc;
-static MotorStateMachine machine = {.drive = {.motor = &motor,
-                                              .foc = &foc,
-                                              .rotor_encoder = &encoder,
-                                              .output = &s_output,
-                                              .motor_temperature = &s_ntc},
-                                    .state = MOTOR_STATE_IDLE,
-                                    .fast_samples_fresh = true};
-static unsigned barriers, interrupts;
-void BspSystem_MemoryBarrier(void)
+static unsigned s_critical_depth;
+
+uint32_t BspSystem_EnterCritical(void)
 {
-    if (++barriers % 3U == 0U && interrupts != 0U)
-    {
-        --interrupts;
-        ++machine.fast_sample_ticks;
-        machine.state = MOTOR_STATE_FAULT;
-        motor.control_mode = MOTOR_CONTROL_NONE;
-        motor.fault_code = MOTOR_FAULT_CALIBRATION_OVERSPEED;
-        foc.bus_voltage_filtered_v = 35.0f;
-    }
+    return ++s_critical_depth;
 }
+
+void BspSystem_ExitCritical(uint32_t mask)
+{
+    assert(mask == s_critical_depth && s_critical_depth > 0U);
+    --s_critical_depth;
+}
+
 uint32_t BspSystem_TimeMs(void)
 {
-    if (s_fast_on_clock_read != 0U)
-    {
-        --s_fast_on_clock_read;
-        ++machine.fast_sample_ticks;
-        foc.bus_current_filtered_a += 1.0f;
-    }
-    if (s_outer_on_clock_read != 0U)
-    {
-        --s_outer_on_clock_read;
-        ++machine.outer_ticks;
-        s_output.tracked_position_rad += 1.0f;
-    }
-    if (s_supervisor_on_clock_read != 0U)
-    {
-        --s_supervisor_on_clock_read;
-        ++machine.supervisor_ticks;
-        machine.fast_samples_fresh = false;
-    }
     return s_now_ms;
 }
 
 /* REAL_FUNCTIONS */
+
 int main(void)
 {
+    MotorStateMachine *sm = &s_axis.state_machine;
+    sm->drive.motor = &s_axis.motor;
+    sm->drive.foc = &s_axis.foc;
+    sm->drive.rotor_encoder = &s_axis.rotor_encoder;
+    sm->drive.output = &s_axis.output_feedback;
+    sm->drive.motor_temperature = &s_axis.motor_temperature;
+    sm->fast_samples_fresh = true;
+
+    /* 验证五种状态映射与故障覆盖为 8。 */
+    const uint8_t expected_state[] = {5U, 3U, 4U, 6U, 8U};
     for (unsigned i = 0U; i <= MOTOR_STATE_FAULT; ++i)
     {
-        machine.state = (MotorState)i;
-        motor.control_mode = MOTOR_CONTROL_SPEED;
-        motor.fault_code = MOTOR_FAULT_OVERCURRENT;
-        MotorStatus status;
-        assert(MotorStateMachine_ReadStatus(&machine, &status));
-        assert(status.state == machine.state && status.mode == MOTOR_CONTROL_SPEED &&
-               status.fault == MOTOR_FAULT_OVERCURRENT);
+        sm->state = (MotorState)i;
+        s_axis.motor.control_mode = MOTOR_CONTROL_SPEED;
+        s_axis.motor.fault_code = MOTOR_FAULT_NONE;
+        ProtocolResponse reply;
+        memset(&reply, 0, sizeof(reply));
+        write_feedback(&s_adapter, PROTOCOL_RESULT_OK, 12U, true, &reply);
+        assert(reply.length == 44U && s_critical_depth == 0U);
+        assert(reply.data[40] == 7U && reply.data[41] == expected_state[i] && reply.data[42] == 2U);
     }
-    machine.state = MOTOR_STATE_RUNNING;
-    motor.control_mode = MOTOR_CONTROL_POSITION;
-    motor.position_target_rad = 1.5f;
-    motor.position_reference_rad = 0.3f;
-    MotorStatus sample;
-    assert(MotorStateMachine_ReadStatus(&machine, &sample) &&
-           sample.position_reference_rad == 0.3f);
-    /* ADC 在慢域复制过程中抢占，不影响外环/监督数据，快域要读到中断后的值。 */
-    s_fast_on_clock_read = 3U;
-    assert(MotorStateMachine_ReadStatus(&machine, &sample));
-    assert(s_fast_on_clock_read == 2U && sample.bus_current_a == 1.0f);
-    s_fast_on_clock_read = 0U;
 
-    /* 外环、监督分别使旧慢域副本失效。第二次读取必须观察到最新数据。 */
-    s_outer_on_clock_read = 1U;
-    assert(MotorStateMachine_ReadStatus(&machine, &sample));
-    assert(sample.output.tracked_position_rad == 1.0f);
-    s_supervisor_on_clock_read = 1U;
-    assert(MotorStateMachine_ReadStatus(&machine, &sample));
-    assert(!sample.measurements_valid);
-    machine.fast_samples_fresh = true;
+    /* 任何故障都应将线路状态编码为 FAULT (8) 并透传故障位。 */
+    sm->state = MOTOR_STATE_RUNNING;
+    s_axis.motor.fault_code = MOTOR_FAULT_CALIBRATION_OVERSPEED;
+    ProtocolResponse reply;
+    write_feedback(&s_adapter, PROTOCOL_RESULT_OK, 5U, true, &reply);
+    assert(reply.data[41] == 8U);
+    assert(YgProtocol_ReadU32Le(reply.data + 4U) == MOTOR_FAULT_CALIBRATION_OVERSPEED);
 
-    motor.fault_code = MOTOR_FAULT_NONE;
-    interrupts = 2U;
-    assert(MotorStateMachine_ReadStatus(&machine, &sample));
-    assert(sample.state == MOTOR_STATE_FAULT && sample.mode == MOTOR_CONTROL_NONE &&
-           sample.fault == MOTOR_FAULT_CALIBRATION_OVERSPEED && sample.bus_voltage_v == 35.0f &&
-           isnan(sample.iq_a) && isnan(sample.position_reference_rad));
-    memset(&sample, 0x45, sizeof(sample));
-    unsigned char saved[sizeof(sample)];
-    memcpy(saved, &sample, sizeof(sample));
-    interrupts = 3U;
-    assert(!MotorStateMachine_ReadStatus(&machine, &sample));
-    assert(memcmp(saved, &sample, sizeof(sample)) == 0);
-    s_outer_on_clock_read = 3U;
-    assert(!MotorStateMachine_ReadStatus(&machine, &sample));
-    assert(memcmp(saved, &sample, sizeof(sample)) == 0);
-    s_supervisor_on_clock_read = 3U;
-    assert(!MotorStateMachine_ReadStatus(&machine, &sample));
-    assert(memcmp(saved, &sample, sizeof(sample)) == 0);
-    machine.fast_samples_fresh = true;
-
-    unsigned metadata_barriers = barriers;
-    MotorStateMachine_ReadStatusMetadata(&machine, &sample);
-    assert(sample.state == MOTOR_STATE_FAULT && sample.mode == MOTOR_CONTROL_NONE &&
-           sample.fault == MOTOR_FAULT_CALIBRATION_OVERSPEED && barriers == metadata_barriers);
-    MotorOutputCoordinates coordinates;
-    assert(!MotorStateMachine_ReadOutputCoordinates(&machine, &coordinates));
-    encoder.has_valid_sample = true;
-    encoder.mechanical_position_rad = 8.0f;
-    s_output = (MotorOutputTelemetry){.tracked_position_rad = -1.0f,
-                                      .gear_ratio = 4.0f,
-                                      .sample_ms = UINT32_MAX,
-                                      .sample_counter = 1U,
-                                      .flags = 2U,
-                                      .direction = -1};
-    s_now_ms = 9U;
-    unsigned previous_barriers = barriers;
-    s_fast_on_clock_read = 1U;
-    assert(MotorStateMachine_ReadOutputCoordinates(&machine, &coordinates));
-    assert(barriers == previous_barriers && s_fast_on_clock_read == 0U);
-    assert(coordinates.motor_position_rad == 8.0f && coordinates.output_position_rad == -1.0f);
-    assert(coordinates.gear_ratio == 4.0f && coordinates.direction == -1);
-    machine.fast_samples_fresh = false;
-    assert(!MotorStateMachine_ReadOutputCoordinates(&machine, &coordinates));
-    machine.fast_samples_fresh = true;
-    ++s_now_ms;
-    assert(!MotorStateMachine_ReadOutputCoordinates(&machine, &coordinates));
-    assert(coordinates.motor_position_rad == 8.0f);
-    /* 每次用当前时基检查源样本，包括毫秒回绕和丢采样。 */
-    s_ntc =
+    /* 运行位置模式反馈与电机轴/输出轴坐标换算。 */
+    s_axis.motor.fault_code = MOTOR_FAULT_NONE;
+    s_axis.motor.control_mode = MOTOR_CONTROL_POSITION;
+    s_axis.motor.position_reference_rad = 0.5f;
+    s_axis.motor.speed_ramped_rad_s = 2.0f;
+    s_axis.motor.iq_target_a = 1.25f;
+    s_axis.foc.bus_voltage_filtered_v = 24.5f;
+    s_axis.foc.bus_current_filtered_a = 0.75f;
+    s_axis.foc.current_dq_a.q = 1.1f;
+    s_axis.foc.voltage_dq_v.q = 3.2f;
+    s_axis.foc.voltage_dq_v.d = -0.4f;
+    s_axis.rotor_encoder.has_valid_sample = true;
+    s_axis.rotor_encoder.mechanical_position_rad = 1.0f;
+    s_axis.rotor_encoder.mechanical_velocity_continuous_rad_s = 1.5f;
+    s_axis.motor_temperature =
         (MotorTemperatureTelemetry){.celsius = 28.0f, .sample_ms = UINT32_MAX - 20U, .valid = true};
+    s_axis.output_feedback = (MotorOutputTelemetry){.tracked_position_rad = -1.0f,
+                                                    .speed_rad_s = -0.375f,
+                                                    .gear_ratio = 4.0f,
+                                                    .sample_ms = UINT32_MAX,
+                                                    .sample_counter = 1U,
+                                                    .flags = 2U,
+                                                    .direction = -1};
     s_now_ms = 9U;
-    assert(MotorStateMachine_ReadStatus(&machine, &sample));
-    assert(sample.output_age_ms == 10U && (sample.output.flags & 2U) != 0U &&
-           sample.motor_temperature_valid && sample.motor_temperature_c == 28.0f);
+    write_feedback(&s_adapter, PROTOCOL_RESULT_OK, 77U, true, &reply);
+    assert(YgProtocol_ReadU16Le(reply.data) == PROTOCOL_RESULT_OK);
+    assert(YgProtocol_ReadU16Le(reply.data + 2U) == 77U);
+    assert((int32_t)YgProtocol_ReadU32Le(reply.data + 8U) == 500);
+    assert((int32_t)YgProtocol_ReadU32Le(reply.data + 12U) == 1000);
+    assert((int32_t)YgProtocol_ReadU32Le(reply.data + 16U) == 2000);
+    assert((int32_t)YgProtocol_ReadU32Le(reply.data + 20U) == 1500);
+    uint16_t valid = YgProtocol_ReadU16Le(reply.data + 24U);
+    assert((valid & 0x0EFFU) == 0x0EFFU);
+    assert((int16_t)YgProtocol_ReadU16Le(reply.data + 26U) == 2450);
+    assert((int16_t)YgProtocol_ReadU16Le(reply.data + 34U) == 2800);
+    assert((reply.data[43] & 2U) != 0U);
+
+    /* 输出轴视角：pos_ref = -1 + (0.5 - 1.0) * (-1 / 4) = -0.875 rad。 */
+    write_feedback(&s_adapter, PROTOCOL_RESULT_OK, 78U, false, &reply);
+    assert((int32_t)YgProtocol_ReadU32Le(reply.data + 8U) == -875);
+    assert((int32_t)YgProtocol_ReadU32Le(reply.data + 12U) == -1000);
+    assert((int32_t)YgProtocol_ReadU32Le(reply.data + 16U) == -500);
+    assert((int32_t)YgProtocol_ReadU32Le(reply.data + 20U) == -375);
+
+    /* 直接输出坐标读取与时间戳超时失效。 */
+    MotorOutputCoordinates coords;
+    assert(MotorStateMachine_ReadOutputCoordinates(sm, &coords));
+    assert(coords.motor_position_rad == 1.0f && coords.output_position_rad == -1.0f);
+    assert(coords.gear_ratio == 4.0f && coords.direction == -1);
+    sm->fast_samples_fresh = false;
+    assert(!MotorStateMachine_ReadOutputCoordinates(sm, &coords));
+    sm->fast_samples_fresh = true;
+
+    /* 毫秒回绕后超时：输出超过 10ms、NTC 超过 30ms。 */
     ++s_now_ms;
-    assert(MotorStateMachine_ReadStatus(&machine, &sample));
-    assert(sample.output_age_ms == 11U && (sample.output.flags & 2U) == 0U &&
-           !sample.motor_temperature_valid && isnan(sample.motor_temperature_c));
-    s_output.sample_counter = 0U;
-    machine.fast_samples_fresh = false;
-    assert(MotorStateMachine_ReadStatus(&machine, &sample));
-    assert(!sample.measurements_valid && sample.output_age_ms == UINT32_MAX &&
-           (sample.output.flags & 3U) == 0U);
-    assert(encode_motor_state(MOTOR_STATE_CALIBRATION) == 4U);
-    assert(encode_motor_state(MOTOR_STATE_IDLE) == 5U);
-    assert(encode_motor_state(MOTOR_STATE_RUNNING) == 6U);
-    assert(encode_motor_state(MOTOR_STATE_FAULT) == 8U);
-    puts("PASS status retry and direct output-coordinate validity");
+    assert(!MotorStateMachine_ReadOutputCoordinates(sm, &coords));
+    write_feedback(&s_adapter, PROTOCOL_RESULT_OK, 79U, true, &reply);
+    assert((reply.data[43] & 2U) == 0U);
+    assert((YgProtocol_ReadU16Le(reply.data + 24U) & (1U << 9U)) == 0U);
+
+    /* 非鲜活快采样清零全部测量有效位。 */
+    sm->fast_samples_fresh = false;
+    write_feedback(&s_adapter, PROTOCOL_RESULT_OK, 80U, true, &reply);
+    assert((YgProtocol_ReadU16Le(reply.data + 24U) & 0x0FFFU) == 0U);
+    puts("PASS lean critical-section feedback snapshot and output-coordinate validity");
     return 0;
 }

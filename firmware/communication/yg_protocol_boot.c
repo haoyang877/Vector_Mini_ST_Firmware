@@ -90,19 +90,6 @@ yg_protocol_result_t ProtocolBoot_HandleCommand(ProtocolEndpoint *endpoint,
             code = PROTOCOL_RESULT_BAD_FIELD;
         }
     }
-    if (code == PROTOCOL_RESULT_OK)
-    {
-        Protocol_RecordCommand(endpoint, request, NULL);
-        if (request->message_type == PROTOCOL_BOOT_CONFIRM)
-        {
-            endpoint->command.args.confirm.version = confirm_version;
-            endpoint->command.args.confirm.image_crc32 = confirm_crc;
-        }
-        else
-        {
-            endpoint->command.args.boot_epoch = boot_epoch;
-        }
-    }
     if (endpoint->loader.request == NULL)
     {
         return YG_PROTOCOL_ROUTE_NOT_FOUND;

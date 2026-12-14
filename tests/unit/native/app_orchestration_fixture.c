@@ -25,33 +25,6 @@ static void bytes(uint32_t kind, const uint8_t *data, unsigned count)
     for (unsigned i = 0; i < count; ++i)
         event(kind, data[i]);
 }
-ParameterStatus
-MotorAxis_ReadParameter(MotorAxis *axis, uint8_t id, bool saved, ParameterValue *value)
-{
-    (void)axis;
-    (void)id;
-    (void)saved;
-    (void)value;
-    return PARAMETER_UNSUPPORTED;
-}
-ParameterStatus MotorAxis_WriteParameter(MotorAxis *axis, const ParameterWriteRequest *request)
-{
-    (void)axis;
-    (void)request;
-    return PARAMETER_UNSUPPORTED;
-}
-ParameterStatus MotorAxis_SaveParameters(MotorAxis *axis, uint32_t revision)
-{
-    (void)axis;
-    (void)revision;
-    return PARAMETER_UNSUPPORTED;
-}
-ParameterStatus MotorAxis_RestoreControlDefaults(MotorAxis *axis, uint32_t revision)
-{
-    (void)axis;
-    (void)revision;
-    return PARAMETER_UNSUPPORTED;
-}
 void MotorAxis_Init(MotorAxis *instance)
 {
     instance->hardware = &hardware;
@@ -73,21 +46,9 @@ bool Protocol_Init(ProtocolEndpoint *instance, uint8_t node)
     event(3, node);
     return failure_stage != 1;
 }
-void AppProtocol_Init(AppProtocol *protocol, ProtocolEndpoint *endpoint, MotorStateMachine *machine)
+void AppProtocol_Init(AppProtocol *protocol, ProtocolEndpoint *endpoint, MotorAxis *axis)
 {
-    assert(protocol == &app.protocol && endpoint == &app.endpoint &&
-           machine == &app.axis.state_machine);
-}
-void AppMotorConfiguration_Init(AppMotorConfiguration *service,
-                                MotorAxis *axis,
-                                ProtocolEndpoint *endpoint)
-{
-    assert(service == &app.motor_configuration && axis == &app.axis && endpoint == &app.endpoint);
-}
-void AppMotorConfiguration_Process(AppMotorConfiguration *service, uint32_t now)
-{
-    (void)service;
-    (void)now;
+    assert(protocol == &app.protocol && endpoint == &app.endpoint && axis == &app.axis);
 }
 bool Protocol_Start(ProtocolEndpoint *instance)
 {
@@ -147,7 +108,11 @@ bool Protocol_SetInfo(ProtocolEndpoint *instance,
     event(22, caps->supported_modes);
     event(23, caps->max_full_frame);
     event(24, caps->max_block_data);
-    assert(caps->features == 0x1d07fd00U && caps->supported_modes == 0x64eU);
+    assert(caps->features ==
+               (PROTOCOL_FEATURE_LEAN_V2 | PROTOCOL_FEATURE_OUTPUT_COORDINATES |
+                PROTOCOL_FEATURE_MOTOR_AXIS_SPEED | PROTOCOL_FEATURE_HOST_POSITION_SESSION |
+                PROTOCOL_FEATURE_MOTION_LEASE | PROTOCOL_FEATURE_PARAMETER_SERVICE) &&
+           caps->supported_modes == 0x64eU);
     assert(caps->default_watchdog_ms == 500U && caps->max_watchdog_ms == 500U);
     return failure_stage != 4;
 }
@@ -229,10 +194,6 @@ bool BootHw_Confirm(uint32_t version, uint32_t crc)
 void BootHw_Watchdog(bool valid)
 {
     event(40, valid);
-}
-void MotorAxis_ProcessPositionPlan(MotorAxis *instance)
-{
-    (void)instance;
 }
 void MotorCalibration_ProcessPublication(MotorCalibration *cal)
 {

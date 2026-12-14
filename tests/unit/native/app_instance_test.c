@@ -307,12 +307,13 @@ static void run(bool interleave)
         App_Init(app);
         assert(devices[id].reads == 1 && app->communication_ready && app->endpoint.ready);
         assert(app->axis.state_machine.drive.motor == &app->axis.motor &&
-               app->protocol.state_machine == &app->axis.state_machine);
+               app->protocol.axis == &app->axis);
         assert(app->endpoint.rx_queue.storage == app->endpoint.rx_storage &&
-               app->endpoint.motor.context == &app->protocol);
+               app->endpoint.app_context == &app->protocol);
         app->axis.configuration.device.node_id = (uint8_t)(id + 4);
         app->axis.configuration.application.axis_profile_valid = true;
         app->axis.current_offsets.complete = true;
+        app->axis.fast_sample_valid = true;
         app->axis.state_machine.fast_samples_fresh = true;
         app->axis.foc.bus_voltage_v = app->axis.foc.bus_voltage_filtered_v = 28.0f;
         app->axis.foc.bus_current_a = 0.0f;
@@ -373,6 +374,25 @@ static void run(bool interleave)
     assert(depth == 0);
 }
 
+static yg_protocol_result_t call_app(AppContext *app,
+                                     uint8_t source_node,
+                                     uint16_t type,
+                                     const uint8_t *payload,
+                                     size_t length,
+                                     ProtocolResponse *reply)
+{
+    memset(reply, 0, sizeof(*reply));
+    yg_protocol_message_t req = {.version = YG_PROTOCOL_VERSION,
+                                 .flags = YG_PROTOCOL_FLAGS_ACK_REQUEST,
+                                 .source_node = source_node,
+                                 .destination_node = app->endpoint.node_id,
+                                 .message_type = type,
+                                 .sequence = 1U,
+                                 .payload_length = (uint32_t)length,
+                                 .payload = payload};
+    return app->endpoint.app_handler(app->endpoint.app_context, &req, reply);
+}
+
 static void stop_between_snapshot_and_commit(void)
 {
     MotorAxis *axis = &apps[0].axis;
@@ -380,27 +400,27 @@ static void stop_between_snapshot_and_commit(void)
     axis->state_machine.state = MOTOR_STATE_RUNNING;
     axis->state_machine.calibration_type = MOTOR_CALIBRATION_NONE;
     axis->motor.control_mode = MOTOR_CONTROL_SPEED;
-    MotorOuterWork work;
-    MotorStateMachine_ReadOuterInputs(&axis->state_machine, &work);
-    assert(work.allowed);
-    work.motor.iq_target_a = 31.0f;
-    work.speed_pi.integral_output = 19.0f;
-    MotorStateMachine_CommitOuterResult(&other->state_machine, &work);
+    uint32_t outer_epoch = 0U;
+    assert(MotorStateMachine_BeginOuterTick(&axis->state_machine, &outer_epoch));
+    axis->motor.iq_target_a = 31.0f;
+    axis->speed_pi.integral_output = 19.0f;
+    MotorStateMachine_FinishOuterTick(&other->state_machine, true, outer_epoch);
     assert(other->motor.iq_target_a != 31.0f && other->speed_pi.integral_output == 2.0f);
-    ProtocolCommand command = {0};
-    ProtocolReply reply = {0};
-    ProtocolMotor *motor = &apps[0].endpoint.motor;
+    ProtocolResponse reply = {0};
     devices[0].disabled = false;
-    motor->stop(motor->context, &command, &reply);
-    assert(reply.status == PROTOCOL_ACCEPTED && reply.detail == 1U &&
-           axis->state_machine.stop_pending);
+    assert(call_app(&apps[0], PROTOCOL_MASTER_ID, PROTOCOL_STOP, NULL, 0U, &reply) ==
+           YG_PROTOCOL_OK);
+    assert(YgProtocol_ReadU16Le(reply.data) == PROTOCOL_RESULT_ACCEPTED &&
+           YgProtocol_ReadU16Le(reply.data + 2U) == 1U && axis->state_machine.stop_pending);
     assert(!other->state_machine.stop_pending);
-    MotorStateMachine_CommitOuterResult(&axis->state_machine, &work);
+    MotorStateMachine_FinishOuterTick(&axis->state_machine, true, outer_epoch);
     assert(devices[0].disabled && axis->motor.iq_target_a == 0.0f &&
            axis->speed_pi.integral_output == 0.0f);
-    assert(axis->state_machine.phase_enable_epoch == 0 && axis->state_machine.epoch != work.epoch);
-    motor->stop(motor->context, &command, &reply);
-    assert(reply.status == PROTOCOL_OK && reply.detail == 0U);
+    assert(axis->state_machine.phase_enable_epoch == 0 && axis->state_machine.epoch != outer_epoch);
+    assert(call_app(&apps[0], PROTOCOL_MASTER_ID, PROTOCOL_STOP, NULL, 0U, &reply) ==
+           YG_PROTOCOL_OK);
+    assert(YgProtocol_ReadU16Le(reply.data) == PROTOCOL_RESULT_OK &&
+           YgProtocol_ReadU16Le(reply.data + 2U) == 0U);
     BspCanFrame frame = {.identifier = 17};
     assert(Protocol_QueueReceivedFrame(&apps[0].endpoint, &frame));
     assert(queue_count(&apps[0].endpoint.rx_queue) == 1 &&
@@ -409,7 +429,6 @@ static void stop_between_snapshot_and_commit(void)
 static void motion_permission_expires(void)
 {
     MotorStateMachine *machine = &apps[0].axis.state_machine;
-    ProtocolMotor *motor = &apps[0].endpoint.motor;
     const MotorControlMode modes[] = {MOTOR_CONTROL_CURRENT,
                                       MOTOR_CONTROL_SPEED,
                                       MOTOR_CONTROL_POSITION,
@@ -424,35 +443,25 @@ static void motion_permission_expires(void)
         machine->motion_lease_active = true;
         machine->motion_renewed_ms = now_ms = UINT32_MAX - 200U;
         machine->stop_pending = false;
+        machine->fast_samples_fresh = true;
         devices[0].disabled = false;
-        apps[0].protocol.renewal_counter = 0U;
-        ProtocolCommand request = {.renewal_counter = 1U};
-        ProtocolReply reply;
+        ProtocolResponse reply = {0};
         now_ms += 10U;
-        motor->renew(motor->context, &request, &reply);
-        assert(reply.status == PROTOCOL_OK && machine->motion_renewed_ms == now_ms);
-        now_ms += 100U;
-        const uint8_t wire_modes[] = {1U, 2U, 3U, 6U, 9U, 10U};
-        ProtocolCommand old_target = {.mode = wire_modes[i], .sequence = 17U};
-        apps[0].protocol.last_target = old_target;
-        apps[0].protocol.last_target_epoch = machine->epoch;
+        assert(call_app(&apps[0], PROTOCOL_MASTER_ID, PROTOCOL_GET_MOTOR_STATE, NULL, 0U, &reply) ==
+               YG_PROTOCOL_OK);
+        assert(YgProtocol_ReadU16Le(reply.data) == PROTOCOL_RESULT_OK &&
+               machine->motion_renewed_ms == now_ms);
         uint32_t last_renewed = machine->motion_renewed_ms;
-        motor->target(motor->context, &old_target, &reply);
-        assert(reply.status == PROTOCOL_OK && machine->motion_renewed_ms == last_renewed);
-        ProtocolFeedback feedback = {0};
-        (void)motor->read_feedback(motor->context, &feedback);
+        now_ms += 100U;
+        /* 非主控节点查询状态不续期运动租约。 */
+        assert(call_app(&apps[0], 9U, PROTOCOL_GET_MOTOR_STATE, NULL, 0U, &reply) ==
+               YG_PROTOCOL_OK);
         assert(machine->motion_renewed_ms == last_renewed);
-        motor->renew(motor->context, &request, &reply);
-        assert(reply.status == PROTOCOL_DENIED && machine->motion_renewed_ms != now_ms);
         now_ms += 400U;
-        request.renewal_counter = 2U;
-        motor->renew(motor->context, &request, &reply);
-        assert(reply.status == PROTOCOL_DENIED);
         MotorStateMachine_SupervisorTick(machine);
         assert(!machine->motion_lease_active && devices[0].disabled);
         assert(machine->drive.motor->control_mode == MOTOR_CONTROL_NONE);
-        motor->renew(motor->context, &request, &reply);
-        assert(reply.status == PROTOCOL_DENIED && devices[0].disabled);
+        assert(machine->drive.motor->fault_code == MOTOR_FAULT_CAN_DISCONNECTED);
         assert(!apps[1].axis.state_machine.motion_lease_active);
     }
 }
@@ -470,8 +479,12 @@ static void parameter_and_output_services(void)
     axis->motor.fault_code = MOTOR_FAULT_NONE;
     axis->motor.control_mode = MOTOR_CONTROL_NONE;
 #if BSP_BOARD == BSP_BOARD_STM32G4
-    assert(MotorAxisProfile_Create(
-        &axis->configuration.application.axis_profile, "roll", -1.0f, 1.0f, 2.0f));
+    assert(MotorAxisProfile_CreateJoint(&axis->configuration.application.axis_profile,
+                                        MOTOR_JOINT_ROLL,
+                                        MOTOR_JOINT_CONFIG_REVISION,
+                                        -1.0f,
+                                        1.0f,
+                                        2.0f));
     axis->configuration.application.axis_profile_valid = true;
     axis->configuration.application.speed_ceiling_rad_s = 2.0f;
 #endif
@@ -482,61 +495,25 @@ static void parameter_and_output_services(void)
     axis->configuration.device.node_id = 3U;
 #endif
     axis->configuration.configuration_confirmed = true;
-    ParameterWriteRequest write = {.parameter_id = 1U,
-                                   .value_type = PARAMETER_VALUE_I32,
-                                   .expected_revision = axis->parameters.revision,
-                                   .raw_value = 1000U};
-    uint32_t before = axis->parameters.revision;
-    axis->state_machine.epoch_exhausted = true;
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_WRONG_STATE);
-    assert(MotorAxis_SaveParameters(axis, before) == PARAMETER_WRONG_STATE);
-    assert(!axis->state_machine.parameters_updating);
-    axis->state_machine.epoch_exhausted = false;
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_OK);
-    assert(axis->parameters.revision == before + 1U);
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_OK);
-    assert(axis->parameters.revision == before + 1U);
-    write.raw_value = 1100U;
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_REVISION_CONFLICT);
-    write.expected_revision = axis->parameters.revision;
-    write.raw_value = 0U;
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_OUT_OF_RANGE);
-    write.parameter_id = 16U;
-    write.raw_value = 500000U;
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_OK);
+    assert(MotorAxis_WriteParameter(axis, 1U, PARAMETER_VALUE_I32, 1000U) == PARAMETER_OK);
+    assert(MotorAxis_WriteParameter(axis, 1U, PARAMETER_VALUE_I32, 0U) == PARAMETER_OUT_OF_RANGE);
+    assert(MotorAxis_WriteParameter(axis, 16U, PARAMETER_VALUE_I32, 500000U) == PARAMETER_OK);
     assert(axis->speed_pi.proportional_gain == 0.5f);
-    uint32_t revision = axis->parameters.revision;
     unsigned writes = devices[0].record_writes;
-    assert(MotorAxis_SaveParameters(axis, revision) == PARAMETER_OK);
-    assert(axis->parameters.saved_revision == revision && devices[0].record_writes == writes + 1U);
-    assert(MotorAxis_SaveParameters(axis, revision) == PARAMETER_OK);
+    assert(MotorAxis_SaveParameters(axis) == PARAMETER_OK);
     assert(devices[0].record_writes == writes + 1U);
     load_saved = true;
-    ParameterValue value;
-    assert(MotorAxis_ReadParameter(axis, 16U, true, &value) == PARAMETER_OK);
-    assert(value.raw_value == 500000U);
-    assert(MotorAxis_ReadParameter(axis, 0x70U, true, &value) == PARAMETER_OK);
-    uint32_t coordinate_crc = value.raw_value;
-    assert(MotorAxis_ReadParameter(axis, 0x70U, false, &value) == PARAMETER_OK);
-    assert(value.raw_value == coordinate_crc);
-    write.parameter_id = 16U;
-    write.expected_revision = axis->parameters.revision;
-    write.raw_value = 600000U;
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_OK);
-    assert(MotorAxis_ReadParameter(axis, 0x70U, false, &value) == PARAMETER_OK);
-    assert(value.raw_value == coordinate_crc);
-    ++axis->configuration.device.encoder.mechanical_zero_q15;
-    assert(MotorAxis_ReadParameter(axis, 0x70U, false, &value) == PARAMETER_OK);
-    assert(value.raw_value != coordinate_crc);
+    uint8_t vtype = 0U;
+    uint32_t raw = 0U;
+    assert(MotorAxis_ReadParameter(axis, 16U, &vtype, &raw) == PARAMETER_OK);
+    assert(vtype == PARAMETER_VALUE_I32 && raw == 500000U);
     write_fails = true;
-    assert(MotorAxis_SaveParameters(axis, axis->parameters.revision) == PARAMETER_PERSIST_FAILED);
-    assert(axis->parameters.saved_revision == 0U);
+    assert(MotorAxis_SaveParameters(axis) == PARAMETER_FAILED);
     assert(devices[0].disabled && !axis->state_machine.parameters_updating);
     write_fails = false;
     axis->state_machine.state = MOTOR_STATE_RUNNING;
-    assert(MotorAxis_SaveParameters(axis, axis->parameters.revision) == PARAMETER_WRONG_STATE);
+    assert(MotorAxis_SaveParameters(axis) == PARAMETER_DENIED);
     axis->state_machine.state = MOTOR_STATE_IDLE;
-    MotorOutputFeedback output;
     axis->output_feedback = (MotorOutputTelemetry){.hall_position_rad = 1.25f,
                                                    .tracked_position_rad = -2.5f,
                                                    .speed_rad_s = -1.0f,
@@ -544,105 +521,58 @@ static void parameter_and_output_services(void)
                                                    .gear_ratio = 8.0f,
                                                    .sample_ms = now_ms,
                                                    .sample_counter = 123U,
-                                                   .flags = 31U};
-    axis->output_feedback.direction = -1;
-    assert(apps[0].endpoint.motor.read_output(&apps[0].protocol, &output));
-    assert(output.flags == 31U && output.hall_mrad == 1250 && output.tracked_mrad == -2500);
+                                                   .flags = 31U,
+                                                   .direction = -1};
     axis->state_machine.fast_samples_fresh = true;
     axis->rotor_encoder.has_valid_sample = true;
     /* ADC 已有更新时，CAN 仍发送与输出位置同一外环样本的速度。 */
     axis->rotor_encoder.mechanical_velocity_continuous_rad_s = 16.0f;
-    ProtocolFeedback output_motion = {0};
-    assert(apps[0].endpoint.motor.read_feedback(&apps[0].protocol, &output_motion));
-    assert(output_motion.actual_position_mrad == -2500 &&
-           output_motion.actual_speed_mrad_s == -1000);
+    ProtocolResponse reply = {0};
+    assert(call_app(&apps[0], PROTOCOL_MASTER_ID, PROTOCOL_GET_MOTOR_STATE, NULL, 0U, &reply) ==
+           YG_PROTOCOL_OK);
+    assert(reply.length == 44U && reply.data[43] == 31U);
+    assert((int32_t)YgProtocol_ReadU32Le(reply.data + 12U) == -2500 &&
+           (int32_t)YgProtocol_ReadU32Le(reply.data + 20U) == -1000);
     now_ms += 11U;
-    assert(apps[0].endpoint.motor.read_output(&apps[0].protocol, &output));
-    assert((output.flags & 3U) == 0U && output.hall_mrad == INT32_MIN);
-    output_motion = (ProtocolFeedback){0};
-    assert(apps[0].endpoint.motor.read_feedback(&apps[0].protocol, &output_motion));
-    assert((output_motion.valid_bits & 15U) == 0U &&
-           output_motion.actual_speed_mrad_s == INT32_MIN);
+    assert(call_app(&apps[0], PROTOCOL_MASTER_ID, PROTOCOL_GET_MOTOR_STATE, NULL, 0U, &reply) ==
+           YG_PROTOCOL_OK);
+    assert((reply.data[43] & 3U) == 0U);
+    assert((YgProtocol_ReadU16Le(reply.data + 24U) & 15U) == 0U &&
+           (int32_t)YgProtocol_ReadU32Le(reply.data + 20U) == INT32_MIN);
     axis->motor_temperature = (MotorTemperatureTelemetry){25.0f, now_ms, true};
-    ProtocolFeedback feedback = {0};
-    axis->state_machine.fast_samples_fresh = true;
-    assert(apps[0].endpoint.motor.read_feedback(&apps[0].protocol, &feedback));
-    assert(feedback.motor_temperature_centi_c == 2500 && (feedback.valid_bits & (1U << 9)));
+    assert(call_app(&apps[0], PROTOCOL_MASTER_ID, PROTOCOL_GET_MOTOR_STATE, NULL, 0U, &reply) ==
+           YG_PROTOCOL_OK);
+    assert((int16_t)YgProtocol_ReadU16Le(reply.data + 34U) == 2500 &&
+           (YgProtocol_ReadU16Le(reply.data + 24U) & (1U << 9)) != 0U);
     now_ms += 31U;
-    feedback = (ProtocolFeedback){0};
-    assert(apps[0].endpoint.motor.read_feedback(&apps[0].protocol, &feedback));
-    assert(!(feedback.valid_bits & (1U << 9)) && feedback.motor_temperature_centi_c == INT16_MIN);
-    assert(apps[1].axis.parameters.revision != axis->parameters.revision);
-    uint32_t restore_revision = axis->parameters.revision;
-    assert(MotorAxis_ReadParameter(axis, 0x70U, false, &value) == PARAMETER_OK);
-    uint32_t before_restore_crc = value.raw_value;
+    assert(call_app(&apps[0], PROTOCOL_MASTER_ID, PROTOCOL_GET_MOTOR_STATE, NULL, 0U, &reply) ==
+           YG_PROTOCOL_OK);
+    assert((YgProtocol_ReadU16Le(reply.data + 24U) & (1U << 9)) == 0U &&
+           (int16_t)YgProtocol_ReadU16Le(reply.data + 34U) == INT16_MIN);
     MotorAxisProfile before_restore_profile = axis->configuration.application.axis_profile;
-    assert(MotorAxis_RestoreControlDefaults(axis, restore_revision) == PARAMETER_OK);
-    assert(axis->parameters.revision == restore_revision + 1U);
+    assert(MotorAxis_RestoreControlDefaults(axis) == PARAMETER_OK);
     assert(ParameterValue_ConfigurationValid(&axis->configuration));
     assert(memcmp(&before_restore_profile,
                   &axis->configuration.application.axis_profile,
                   sizeof(before_restore_profile)) == 0);
-    assert(MotorAxis_ReadParameter(axis, 0x70U, false, &value) == PARAMETER_OK);
-    assert(value.raw_value == before_restore_crc);
-    assert(MotorAxis_RestoreControlDefaults(axis, restore_revision) == PARAMETER_REVISION_CONFLICT);
-    uint32_t quantized_revision = axis->parameters.revision;
-    write = (ParameterWriteRequest){.parameter_id = 16U,
-                                    .value_type = PARAMETER_VALUE_I32,
-                                    .expected_revision = quantized_revision,
-                                    .raw_value = 900000001U};
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_OK);
-    assert(axis->parameters.revision == quantized_revision + 1U);
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_OK);
-    write.expected_revision = axis->parameters.revision;
-    write.raw_value = 900000002U;
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_OK);
-    assert(axis->parameters.revision == quantized_revision + 1U);
-    write.parameter_id = 3U;
-    write.raw_value = axis->configuration.device.node_id;
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_READ_ONLY);
-    ParameterWriteRequest rate = {.parameter_id = 0x71U,
-                                  .value_type = PARAMETER_VALUE_U32,
-                                  .expected_revision = axis->parameters.revision,
-                                  .raw_value = (1000UL << 16U) | 3000U};
+    assert(MotorAxis_WriteParameter(
+               axis, 3U, PARAMETER_VALUE_U32, axis->configuration.device.node_id) ==
+           PARAMETER_DENIED);
+    uint32_t rate_val = (1000UL << 16U) | 3000U;
 #if BSP_BOARD == BSP_BOARD_AT32F456
     axis->state_machine.state = MOTOR_STATE_RUNNING;
-    assert(MotorAxis_WriteParameter(axis, &rate) == PARAMETER_WRONG_STATE);
+    assert(MotorAxis_WriteParameter(axis, 0x71U, PARAMETER_VALUE_U32, rate_val) ==
+           PARAMETER_DENIED);
     axis->state_machine.state = MOTOR_STATE_IDLE;
-    assert(MotorAxis_WriteParameter(axis, &rate) == PARAMETER_OK);
-    assert(MotorAxis_WriteParameter(axis, &rate) == PARAMETER_OK);
-    assert(axis->parameters.revision == rate.expected_revision + 1U);
-    assert(MotorAxis_SaveParameters(axis, rate.expected_revision) == PARAMETER_REVISION_CONFLICT);
-    assert(MotorAxis_ReadParameter(axis, 0x71U, true, &value) == PARAMETER_OK);
-    assert(value.raw_value == ((1000UL << 16U) | 5000U));
-    assert(MotorAxis_SaveParameters(axis, axis->parameters.revision) == PARAMETER_OK);
-    assert(MotorAxis_ReadParameter(axis, 0x71U, true, &value) == PARAMETER_OK);
-    assert(value.raw_value == rate.raw_value);
+    assert(MotorAxis_WriteParameter(axis, 0x71U, PARAMETER_VALUE_U32, rate_val) == PARAMETER_OK);
+    assert(MotorAxis_ReadParameter(axis, 0x71U, &vtype, &raw) == PARAMETER_OK);
+    assert(raw == rate_val);
+    assert(MotorAxis_SaveParameters(axis) == PARAMETER_OK);
 #else
-    assert(MotorAxis_WriteParameter(axis, &rate) == PARAMETER_UNSUPPORTED);
+    assert(MotorAxis_WriteParameter(axis, 0x71U, PARAMETER_VALUE_U32, rate_val) ==
+           PARAMETER_UNSUPPORTED);
 #endif
-    write.parameter_id = 16U;
-    axis->parameters.revision = UINT32_MAX;
-    write.expected_revision = UINT32_MAX;
-    assert(MotorAxis_WriteParameter(axis, &write) == PARAMETER_OUT_OF_RANGE);
-    MotorAxisRecord canonical = {0};
-    canonical.motor.motor_pole_pairs = 7.0f;
-    canonical.motor.encoder_electrical_zero_q15 = 0x1234U;
-    canonical.motor.encoder_mechanical_zero_q15 = 0x5678U;
-    canonical.motor.encoder_calib_flag = 7U;
-    canonical.motor.encoder_reverse = 1U;
-    canonical.motor.hall_sin_off_counts = 2000.0f;
-    canonical.motor.hall_cos_off_counts = 2100.0f;
-    canonical.motor.hall_sin_amp = 1000.0f;
-    canonical.motor.hall_cos_amp = 1100.0f;
-    canonical.motor.hall_tag_status = 0x48410180U;
-    canonical.output.magic = PARAM_OUTPUT_ENCODER_V3;
-    canonical.output.params = (OutputEncoderParams){8.0f, .125f, .25f, -1, 0x180U};
-    canonical.output.hall_lut_status = 0x80U;
-    printf("COORDINATE_CRC %08x\n", (unsigned)ParameterRecord_CoordinateCrc(&canonical));
-
-    puts("PASS parameter revision/retry/limits, real save/failure/reload, coordinate CRC, "
-         "output/NTC freshness");
+    puts("PASS parameter limits, real save/failure/reload, output/NTC freshness");
 }
 
 static void test_maintenance_storage_exclusion(void)
@@ -650,65 +580,15 @@ static void test_maintenance_storage_exclusion(void)
     MotorAxis *axis = &apps[0].axis;
     axis->state_machine.maintenance_capture = true;
     memset(&axis->calibration.storage, 0x5a, sizeof(axis->calibration.storage));
-    ParameterValue value;
-    assert(MotorAxis_ReadParameter(axis, 0x70U, false, &value) == PARAMETER_WRONG_STATE);
-    assert(MotorAxis_ReadParameter(axis, 0x70U, true, &value) == PARAMETER_WRONG_STATE);
-    assert(MotorAxis_ReadParameter(axis, 16U, true, &value) == PARAMETER_WRONG_STATE);
+    assert(MotorAxis_WriteParameter(axis, 16U, PARAMETER_VALUE_I32, 500000U) == PARAMETER_DENIED);
+    assert(MotorAxis_SaveParameters(axis) == PARAMETER_DENIED);
+    assert(MotorAxis_RestoreControlDefaults(axis) == PARAMETER_DENIED);
     const uint8_t *storage = (const uint8_t *)&axis->calibration.storage;
     for (unsigned i = 0; i < sizeof(axis->calibration.storage); ++i)
     {
         assert(storage[i] == 0x5a);
     }
     axis->state_machine.maintenance_capture = false;
-    assert(MotorAxis_ReadParameter(axis, 0x70U, false, &value) == PARAMETER_OK);
-}
-
-static void calibration_readback_services(void)
-{
-    MotorAxis *axis = &apps[0].axis;
-    ProtocolCalibrationReadback *service = &apps[0].endpoint.calibration_readback;
-    ProtocolCalibrationRequest request = {0};
-    ProtocolCalibrationBlock block = {0};
-    uint16_t detail = 0U;
-    axis->parameters.saved_revision = 0U;
-    assert(service->read_record(service->context, &request, &block, &detail) ==
-           PROTOCOL_RESULT_FAILED);
-    axis->parameters.saved_revision = 7U;
-    assert(service->read_record(service->context, &request, &block, &detail) == PROTOCOL_RESULT_OK);
-    assert(block.total == sizeof(MotorAxisRecord));
-    assert(block.crc32 == Crc32_Compute(&devices[0].saved, sizeof(devices[0].saved), 0U));
-    request = (ProtocolCalibrationRequest){block.revision, block.crc32, 7U, 28U};
-    assert(service->read_record(service->context, &request, &block, &detail) == PROTOCOL_RESULT_OK);
-    assert(memcmp(block.data, (const uint8_t *)&devices[0].saved + 7U, 28U) == 0);
-    request.offset = block.total - 1U;
-    assert(service->read_record(service->context, &request, &block, &detail) ==
-           PROTOCOL_RESULT_OUT_OF_RANGE);
-    request.offset = 7U;
-    ++request.revision;
-    assert(service->read_record(service->context, &request, &block, &detail) ==
-           PROTOCOL_RESULT_DENIED);
-    assert(detail == 6U);
-    axis->state_machine.maintenance_capture = true;
-    request = (ProtocolCalibrationRequest){0};
-    assert(service->read_record(service->context, &request, &block, &detail) ==
-           PROTOCOL_RESULT_DENIED);
-    assert(detail == 5U);
-    axis->state_machine.maintenance_capture = false;
-#if BSP_ENABLED_LINEAR_HALL
-    const MotorAxisPreset *previous = axis->configuration.preset;
-    const MotorAxisPreset preset = {.has_linear_hall = true};
-    axis->configuration.preset = &preset;
-    axis->hall_published_slot = 1U;
-    axis->hall_samples[1].sin_counts = 123U;
-    axis->hall_samples[1].cos_counts = 3456U;
-    axis->state_machine.fast_sample_ticks = 7U;
-    ProtocolHallRaw sample = {0};
-    assert(service->read_hall(service->context, &sample) == PROTOCOL_RESULT_OK);
-    assert(sample.flags == 1U && sample.sin_counts == 123U && sample.cos_counts == 3456U);
-    assert(sample.sample_counter == 7U);
-    axis->configuration.preset = previous;
-#endif
-    puts("PASS saved-record blocks, revision/CRC/limit guards and raw Hall snapshot");
 }
 
 /* 真实快拍、发布、Flash记录和重载均不得改写电机原点。 */
@@ -757,38 +637,20 @@ static void output_mechanical_zero(void)
     assert(MotorCalibration_StepFast(&axis->calibration).result == MOTOR_TASK_FAILED);
 }
 
-static void test_recovered_plan_parameters(void)
-{
-    MotorAxis *axis = &apps[0].axis;
-    ParameterValue value;
-    for (uint8_t id = 0x72U; id <= 0x79U; ++id)
-    {
-        assert(MotorAxis_ReadParameter(axis, id, false, &value) == PARAMETER_OK);
-        assert(value.parameter_id == id && value.access == PARAMETER_ACCESS_READ &&
-               value.value_type == PARAMETER_VALUE_U32 && value.raw_value == 0U);
-        assert(MotorAxis_ReadParameter(axis, id, true, &value) == PARAMETER_UNSUPPORTED);
-        ParameterWriteRequest attempt = {.parameter_id = id};
-        assert(MotorAxis_WriteParameter(axis, &attempt) == PARAMETER_READ_ONLY);
-    }
-}
-
-/* 经实际 CAN 编解码、参数分发和轴维护写入口，使用当前读回的修订号。 */
+/* 经实际 CAN 编解码、参数分发和轴维护写入口进行精简参数读写回环。 */
 static uint32_t exchange_ramp_parameter(ProtocolEndpoint *host,
                                         ProtocolEndpoint *drive,
                                         uint16_t type,
                                         uint8_t id,
                                         uint32_t value,
-                                        uint32_t *revision,
                                         ProtocolCode expected)
 {
-    uint8_t payload[12] = {id};
+    uint8_t payload[6] = {id};
     bool write = type == PROTOCOL_WRITE_PARAMETER;
     if (write)
     {
         payload[1] = PARAMETER_VALUE_I32;
-        payload[2] = 4U;
-        YgProtocol_WriteU32Le(payload + 4, *revision);
-        YgProtocol_WriteU32Le(payload + 8, value);
+        YgProtocol_WriteU32Le(payload + 2, value);
     }
     yg_protocol_message_t request = {.version = YG_PROTOCOL_VERSION,
                                      .flags = YG_PROTOCOL_FLAGS_ACK_REQUEST,
@@ -796,7 +658,7 @@ static uint32_t exchange_ramp_parameter(ProtocolEndpoint *host,
                                      .destination_node = drive->node_id,
                                      .message_type = type,
                                      .sequence = (uint16_t)(++now_ms),
-                                     .payload_length = write ? 12U : 4U,
+                                     .payload_length = write ? 6U : 1U,
                                      .payload = payload};
     assert(Protocol_QueueMessage(host, &request, 3U) == YG_PROTOCOL_OK);
     BspCanFrame frame;
@@ -824,13 +686,12 @@ static uint32_t exchange_ramp_parameter(ProtocolEndpoint *host,
     assert(YgProtocol_ReadU16Le(reply.payload) == expected);
     if (expected != PROTOCOL_RESULT_OK)
     {
-        assert(reply.payload_length == 4U && YgProtocol_ReadU16Le(reply.payload + 2) == 4U);
+        assert(reply.payload_length == 4U);
         return 0U;
     }
-    assert(reply.payload_length == 20U && reply.payload[4] == id &&
+    assert(reply.payload_length == 10U && reply.payload[4] == id &&
            reply.payload[5] == PARAMETER_VALUE_I32);
-    *revision = YgProtocol_ReadU32Le(reply.payload + 12);
-    return YgProtocol_ReadU32Le(reply.payload + 8);
+    return YgProtocol_ReadU32Le(reply.payload + 6U);
 }
 
 static void test_ramp_parameter_roundtrip(void)
@@ -848,7 +709,6 @@ static void test_ramp_parameter_roundtrip(void)
     axis->motor.fault_code = MOTOR_FAULT_NONE;
     const unsigned writes = devices[0].record_writes;
     const MotorAxisRecord saved = devices[0].saved;
-    const uint32_t saved_revision = axis->parameters.saved_revision;
     /* 左轮、右轮、Roll、Pitch、Yaw、Lift 的产品上限，以 mrad/s² 表示。 */
     const uint32_t wire_limits[] = {20000U, 20000U, 3142U, 83776U, 83776U, 83776U};
     for (unsigned node = 3U; node <= 8U; ++node)
@@ -857,8 +717,9 @@ static void test_ramp_parameter_roundtrip(void)
         assert(ParameterRecord_CreateAxis(
             node, lift ? -1.0f : 0.0f, lift ? 1.0f : 0.0f, 1.0f, &axis->configuration));
         ProtocolEndpoint drive = {0};
+        AppProtocol drive_proto = {0};
         assert(Protocol_Init(&drive, node) && Protocol_Start(&drive));
-        drive.parameters = apps[0].endpoint.parameters;
+        AppProtocol_Init(&drive_proto, &drive, axis);
         const uint32_t limit = wire_limits[node - 3U];
         const MotorApplicationConfig *app = &axis->configuration.application;
         const uint8_t ids[] = {19U, 20U, 24U, 25U};
@@ -870,51 +731,37 @@ static void test_ramp_parameter_roundtrip(void)
         {
             uint8_t id = ids[i];
             const float ceiling = *values[i];
-            uint32_t revision = 0U;
             uint32_t original = exchange_ramp_parameter(
-                &host, &drive, PROTOCOL_READ_PARAMETER, id, 0, &revision, PROTOCOL_RESULT_OK);
+                &host, &drive, PROTOCOL_READ_PARAMETER, id, 0, PROTOCOL_RESULT_OK);
             assert(original == limit);
-            assert(exchange_ramp_parameter(&host,
-                                           &drive,
-                                           PROTOCOL_WRITE_PARAMETER,
-                                           id,
-                                           limit - 1U,
-                                           &revision,
-                                           PROTOCOL_RESULT_OK) == limit - 1U);
-            assert(*values[i] < ceiling);
             assert(
                 exchange_ramp_parameter(
-                    &host, &drive, PROTOCOL_READ_PARAMETER, id, 0, &revision, PROTOCOL_RESULT_OK) ==
+                    &host, &drive, PROTOCOL_WRITE_PARAMETER, id, limit - 1U, PROTOCOL_RESULT_OK) ==
                 limit - 1U);
-            assert(exchange_ramp_parameter(&host,
-                                           &drive,
-                                           PROTOCOL_WRITE_PARAMETER,
-                                           id,
-                                           original,
-                                           &revision,
-                                           PROTOCOL_RESULT_OK) == original);
+            assert(*values[i] < ceiling);
+            assert(exchange_ramp_parameter(
+                       &host, &drive, PROTOCOL_READ_PARAMETER, id, 0, PROTOCOL_RESULT_OK) ==
+                   limit - 1U);
+            assert(exchange_ramp_parameter(
+                       &host, &drive, PROTOCOL_WRITE_PARAMETER, id, original, PROTOCOL_RESULT_OK) ==
+                   original);
             assert(*values[i] == ceiling);
-            assert(
-                exchange_ramp_parameter(
-                    &host, &drive, PROTOCOL_READ_PARAMETER, id, 0, &revision, PROTOCOL_RESULT_OK) ==
-                original);
-            uint32_t restored_revision = revision;
+            assert(exchange_ramp_parameter(
+                       &host, &drive, PROTOCOL_READ_PARAMETER, id, 0, PROTOCOL_RESULT_OK) ==
+                   original);
             (void)exchange_ramp_parameter(&host,
                                           &drive,
                                           PROTOCOL_WRITE_PARAMETER,
                                           id,
                                           limit + 1U,
-                                          &revision,
                                           PROTOCOL_RESULT_OUT_OF_RANGE);
-            assert(
-                exchange_ramp_parameter(
-                    &host, &drive, PROTOCOL_READ_PARAMETER, id, 0, &revision, PROTOCOL_RESULT_OK) ==
-                original);
-            assert(revision == restored_revision && *values[i] == ceiling);
+            assert(exchange_ramp_parameter(
+                       &host, &drive, PROTOCOL_READ_PARAMETER, id, 0, PROTOCOL_RESULT_OK) ==
+                   original);
+            assert(*values[i] == ceiling);
         }
     }
     assert(devices[0].record_writes == writes && !memcmp(&saved, &devices[0].saved, sizeof(saved)));
-    assert(axis->parameters.saved_revision == saved_revision);
     puts("PASS Type120/121 ramp limit round trips for nodes 3-8 without Flash writes");
 }
 
@@ -985,11 +832,10 @@ static void test_axis_protection_entry_points(void)
         now_cycles += AT32_CORE_HZ / SUPERVISOR_FREQ;
         now_ms = now_cycles / (AT32_CORE_HZ / 1000U);
         MotorAxis_SupervisorTick(axis);
-        MotorStatus status;
-        assert(MotorStateMachine_ReadStatus(&axis->state_machine, &status));
-        assert(!status.measurements_valid && status.warnings == 0U);
-        assert(status.fault == MOTOR_FAULT_NONE && status.latched_faults == 0U);
-        assert(status.state == MOTOR_STATE_RUNNING && !devices[0].disabled);
+        assert(!axis->state_machine.fast_samples_fresh && axis->state_machine.outer_warnings == 0U);
+        assert(axis->motor.fault_code == MOTOR_FAULT_NONE &&
+               MotorFault_GetProtectionBits(&axis->state_machine.recovery) == 0U);
+        assert(axis->state_machine.state == MOTOR_STATE_RUNNING && !devices[0].disabled);
         assert(devices[0].disable_calls == disables && devices[0].duty_writes == writes);
     }
     sample_protection_axis(axis);
@@ -1007,11 +853,11 @@ static void test_axis_protection_entry_points(void)
         MotorAxis_SupervisorTick(axis);
         assert(axis->motor.fault_code == MOTOR_FAULT_NONE && !devices[0].disabled);
     }
-    MotorStatus status;
-    assert(MotorStateMachine_ReadStatus(&axis->state_machine, &status));
-    assert(!status.motor_temperature_valid && isnan(status.motor_temperature_c));
-    assert(status.warnings == 0U && status.latched_faults == 0U);
-    assert(status.state == MOTOR_STATE_RUNNING && devices[0].disable_calls == disables);
+    assert(!MotorStateMachine_MotorTemperatureIsFresh(&axis->state_machine, now_ms));
+    assert(axis->state_machine.outer_warnings == 0U &&
+           MotorFault_GetProtectionBits(&axis->state_machine.recovery) == 0U);
+    assert(axis->state_machine.state == MOTOR_STATE_RUNNING &&
+           devices[0].disable_calls == disables);
 
     sampled_temperature = 25.0f;
     axis->state_machine.supervisor_ticks = 0U;
@@ -1093,16 +939,22 @@ static void test_temperature_dropout(void)
         assert(axis->motor.fault_code == MOTOR_FAULT_NONE);
         if (tick == 10000U || tick == 10040U || tick == 10042U || tick == 10060U)
         {
-            MotorStatus status;
-            assert(MotorStateMachine_ReadStatus(&axis->state_machine, &status));
             bool temperature_missing = tick != 10060U;
             assert(axis->motor_temperature.celsius == 86.0f &&
                    axis->motor_temperature.sample_ms == (temperature_missing ? 4990U : 5030U));
-            assert(status.warnings == 0U && status.latched_faults == 0U);
-            assert(status.measurements_valid &&
-                   status.motor_temperature_valid != temperature_missing);
-            assert(temperature_missing ? isnan(status.motor_temperature_c)
-                                       : status.motor_temperature_c == 86.0f);
+            assert(axis->state_machine.outer_warnings == 0U &&
+                   MotorFault_GetProtectionBits(&axis->state_machine.recovery) == 0U);
+            assert(axis->state_machine.fast_samples_fresh &&
+                   MotorStateMachine_MotorTemperatureIsFresh(&axis->state_machine, now_ms) !=
+                       temperature_missing);
+            ProtocolResponse reply = {0};
+            assert(call_app(
+                       &apps[0], PROTOCOL_MASTER_ID, PROTOCOL_GET_MOTOR_STATE, NULL, 0U, &reply) ==
+                   YG_PROTOCOL_OK);
+            assert(((YgProtocol_ReadU16Le(reply.data + 24U) & (1U << 9)) != 0U) !=
+                   temperature_missing);
+            assert((int16_t)YgProtocol_ReadU16Le(reply.data + 34U) ==
+                   (temperature_missing ? INT16_MIN : 8600));
             const MotorProtectionDwell *dwell =
                 &axis->state_machine.recovery.dwell[MOTOR_PROTECTION_MOTOR_OVERTEMPERATURE];
             assert(dwell->timing == (tick == 10060U));
@@ -1246,9 +1098,13 @@ static void test_encoder_failure_through_adc(void)
             continue;
         }
         assert(devices[0].disable_calls > disables && devices[0].duty_writes == writes);
-        MotorStatus status;
-        assert(MotorStateMachine_ReadStatus(machine, &status));
-        assert(isnan(status.position_rad) && isnan(status.speed_rad_s));
+        ProtocolResponse reply = {0};
+        uint8_t motor_sel[1] = {PROTOCOL_MOTOR_AXIS_SELECTOR};
+        assert(call_app(
+                   &apps[0], PROTOCOL_MASTER_ID, PROTOCOL_GET_MOTOR_STATE, motor_sel, 1U, &reply) ==
+               YG_PROTOCOL_OK);
+        assert((int32_t)YgProtocol_ReadU32Le(reply.data + 12U) == INT32_MIN &&
+               (int32_t)YgProtocol_ReadU32Le(reply.data + 20U) == INT32_MIN);
         MotorAxis_SupervisorTick(axis);
         assert(machine->state == MOTOR_STATE_FAULT);
         if (expected_fault == MOTOR_FAULT_ENCODER)
@@ -1281,9 +1137,7 @@ int main(void)
     motion_permission_expires();
     test_maintenance_storage_exclusion();
     parameter_and_output_services();
-    calibration_readback_services();
     output_mechanical_zero();
-    test_recovered_plan_parameters();
     test_ramp_parameter_roundtrip();
 #if MOTOR_FIVE_PROTECTIONS_ENABLED
     test_axis_protection_entry_points();

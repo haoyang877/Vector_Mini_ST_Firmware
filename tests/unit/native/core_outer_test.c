@@ -123,7 +123,10 @@ bool PositionCascade_UpdateControl(PositionCascadeState *instance,
     (void)instance;
     ++s_updates;
     s_config = *config;
-    if (!s_core_valid)
+    if (!s_core_valid || !(config->current_limit_a > 0.0f) || !(config->maximum_speed > 0.0f) ||
+        !(config->speed_limit_rad_s > 0.0f) || !(config->position_error_window > 0.0f) ||
+        !(config->position_kp >= 0.0f) || !(config->position_kd >= 0.0f) ||
+        !(config->speed_kp >= 0.0f) || !(config->speed_ki >= 0.0f))
     {
         return false;
     }
@@ -184,7 +187,7 @@ static void check_configuration(void)
     setup(MOTOR_CONTROL_POSITION);
     tick();
     CHECK(MotorOuterLoop_IsReady(&outer) && s_motor.iq_target_a == 4.0f);
-    CHECK(s_config.call_divider == 1U && s_config.update_period_s == SPEED_LOOP_TS_S);
+    CHECK(s_config.update_period_s == SPEED_LOOP_TS_S);
     CHECK(s_config.target_position == 0.3f &&
           s_config.velocity_filter_hz ==
               (ENCODER_SPEED_PLL_HZ > 0U ? 0.0f : POSITION_SERVO_VELOCITY_FILTER_HZ));
@@ -394,10 +397,10 @@ static void check_roll_position_hold(void)
         tick();
         float regular_filter_hz =
             s_encoder.speed_pll_hz > 0.0f ? 0.0f : POSITION_SERVO_VELOCITY_FILTER_HZ;
-        CHECK(outer.cascade.config.velocity_filter_hz ==
+        CHECK(outer.cascade_config.velocity_filter_hz ==
               (roll ? ROLL_POSITION_VELOCITY_FILTER_HZ : regular_filter_hz));
-        CHECK(fabsf(outer.cascade.config.friction_current_a - (roll ? 2.7207f : 0.0f)) < 1e-4f);
-        CHECK((outer.cascade.config.inertia_gain_a_per_rad_s2 > 0.0f) == roll);
+        CHECK(fabsf(outer.cascade_config.friction_current_a - (roll ? 2.7207f : 0.0f)) < 1e-4f);
+        CHECK((outer.cascade_config.inertia_gain_a_per_rad_s2 > 0.0f) == roll);
         CHECK(MotorOuterLoop_IsReady(&outer) && s_motor.position_target_reached);
         /* 同一到位样本之后两种板型均须完成 50 ms，位置到位状态仍即时发布。 */
         for (unsigned step = 1U; step < CASCADE_POSITION_LOOP_FREQ / 20U; ++step)

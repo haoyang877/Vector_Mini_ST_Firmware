@@ -176,12 +176,8 @@ class MotorStateMachineBoundaryTests(unittest.TestCase):
                 "app_loader.c",
                 "app_rtt.c",
                 "diagnostics/app_hardware_check.c",
-                "diagnostics/app_hardware_check_stages.c",
                 "protocol/app_protocol.c",
-                "protocol/app_motor_configuration.c",
                 "axis/motor_state_machine.c",
-                "axis/motor_state_machine_foreground.c",
-                "axis/motor_state_machine_calibration.c",
                 "axis/motor_axis.c",
                 "axis/motor_axis_parameters.c",
                 "axis/motor_calibration.c",
@@ -199,35 +195,23 @@ class MotorStateMachineBoundaryTests(unittest.TestCase):
         ).split("{", 1)[1]
         self.assertNotRegex(core, r"Bsp|MotorMaintenance|g_motor_context|MotorStateMachine_")
         owner = production_text(axis_dir / "motor_state_machine.c")
-        foreground = production_text(axis_dir / "motor_state_machine_foreground.c")
-        calibration = production_text(axis_dir / "motor_state_machine_calibration.c")
-        writes = re.compile(r"\bmachine->state\s*=(?!=)")
-        init = function_source(owner, "MotorStateMachine_Init")
-        transition = function_source(owner, "MotorStateMachine_Transition")
-        self.assertNotRegex(owner.replace(init, "").replace(transition, ""), writes)
-        self.assertNotRegex(foreground, writes)
-        self.assertNotRegex(calibration, writes)
-        for event in ("RUN", "CALIBRATE", "CLEAR", "STOP", "FAULT", "COMPLETE"):
-            self.assertIn(f"case MOTOR_STATE_EVENT_{event}:", transition)
         self.assertIn(
-            "machine->state = MOTOR_STATE_IDLE;", function_source(owner, "MotorStateMachine_Init")
+            "m->state = MOTOR_STATE_IDLE;", function_source(owner, "MotorStateMachine_Init")
         )
-        self.assertIn("machine->state = MotorStateMachine_NextState", transition)
-        combined = owner + "\n" + foreground
+        self.assertIn("MotorStateMachine_NextState(", owner)
+        writes = re.compile(r"\bm->state\s*=(?!=)")
         for name in (
             "MotorStateMachine_SetTarget",
-            "MotorStateMachine_ReadOuterInputs",
-            "MotorStateMachine_ReadStatus",
-            "validate_and_set_mode_target",
-            "read_slow_feedback",
+            "MotorStateMachine_BeginOuterTick",
+            "MotorStateMachine_ReadOutputCoordinates",
         ):
-            control = function_source(combined, name)
+            control = function_source(owner, name)
             self.assertNotRegex(control, writes)
             self.assertNotRegex(
                 control, r"\bphase_enable_epoch\s*=(?!=)|\bpower->(?:enable|disable)\("
             )
-        self.assertNotRegex(combined + calibration, r"\b(?:run|execute|start)_self_test\s*\(")
-        self.assertNotIn("MotorStateMachine_ReadReadiness", combined + calibration)
+        self.assertNotRegex(owner, r"\b(?:run|execute|start)_self_test\s*\(")
+        self.assertNotIn("MotorStateMachine_ReadReadiness", owner)
 
 
 if __name__ == "__main__":

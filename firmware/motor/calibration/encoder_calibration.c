@@ -51,6 +51,11 @@ static __attribute__((noinline)) int32_t unwrap_q15(int32_t value_q15, int32_t r
     return value_q15;
 }
 
+static uint32_t ticks_of(float seconds)
+{
+    return (uint32_t)(seconds * (float)FOC_FREQ);
+}
+
 static __attribute__((noinline)) float ramp_ratio(uint32_t ticks, float duration_s)
 {
     return Math_Constrain((float)ticks * FOC_TS_S / duration_s, 0.0f, 1.0f);
@@ -243,11 +248,6 @@ bool EncoderCalibration_PublishLut(EncoderCalibrationSession *session,
     return true;
 }
 
-static const SensorlessStartupConfig *calibration_startup(const MotorConfiguration *config)
-{
-    return config->preset != NULL ? config->preset->startup : &SensorlessStartup_EncoderCalibConfig;
-}
-
 static float calibration_speed(const MotorConfiguration *config)
 {
     return config->preset != NULL ? config->preset->calibration_speed_rad_s
@@ -267,7 +267,7 @@ static bool speed_is_stable(const EncoderCalibrationControl *drive)
         calibration_speed(drive->configuration) * SENSORLESS_ENCODER_CALIB_SPEED_ERROR_RATIO;
     /* 复位后的滤波速度可能暂存旧值，原始速度须已恢复到观测器可用范围。 */
     return FluxObserver_GetElecVel(drive->observer) >=
-               calibration_startup(drive->configuration)->minimum_electrical_velocity_rad_s &&
+               SENSORLESS_ENCODER_CALIB_MIN_ELEC_VEL_RAD_S &&
            Math_Abs(drive->startup->speed_feedback_rad_s -
                     calibration_speed(drive->configuration)) <= tolerance_rad_s &&
            Math_Abs(drive->motor->speed_ramped_rad_s - calibration_speed(drive->configuration)) <=
@@ -282,16 +282,15 @@ static bool tracks_epoch(const EncoderCalibrationControl *drive, uint32_t positi
 
 static float get_stop_speed(const MotorConfiguration *config)
 {
-    float min_mech_rad_s = calibration_startup(config)->minimum_electrical_velocity_rad_s /
-                           (float)config->model.motor_pole_pairs;
+    float min_mech_rad_s =
+        SENSORLESS_ENCODER_CALIB_MIN_ELEC_VEL_RAD_S / (float)config->model.motor_pole_pairs;
     return Math_Min(min_mech_rad_s * SENSORLESS_ENCODER_CALIB_STOP_SPEED_MARGIN,
                     calibration_speed(config));
 }
 
 static bool can_brake(const EncoderCalibrationControl *drive)
 {
-    float min_elec_rad_s =
-        calibration_startup(drive->configuration)->minimum_electrical_velocity_rad_s;
+    float min_elec_rad_s = SENSORLESS_ENCODER_CALIB_MIN_ELEC_VEL_RAD_S;
     float elec_vel_rad_s = FluxObserver_GetElecVel(drive->observer);
     float phase_rad = FluxObserver_GetElecPhase(drive->observer);
     float mech_vel_rad_s = Encoder_GetMechVelContinuous(drive->encoder);
@@ -318,8 +317,7 @@ static MotorTaskResult run_sensorless(EncoderCalibrationSession *session,
                           drive->motor,
                           &session->lut.speed_pi,
                           drive->observer,
-                          drive->startup,
-                          calibration_startup(drive->configuration));
+                          drive->startup);
     if (drive->motor->fault_code != MOTOR_FAULT_NONE)
     {
         reset_drive(session, drive);
@@ -343,8 +341,7 @@ static MotorFaultCode step_startup(EncoderCalibrationSession *session,
     if (startup->clear_bin == ENCODER_OFFSET_LUT_SIZE &&
         drive->startup->state == SENSORLESS_STARTUP_CLOSED_LOOP && speed_is_stable(drive))
     {
-        if (++startup->stable_ticks >=
-            (uint32_t)(SENSORLESS_ENCODER_CALIB_SPEED_STABLE_TIME_S / FOC_TS_S))
+        if (++startup->stable_ticks >= ticks_of(SENSORLESS_ENCODER_CALIB_SPEED_STABLE_TIME_S))
         {
             float elec_pos_rad = FluxObserver_GetElecPos(drive->observer);
             session->lut.stage.sampling = (EncoderCalibrationSamplingState){
@@ -363,7 +360,7 @@ static MotorFaultCode step_startup(EncoderCalibrationSession *session,
     {
         startup->stable_ticks = 0U;
     }
-    return ++startup->ticks >= (uint32_t)(SENSORLESS_ENCODER_CALIB_STARTUP_TIMEOUT_S / FOC_TS_S)
+    return ++startup->ticks >= ticks_of(SENSORLESS_ENCODER_CALIB_STARTUP_TIMEOUT_S)
                ? MOTOR_FAULT_SENSORLESS
                : MOTOR_FAULT_NONE;
 }
@@ -400,7 +397,7 @@ static MotorFaultCode step_sample_cw(EncoderCalibrationSession *session,
         session->lut.stage.build = (EncoderCalibrationBuildState){.position_epoch = position_epoch};
         session->lut.phase = CS_OBS_BUILD_LUT;
     }
-    else if (++sampling->ticks >= (uint32_t)(SENSORLESS_ENCODER_CALIB_SAMPLE_TIMEOUT_S / FOC_TS_S))
+    else if (++sampling->ticks >= ticks_of(SENSORLESS_ENCODER_CALIB_SAMPLE_TIMEOUT_S))
     {
         return MOTOR_FAULT_SENSORLESS;
     }
@@ -487,7 +484,7 @@ static MotorTaskResult step_stop(EncoderCalibrationSession *session,
         float mech_vel_rad_s = FluxObserver_GetElecVel(drive->observer) /
                                (float)drive->configuration->model.motor_pole_pairs;
         ++stop->ticks;
-        if (stop->ticks >= (uint32_t)(SENSORLESS_ENCODER_CALIB_STOP_DECEL_TIME_S / FOC_TS_S) &&
+        if (stop->ticks >= ticks_of(SENSORLESS_ENCODER_CALIB_STOP_DECEL_TIME_S) &&
             Math_Abs(mech_vel_rad_s) <=
                 stop_rad_s * (1.0f + SENSORLESS_ENCODER_CALIB_STOP_SPEED_TOLERANCE_RATIO))
         {
@@ -495,8 +492,7 @@ static MotorTaskResult step_stop(EncoderCalibrationSession *session,
             stop->ticks = 0U;
             session->lut.phase = CS_OBS_STOP_CURRENT;
         }
-        else if (stop->ticks >=
-                 (uint32_t)(SENSORLESS_ENCODER_CALIB_STOP_DECEL_TIMEOUT_S / FOC_TS_S))
+        else if (stop->ticks >= ticks_of(SENSORLESS_ENCODER_CALIB_STOP_DECEL_TIMEOUT_S))
         {
             return fail_lut(session, drive, MOTOR_FAULT_SENSORLESS);
         }
@@ -511,7 +507,7 @@ static MotorTaskResult step_stop(EncoderCalibrationSession *session,
                        motor,
                        FluxObserver_GetElecPhase(drive->observer),
                        FluxObserver_GetElecVel(drive->observer));
-        if (stop->ticks >= (uint32_t)(SENSORLESS_ENCODER_CALIB_STOP_CURRENT_RAMP_TIME_S / FOC_TS_S))
+        if (stop->ticks >= ticks_of(SENSORLESS_ENCODER_CALIB_STOP_CURRENT_RAMP_TIME_S))
         {
             return finish_lut(session, drive);
         }

@@ -27,11 +27,11 @@ static void trace_control(uint32_t tag, float value)
     memcpy(&bits, &value, sizeof(bits));
     control_hash = ((control_hash ^ tag) * 16777619U ^ bits) * 16777619U;
 }
-const SensorlessStartupConfig SensorlessStartup_EncoderCalibConfig = {
-    .align_current_ramp_time_s = SENSORLESS_ENCODER_CALIB_ALIGN_CURRENT_RAMP_TIME_S,
-    .align_hold_time_s = SENSORLESS_ENCODER_CALIB_ALIGN_HOLD_TIME_S,
-    .minimum_electrical_velocity_rad_s = 1.0f,
-};
+static const MotorStartupTuning s_test_startup_tuning = {
+    SENSORLESS_ENCODER_CALIB_ALIGN_CURRENT_A,
+    SENSORLESS_ENCODER_CALIB_STARTUP_IQ_A,
+    SENSORLESS_ENCODER_CALIB_STARTUP_IQ_RAMP_TIME_S,
+    0.05f};
 
 void MotorFault_Report(MotorControlState *motor, MotorFaultCode fault)
 {
@@ -48,16 +48,13 @@ void SensorlessStartup_Run(const MotorConfiguration *configuration,
                            MotorControlState *motor,
                            PiController *controller,
                            FluxObserverState *observer,
-                           SensorlessStartupState *startup,
-                           const SensorlessStartupConfig *config)
+                           SensorlessStartupState *startup)
 {
     (void)foc;
     (void)configuration;
-    (void)foc;
     (void)motor;
     (void)controller;
     (void)observer;
-    assert(config == &SensorlessStartup_EncoderCalibConfig);
     trace_control(3U, motor->speed_target_rad_s);
     trace_control(4U, motor->speed_ramped_rad_s);
     trace_control(5U, startup->speed_pi_output_max);
@@ -476,7 +473,7 @@ static void check_lut_flow(const CalibrationMotion *motion, uint16_t turns)
     SensorlessStartupState startup = {0};
     EncoderCalibrationWorkspace workspace;
     const MotorAxisPreset preset = {
-        .startup = &SensorlessStartup_EncoderCalibConfig,
+        .startup = &s_test_startup_tuning,
         .calibration_speed_rad_s = SENSORLESS_ENCODER_CALIB_SPEED_MEC_RAD_S,
         .calibration_mechanical_turns = turns,
     };
@@ -566,8 +563,8 @@ static void check_lut_flow(const CalibrationMotion *motion, uint16_t turns)
 static void check_flow(void)
 {
     const CalibrationMotion motions[] = {
-        {1, 0.0f, 0.0f, 0.0f},
-        {7, 123.0f, 65000.0f, 768.0f},
+        {18, 0.0f, 0.0f, 0.0f},
+        {18, 123.0f, 65000.0f, 768.0f},
         {21, 246.0f, 17000.0f, 512.0f},
     };
     for (unsigned i = 0U; i < sizeof(motions) / sizeof(motions[0]); ++i)
@@ -621,7 +618,7 @@ typedef struct
 static void reset_fixture(CalibrationFixture *fixture)
 {
     memset(fixture, 0, sizeof(*fixture));
-    fixture->configuration.model.motor_pole_pairs = 1;
+    fixture->configuration.model.motor_pole_pairs = 18;
     fixture->configuration.model.motor_phase_resistance_ohm = 0.1f;
     fixture->configuration.model.motor_d_inductance_h = 0.0002f;
     fixture->configuration.model.motor_q_inductance_h = 0.0002f;
@@ -638,7 +635,7 @@ static void reset_fixture(CalibrationFixture *fixture)
 
 static MotorTaskResult step_fixture(CalibrationFixture *fixture)
 {
-    const CalibrationMotion motion = {1, 0.0f, 0.0f, 0.0f};
+    const CalibrationMotion motion = {18, 0.0f, 0.0f, 0.0f};
     sample_motion(&motion, &fixture->observer, &fixture->encoder);
     return step_lut(&fixture->configuration,
                     &fixture->foc,

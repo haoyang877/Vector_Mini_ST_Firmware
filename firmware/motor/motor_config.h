@@ -20,29 +20,6 @@ typedef struct
     float id_kp, id_ki, iq_kp, iq_ki;
 } MotorModelConfig;
 
-typedef struct
-{
-    float align_current_ramp_time_s;
-    float align_hold_time_s;
-    float align_current_a;
-    float startup_iq_initial_a;
-    float startup_iq_a;
-    float startup_iq_ramp_time_s;
-    float startup_id_a;
-    float minimum_current_limit_a;
-    float minimum_electrical_velocity_rad_s;
-    float target_electrical_velocity_rad_s;
-    float startup_ramp_time_s;
-    float speed_lock_time_s;
-    float speed_lock_filter_alpha;
-    float observer_lock_ratio;
-    float angle_handoff_time_s;
-    float lock_timeout_s;
-    float id_ramp_down_time_s;
-    float observer_loss_time_s;
-    float speed_kp, speed_ki; /* 标定专用归一化速度 PI 增益。 */
-} SensorlessStartupConfig;
-
 /* 由经过校验的轴身份在启动时绑定；算法只使用只读配置。 */
 typedef struct
 {
@@ -53,22 +30,30 @@ typedef struct
     /* 无已核实的型号热参数时，由工装提供本机数据。 */
 } MotorElectricalPreset;
 
+/** @brief 标定无感启动的轴差异项（其余默认时序共用 CALIB_STARTUP_CONFIG）。 */
+typedef struct
+{
+    float align_current_a;
+    float startup_iq_a;
+    float startup_iq_ramp_time_s;
+    float speed_kp;
+} MotorStartupTuning;
+
 typedef struct
 {
     uint8_t node_id;
-    MotorJointType joint;
-    const char *model_name; /* 装配铭牌，可共用相同的电气模型。 */
+    uint8_t joint;
+    uint8_t has_linear_hall;
+    uint8_t calibration_mechanical_turns; /* LUT采样机械圈数；零使用通用回退值。 */
     const MotorElectricalPreset *electrical;
-    const SensorlessStartupConfig *startup;
+    const MotorStartupTuning *startup;
+    const MotorJointControlConfig *control;
     float calibration_speed_rad_s, calibration_limit_a, speed_ceiling_rad_s;
-    MotorJointControlConfig control;
     /* 装配标称阻尼力矩；Roll 位置控制按电机模型换算补偿电流。 */
     float damper_torque_nm;
     /* 对称机械行程的单侧上限，输出轴 rad；连续旋转轮填零。 */
     float output_travel_limit_rad;
     float gear_ratio; /* 每输出轴一圈的电机轴圈数。 */
-    bool has_linear_hall;
-    uint16_t calibration_mechanical_turns; /* LUT采样机械圈数；零使用通用回退值。 */
 } MotorAxisPreset;
 
 /**

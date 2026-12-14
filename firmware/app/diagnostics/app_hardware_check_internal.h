@@ -44,17 +44,17 @@ enum
 };
 
 /**
- * @brief 计算噪声统计窗口的均值与 RMS，并返回未开方的整数方差项。
+ * @brief 计算噪声统计窗口的均值与 RMS，并返回去中心化后的均方根计数。
  * @param noise 已累计的噪声统计窗口。
  * @param samples 本窗口累计样本数。
  * @param mean 输出均值（单位 ADC counts）。
  * @param rms 输出均方根噪声（单位 ADC counts）。
- * @return n * sum(x^2) - sum(x)^2 整数方差项，供静默噪声门限比较。
+ * @return RMS 计数，供静默噪声门限比较。
  */
-int64_t AppHardwareCheck_ReadNoise(const HardwareCheckNoiseWindow *noise,
-                                   uint32_t samples,
-                                   float *mean,
-                                   float *rms);
+float AppHardwareCheck_ReadNoise(const HardwareCheckNoiseWindow *noise,
+                                 uint32_t samples,
+                                 float *mean,
+                                 float *rms);
 
 /**
  * @brief 冻结指定测量项的最终显示值与有效掩码。

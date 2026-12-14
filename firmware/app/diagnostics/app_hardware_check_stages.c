@@ -18,10 +18,16 @@ typedef enum
     DRIVE_PHASE_ABORT
 } DrivePhaseStatus;
 
-static void accumulate(HardwareCheckNoiseWindow *window, int32_t centered_q4)
+static void accumulate(HardwareCheckNoiseWindow *window, int32_t centered_q4, bool first)
 {
-    window->sum += centered_q4;
-    window->squares += centered_q4 * centered_q4;
+    float x = (float)centered_q4;
+    if (first)
+    {
+        window->anchor = x;
+    }
+    x -= window->anchor;
+    window->sum += x;
+    window->squares += x * x;
 }
 
 static bool noise_passes(const AppHardwareCheck *check,
@@ -29,13 +35,11 @@ static bool noise_passes(const AppHardwareCheck *check,
                          int32_t rms_limit_counts,
                          bool check_bias)
 {
-    int64_t n = HARDWARE_CHECK_STATIC_SAMPLES;
-    int64_t variance = AppHardwareCheck_ReadNoise(
+    float rms = AppHardwareCheck_ReadNoise(
         window, HARDWARE_CHECK_STATIC_SAMPLES, &window->mean_counts, &window->rms_counts);
-    int64_t rms_limit_q4 = 4 * n * rms_limit_counts;
-    int64_t bias_limit_q4 = 4 * n * check->limits[CHECK_CURRENT_BIAS_COUNTS];
-    return variance < rms_limit_q4 * rms_limit_q4 &&
-           (!check_bias || (window->sum > -bias_limit_q4 && window->sum < bias_limit_q4));
+    float bias = fabsf(window->mean_counts - 2048.0f);
+    return rms < (float)rms_limit_counts &&
+           (!check_bias || bias < (float)check->limits[CHECK_CURRENT_BIAS_COUNTS]);
 }
 
 static float hall_turns(HardwareCheckState *state, const HardwareCheckSample *sample)
@@ -129,7 +133,9 @@ void AppHardwareCheck_StaticSample(AppHardwareCheck *check, const HardwareCheckS
     unsigned item = state->static_item;
     if (item <= ITEM_IBUS)
     {
-        accumulate(&state->noise[item], (int32_t)sample->current_q4[item] - 8192);
+        accumulate(&state->noise[item],
+                   (int32_t)sample->current_q4[item] - 8192,
+                   state->static_samples == 0U);
     }
     else if (item == ITEM_ROTOR_STATIC)
     {
@@ -169,7 +175,9 @@ void AppHardwareCheck_StaticSample(AppHardwareCheck *check, const HardwareCheckS
     {
         for (unsigned i = 0U; i < 2U; ++i)
         {
-            accumulate(&state->noise[4U + i], 4 * ((int32_t)sample->hall[i] - 2048));
+            accumulate(&state->noise[4U + i],
+                       4 * ((int32_t)sample->hall[i] - 2048),
+                       state->static_samples == 0U);
         }
         if (state->hall_calibrated && state->static_samples % (FOC_FREQ / 1000U) == 0U)
         {

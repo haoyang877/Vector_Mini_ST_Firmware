@@ -77,10 +77,17 @@ static void add_angle(EncoderCalibrationAngleMean *mean, uint16_t angle_q15)
     mean->count++;
 }
 
-/* 保持期至少采样一次后调用。 */
+/* 保持期至少采样一次后调用（拆为锚点与 32 位相对偏移除法，避免 64 位除法库依赖）。 */
 static uint16_t mean_q15(const EncoderCalibrationAngleMean *mean)
 {
-    return (uint16_t)(mean->sum_q15 / (int64_t)mean->count);
+    int32_t n = (int32_t)mean->count;
+    int32_t rel = (int32_t)(mean->sum_q15 - (int64_t)mean->anchor_q15 * n);
+    int32_t q = rel / n;
+    if (rel < 0 && mean->sum_q15 >= 0 && rel % n != 0)
+    {
+        q--;
+    }
+    return (uint16_t)((int32_t)mean->anchor_q15 + q);
 }
 
 static void sample_lut(EncoderCalibrationWorkspace *workspace,

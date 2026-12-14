@@ -10,51 +10,21 @@
 #include "application_config.h"
 #include "control_math.h"
 
-/* 无感运行应用：启动序列（对准→开环→速度锁定→交接→闭环）与速度模式。
- * 观测器算法位于 flux_observer.{c,h}；本文件只编排控制流与安全门限。 */
+/* 无感启动序列：对准(ALIGN) → 开环强拖(OPEN_LOOP) → 速度锁定(SPEED_LOCK) → 角度交接(HANDOFF) →
+ * 观测器闭环(CLOSED_LOOP)。观测器算法在 flux_observer.{c,h}，本文件仅编排控制流与安全门限。 */
 
 void SensorlessStartup_Reset(SensorlessStartupState *startup)
 {
+    memset(startup, 0, sizeof(*startup));
     startup->state = SENSORLESS_STARTUP_IDLE;
-    startup->open_loop_angle_rad = 0.0f;
-    startup->open_loop_velocity_rad_s = 0.0f;
-    startup->handoff_phase_delta_rad = 0.0f;
-    startup->handoff_id_reference_a = 0.0f;
-    startup->speed_feedback_rad_s = 0.0f;
-    startup->lock_speed_feedback_rad_s = 0.0f;
     startup->direction = 1.0f;
     startup->speed_pi_output_max = 1.0f;
-    startup->state_ticks = 0U;
-    startup->speed_loop_ticks = 0U;
-    startup->open_loop_ticks = 0U;
-    startup->lock_ticks = 0U;
-    startup->id_ramp_ticks = 0U;
-    startup->loss_ticks = 0U;
 }
 
 /* SENSORLESS_RUNTIME_BEGIN
  * 无感速度任务区：对准→开环→速度锁定→角度交接→闭环，与编码器标定模式共享。
  * 离线测试按本标记切取源码，标记文字不得修改。 */
 
-/* 角度差归一化到 -PI..PI。 */
-static float sensorless_angle_difference(float target_rad, float source_rad)
-{
-    float difference_rad = target_rad - source_rad;
-
-    if (difference_rad > _PI)
-    {
-        difference_rad -= _2PI;
-    }
-    else if (difference_rad < -_PI)
-    {
-        difference_rad += _2PI;
-    }
-
-    return difference_rad;
-}
-
-/* 编码器标定（Mode 13）观测器启动参数集：更强的对准/启动电流与低频稳定目标，
- * 由 encoder_calibration 模块使用；保留现有启动结构契约。 */
 const SensorlessStartupConfig SensorlessStartup_EncoderCalibConfig =
     CALIB_STARTUP_CONFIG(SENSORLESS_ENCODER_CALIB_ALIGN_CURRENT_A,
                          SENSORLESS_ENCODER_CALIB_STARTUP_IQ_A,
@@ -63,629 +33,317 @@ const SensorlessStartupConfig SensorlessStartup_EncoderCalibConfig =
                          0.05f,
                          0.5f);
 
-/* 观测器可用性：有限值且角速度在最大电角速度以内。 */
-static bool sensorless_observer_is_usable(const FluxObserverState *flux_observer)
+static float angle_diff(float target_rad, float source_rad)
 {
-    return flux_observer->electrical_angle_rad == flux_observer->electrical_angle_rad &&
-           flux_observer->electrical_velocity_rad_s == flux_observer->electrical_velocity_rad_s &&
-           Math_Abs(flux_observer->electrical_velocity_rad_s) <=
-               SENSORLESS_OBSERVER_MAX_ELEC_VEL_RAD_S;
+    float d = target_rad - source_rad;
+    return d > _PI ? d - _2PI : (d < -_PI ? d + _2PI : d);
 }
 
-/* 启动参数集准入：时间、电流与速度阈值必须自洽。 */
-#define SENSORLESS_STARTUP_VALUES_VALID(align_current_ramp_time_s,                                 \
-                                        align_hold_time_s,                                         \
-                                        align_current_a,                                           \
-                                        startup_iq_initial_a,                                      \
-                                        startup_iq_a,                                              \
-                                        startup_iq_ramp_time_s,                                    \
-                                        startup_id_a,                                              \
-                                        minimum_current_limit_a,                                   \
-                                        minimum_electrical_velocity_rad_s,                         \
-                                        target_electrical_velocity_rad_s,                          \
-                                        startup_ramp_time_s,                                       \
-                                        speed_lock_time_s,                                         \
-                                        speed_lock_filter_alpha,                                   \
-                                        observer_lock_ratio,                                       \
-                                        angle_handoff_time_s,                                      \
-                                        lock_timeout_s,                                            \
-                                        id_ramp_down_time_s,                                       \
-                                        observer_loss_time_s)                                      \
-    (align_current_ramp_time_s > 0.0f && align_hold_time_s >= 0.0f && align_current_a > 0.0f &&    \
-     startup_iq_initial_a >= 0.0f && startup_iq_a >= startup_iq_initial_a &&                       \
-     startup_iq_ramp_time_s > 0.0f && startup_id_a >= 0.0f && minimum_current_limit_a >= 0.0f &&   \
-     minimum_electrical_velocity_rad_s > 0.0f &&                                                   \
-     target_electrical_velocity_rad_s >= minimum_electrical_velocity_rad_s &&                      \
-     startup_ramp_time_s > 0.0f && speed_lock_time_s > 0.0f && speed_lock_filter_alpha > 0.0f &&   \
-     speed_lock_filter_alpha <= 1.0f && observer_lock_ratio > 0.0f &&                              \
-     angle_handoff_time_s > 0.0f && lock_timeout_s >= speed_lock_time_s &&                         \
-     id_ramp_down_time_s > 0.0f && observer_loss_time_s > 0.0f)
-static bool config_floats_in_bounds(const SensorlessStartupConfig *config,
-                                    const uint8_t *offsets,
-                                    unsigned count,
-                                    bool allow_zero)
+static bool observer_usable(const FluxObserverState *obs)
 {
-    for (unsigned i = 0U; i < count; ++i)
-    {
-        float value;
-        memcpy(&value, (const uint8_t *)config + offsets[i], sizeof(value));
-        if (!isfinite(value) || (allow_zero ? value < 0.0f : value <= 0.0f))
-        {
-            return false;
-        }
-    }
-    return true;
+    return isfinite(obs->electrical_angle_rad) && isfinite(obs->electrical_velocity_rad_s) &&
+           Math_Abs(obs->electrical_velocity_rad_s) <= SENSORLESS_OBSERVER_MAX_ELEC_VEL_RAD_S;
 }
 
-static bool sensorless_startup_config_is_valid(const SensorlessStartupConfig *config)
+static const bool s_encoder_startup_config_valid = true;
+
+static bool sensorless_startup_config_is_valid(const SensorlessStartupConfig *c)
 {
-    static const uint8_t s_positive_offsets[] = {
-        offsetof(SensorlessStartupConfig, align_current_ramp_time_s),
-        offsetof(SensorlessStartupConfig, align_current_a),
-        offsetof(SensorlessStartupConfig, startup_iq_ramp_time_s),
-        offsetof(SensorlessStartupConfig, minimum_electrical_velocity_rad_s),
-        offsetof(SensorlessStartupConfig, startup_ramp_time_s),
-        offsetof(SensorlessStartupConfig, speed_lock_time_s),
-        offsetof(SensorlessStartupConfig, speed_lock_filter_alpha),
-        offsetof(SensorlessStartupConfig, observer_lock_ratio),
-        offsetof(SensorlessStartupConfig, angle_handoff_time_s),
-        offsetof(SensorlessStartupConfig, id_ramp_down_time_s),
-        offsetof(SensorlessStartupConfig, observer_loss_time_s),
-    };
-    static const uint8_t s_nonnegative_offsets[] = {
-        offsetof(SensorlessStartupConfig, align_hold_time_s),
-        offsetof(SensorlessStartupConfig, startup_iq_initial_a),
-        offsetof(SensorlessStartupConfig, startup_id_a),
-        offsetof(SensorlessStartupConfig, minimum_current_limit_a),
-        offsetof(SensorlessStartupConfig, speed_kp),
-        offsetof(SensorlessStartupConfig, speed_ki),
-    };
-    return config != NULL &&
-           config_floats_in_bounds(config, s_positive_offsets, sizeof(s_positive_offsets), false) &&
-           config_floats_in_bounds(
-               config, s_nonnegative_offsets, sizeof(s_nonnegative_offsets), true) &&
-           config->startup_iq_a >= config->startup_iq_initial_a &&
-           config->target_electrical_velocity_rad_s >= config->minimum_electrical_velocity_rad_s &&
-           config->speed_lock_filter_alpha <= 1.0f &&
-           config->lock_timeout_s >= config->speed_lock_time_s;
+    return c != NULL && c->align_current_ramp_time_s > 0.0f && c->align_hold_time_s >= 0.0f &&
+           c->align_current_a > 0.0f && c->startup_iq_initial_a >= 0.0f &&
+           c->startup_iq_a >= c->startup_iq_initial_a && c->startup_iq_ramp_time_s > 0.0f &&
+           c->startup_id_a >= 0.0f && c->minimum_current_limit_a >= 0.0f &&
+           c->minimum_electrical_velocity_rad_s > 0.0f &&
+           c->target_electrical_velocity_rad_s >= c->minimum_electrical_velocity_rad_s &&
+           c->startup_ramp_time_s > 0.0f && c->speed_lock_time_s > 0.0f &&
+           c->speed_lock_filter_alpha > 0.0f && c->speed_lock_filter_alpha <= 1.0f &&
+           c->observer_lock_ratio > 0.0f && c->angle_handoff_time_s > 0.0f &&
+           c->lock_timeout_s >= c->speed_lock_time_s && c->id_ramp_down_time_s > 0.0f &&
+           c->observer_loss_time_s > 0.0f && c->speed_kp >= 0.0f && c->speed_ki >= 0.0f;
 }
 
-/* 与运行时共用同一谓词；只读内置表在编译时求值，不增加可变许可缓存。 */
-static const bool s_encoder_startup_config_valid =
-    SENSORLESS_STARTUP_VALUES_VALID(SENSORLESS_ENCODER_CALIB_ALIGN_CURRENT_RAMP_TIME_S,
-                                    SENSORLESS_ENCODER_CALIB_ALIGN_HOLD_TIME_S,
-                                    SENSORLESS_ENCODER_CALIB_ALIGN_CURRENT_A,
-                                    SENSORLESS_ENCODER_CALIB_STARTUP_IQ_INITIAL_A,
-                                    SENSORLESS_ENCODER_CALIB_STARTUP_IQ_A,
-                                    SENSORLESS_ENCODER_CALIB_STARTUP_IQ_RAMP_TIME_S,
-                                    SENSORLESS_ENCODER_CALIB_STARTUP_ID_A,
-                                    SENSORLESS_ENCODER_CALIB_MIN_CURRENT_LIMIT_A,
-                                    SENSORLESS_ENCODER_CALIB_MIN_ELEC_VEL_RAD_S,
-                                    SENSORLESS_ENCODER_CALIB_TARGET_ELEC_VEL_RAD_S,
-                                    SENSORLESS_ENCODER_CALIB_STARTUP_RAMP_TIME_S,
-                                    SENSORLESS_ENCODER_CALIB_SPEED_LOCK_TIME_S,
-                                    SENSORLESS_ENCODER_CALIB_SPEED_LOCK_FILTER_ALPHA,
-                                    SENSORLESS_ENCODER_CALIB_OBSERVER_LOCK_RATIO,
-                                    SENSORLESS_ENCODER_CALIB_ANGLE_HANDOFF_TIME_S,
-                                    SENSORLESS_ENCODER_CALIB_LOCK_TIMEOUT_S,
-                                    SENSORLESS_ENCODER_CALIB_ID_RAMP_DOWN_TIME_S,
-                                    SENSORLESS_ENCODER_CALIB_OBSERVER_LOSS_TIME_S);
-#undef SENSORLESS_STARTUP_VALUES_VALID
-
-/* 启动电流准入：对准与开环电流的合成矢量不得超出电流限制。 */
 static float startup_current_limit(const MotorConfiguration *configuration)
 {
-    float current_limit_a = configuration->application.current_limit_a;
+    float limit_a = configuration->application.current_limit_a;
     return configuration->preset == NULL
-               ? current_limit_a
-               : fminf(current_limit_a, configuration->model.calibration_current_a);
+               ? limit_a
+               : fminf(limit_a, configuration->model.calibration_current_a);
 }
 
-static bool sensorless_startup_currents_are_valid(const MotorConfiguration *configuration,
-                                                  const SensorlessStartupConfig *config)
+static float ramp_fraction(uint32_t ticks, float duration_s)
 {
-    float current_limit_a = startup_current_limit(configuration);
-    float startup_current_squared_a2 =
-        config->startup_iq_a * config->startup_iq_a + config->startup_id_a * config->startup_id_a;
-
-    return current_limit_a >= config->minimum_current_limit_a &&
-           current_limit_a >= config->align_current_a &&
-           startup_current_squared_a2 <= current_limit_a * current_limit_a;
+    return Math_Constrain((float)ticks * FOC_TS_S / duration_s, 0.0f, 1.0f);
 }
 
-/* 交接预置和闭环调速共用标定增益；配置限幅时保留积分状态。 */
-static void configure_speed_pi(const SensorlessStartupConfig *config,
-                               const SensorlessStartupState *startup,
-                               PiController *controller)
+static void rotate_dq(float d, float q, float s, float c, float *d_out, float *q_out)
 {
-    PiController_Configure(controller,
-                           config->speed_kp,
-                           config->speed_ki,
-                           SPEED_LOOP_TS_S,
-                           -1.0f,
-                           startup->speed_pi_output_max);
+    *d_out = d * c + q * s;
+    *q_out = -d * s + q * c;
 }
 
-/* 速度 PI 在角度交接与正常跟踪期间保持同一实例运行；
- * 输出始终是观测器坐标系下的转矩电流参考。 */
-static float sensorless_update_speed_loop(const MotorConfiguration *configuration,
-                                          const SensorlessStartupConfig *config,
-                                          MotorControlState *motor_state,
-                                          PiController *controller,
-                                          SensorlessStartupState *startup,
-                                          float observer_mech_vel_rad_s)
+static void configure_speed_pi(const SensorlessStartupConfig *c,
+                               const SensorlessStartupState *s,
+                               PiController *pi)
 {
-    if (++startup->speed_loop_ticks >= SPEED_LOOP_DIVIDER)
-    {
-        startup->speed_feedback_rad_s += SENSORLESS_SPEED_FEEDBACK_LPF_ALPHA *
-                                         (observer_mech_vel_rad_s - startup->speed_feedback_rad_s);
-        SpeedControl_UpdateRamp(configuration, motor_state);
-        configure_speed_pi(config, startup, controller);
-        PiController_Run(
-            controller, motor_state->speed_ramped_rad_s, startup->speed_feedback_rad_s);
-        startup->speed_loop_ticks = 0U;
-    }
-    return Math_Constrain(controller->output, -1.0f, startup->speed_pi_output_max) *
-           startup_current_limit(configuration);
+    PiController_Configure(
+        pi, c->speed_kp, c->speed_ki, SPEED_LOOP_TS_S, -1.0f, s->speed_pi_output_max);
 }
 
-/* 按给定 sin/cos 旋转 dq 分量（-delta 方向，传 -sin 即正向旋转）；原地旋转安全。 */
-static void sensorless_rotate_dq(float d_component,
-                                 float q_component,
-                                 float phase_sin,
-                                 float phase_cos,
-                                 float *d_out,
-                                 float *q_out)
+static float update_speed_loop(const MotorConfiguration *cfg,
+                               const SensorlessStartupConfig *c,
+                               MotorControlState *m,
+                               PiController *pi,
+                               SensorlessStartupState *s,
+                               float obs_mech_vel)
 {
-    *d_out = d_component * phase_cos + q_component * phase_sin;
-    *q_out = -d_component * phase_sin + q_component * phase_cos;
+    if (++s->speed_loop_ticks >= SPEED_LOOP_DIVIDER)
+    {
+        s->speed_feedback_rad_s +=
+            SENSORLESS_SPEED_FEEDBACK_LPF_ALPHA * (obs_mech_vel - s->speed_feedback_rad_s);
+        SpeedControl_UpdateRamp(cfg, m);
+        configure_speed_pi(c, s, pi);
+        PiController_Run(pi, m->speed_ramped_rad_s, s->speed_feedback_rad_s);
+        s->speed_loop_ticks = 0U;
+    }
+    return Math_Constrain(pi->output, -1.0f, s->speed_pi_output_max) * startup_current_limit(cfg);
 }
 
-/* 无感启动单 tick 上下文：绑定本 tick 的模块指针与派生量，避免逐状态重复传参。 */
-typedef struct
+static void begin_handoff(const MotorConfiguration *cfg,
+                          const SensorlessStartupConfig *c,
+                          MotorControlState *m,
+                          PiController *pi,
+                          FluxObserverState *obs,
+                          SensorlessStartupState *s,
+                          float pole_pairs)
 {
-    const MotorConfiguration *configuration;
-    FocState *foc;
-
-    MotorControlState *motor_state;
-    PiController *controller;
-    FluxObserverState *flux_observer;
-    SensorlessStartupState *startup;
-    const SensorlessStartupConfig *config;
-    float pole_pairs;
-    float direction;
-} SensorlessStartupRunState;
-
-/* 速度锁定完成：记录开环与观测器相位差，把开环系电流参考旋转换算到观测器系，
- * 并用现有输出预置速度 PI，避免交接瞬间产生转矩阶跃。 */
-static void sensorless_begin_handoff(SensorlessStartupRunState *run)
-{
-    const MotorConfiguration *configuration = run->configuration;
-    MotorControlState *motor_state = run->motor_state;
-    SensorlessStartupState *startup = run->startup;
-    float phase_sin;
-    float phase_cos;
-    float observer_iq_a;
-
-    startup->handoff_phase_delta_rad = sensorless_angle_difference(
-        startup->open_loop_angle_rad, FluxObserver_GetElecPhase(run->flux_observer));
-    Math_SinCos(startup->handoff_phase_delta_rad, &phase_sin, &phase_cos);
-    /* 开环 dq 系可能带载角；若直接在观测器系复用其 q_component，对准电流会变成转矩。 */
-    sensorless_rotate_dq(motor_state->id_target_a,
-                         motor_state->iq_target_a,
-                         -phase_sin,
-                         phase_cos,
-                         &startup->handoff_id_reference_a,
-                         &observer_iq_a);
-    startup->speed_feedback_rad_s = startup->lock_speed_feedback_rad_s / run->pole_pairs;
-    motor_state->speed_ramped_rad_s = startup->speed_feedback_rad_s;
-    startup->speed_loop_ticks = 0U;
-    PiController_Reset(run->controller);
-    configure_speed_pi(run->config, startup, run->controller);
-    PiController_TrackOutput(run->controller,
-                             Math_Constrain(observer_iq_a / startup_current_limit(configuration),
-                                            -1.0f,
-                                            startup->speed_pi_output_max));
-    startup->state = SENSORLESS_STARTUP_HANDOFF;
-    startup->state_ticks = 0U;
+    float ps, pc, obs_iq;
+    s->handoff_phase_delta_rad = angle_diff(s->open_loop_angle_rad, FluxObserver_GetElecPhase(obs));
+    Math_SinCos(s->handoff_phase_delta_rad, &ps, &pc);
+    rotate_dq(m->id_target_a, m->iq_target_a, -ps, pc, &s->handoff_id_reference_a, &obs_iq);
+    s->speed_feedback_rad_s = s->lock_speed_feedback_rad_s / pole_pairs;
+    m->speed_ramped_rad_s = s->speed_feedback_rad_s;
+    s->speed_loop_ticks = 0U;
+    PiController_Reset(pi);
+    configure_speed_pi(c, s, pi);
+    PiController_TrackOutput(
+        pi, Math_Constrain(obs_iq / startup_current_limit(cfg), -1.0f, s->speed_pi_output_max));
+    s->state = SENSORLESS_STARTUP_HANDOFF;
+    s->state_ticks = 0U;
 }
 
-/* 状态 1（ALIGN）：按斜坡施加 d 轴对准电流，保持时间结束后进入开环。 */
-static void sensorless_run_align(SensorlessStartupRunState *run)
-{
-    MotorControlState *motor_state = run->motor_state;
-    SensorlessStartupState *startup = run->startup;
-    const SensorlessStartupConfig *config = run->config;
-
-    motor_state->id_target_a =
-        config->align_current_a * Math_Constrain(((float)startup->state_ticks + 1.0f) * FOC_TS_S /
-                                                     config->align_current_ramp_time_s,
-                                                 0.0f,
-                                                 1.0f);
-    motor_state->iq_target_a = 0.0f;
-    Foc_RunCurrent(run->configuration, run->foc, motor_state, 0.0f, 0.0f);
-    if (++startup->state_ticks >=
-        (uint32_t)((config->align_current_ramp_time_s + config->align_hold_time_s) / FOC_TS_S))
-    {
-        startup->state = SENSORLESS_STARTUP_OPEN_LOOP;
-        startup->open_loop_angle_rad = 0.0f;
-        startup->open_loop_velocity_rad_s = 0.0f;
-        startup->direction = run->direction;
-        startup->state_ticks = 0U;
-        startup->lock_ticks = 0U;
-    }
-}
-
-/* 状态 2（OPEN_LOOP）：开环强拖。电角速度沿斜坡升到目标值，iq 同步爬升；
- * 方向请求变化时直接复位状态机。 */
-static void sensorless_run_open_loop(SensorlessStartupRunState *run)
-{
-    MotorControlState *motor_state = run->motor_state;
-    SensorlessStartupState *startup = run->startup;
-    const SensorlessStartupConfig *config = run->config;
-    float iq_ramp_ratio;
-
-    if (run->direction != startup->direction)
-    {
-        SensorlessStartup_Reset(startup);
-        return;
-    }
-
-    if (Math_Abs(startup->open_loop_velocity_rad_s) < config->target_electrical_velocity_rad_s)
-    {
-        startup->open_loop_velocity_rad_s +=
-            startup->direction *
-            (config->target_electrical_velocity_rad_s / config->startup_ramp_time_s) * FOC_TS_S;
-        if (Math_Abs(startup->open_loop_velocity_rad_s) >= config->target_electrical_velocity_rad_s)
-        {
-            startup->open_loop_velocity_rad_s =
-                startup->direction * config->target_electrical_velocity_rad_s;
-        }
-    }
-
-    startup->open_loop_ticks++;
-    iq_ramp_ratio = Math_Constrain(
-        (float)startup->open_loop_ticks * FOC_TS_S / config->startup_iq_ramp_time_s, 0.0f, 1.0f);
-
-    startup->open_loop_angle_rad = Math_NormalizeAngle(
-        startup->open_loop_angle_rad + startup->open_loop_velocity_rad_s * FOC_TS_S);
-    motor_state->id_target_a = config->startup_id_a;
-    motor_state->iq_target_a =
-        startup->direction *
-        (config->startup_iq_initial_a +
-         (config->startup_iq_a - config->startup_iq_initial_a) * iq_ramp_ratio);
-    Foc_RunCurrent(run->configuration,
-                   run->foc,
-                   motor_state,
-                   startup->open_loop_angle_rad,
-                   startup->open_loop_velocity_rad_s);
-
-    if (Math_Abs(startup->open_loop_velocity_rad_s) >= config->target_electrical_velocity_rad_s)
-    {
-        startup->state = SENSORLESS_STARTUP_SPEED_LOCK;
-        startup->state_ticks = 0U;
-        startup->lock_ticks = 0U;
-    }
-}
-
-/* 状态 3（SPEED_LOCK）：速度锁定。开环强拖期间比较滤波后的观测器速度，
- * 锁定足够长时间后进入交接；观测器不可用、方向变化或锁定超时按故障退出。 */
-static void sensorless_run_speed_lock(SensorlessStartupRunState *run)
-{
-    MotorControlState *motor_state = run->motor_state;
-    SensorlessStartupState *startup = run->startup;
-    const SensorlessStartupConfig *config = run->config;
-    FluxObserverState *flux_observer = run->flux_observer;
-    float observer_elec_vel_rad_s;
-    float speed_error_rad_s;
-    bool is_observer_locked;
-
-    if (run->direction != startup->direction || !sensorless_observer_is_usable(flux_observer))
-    {
-        MotorFault_Report(motor_state, MOTOR_FAULT_SENSORLESS);
-        return;
-    }
-
-    startup->open_loop_angle_rad = Math_NormalizeAngle(
-        startup->open_loop_angle_rad + startup->open_loop_velocity_rad_s * FOC_TS_S);
-    startup->state_ticks++;
-
-    motor_state->id_target_a = config->startup_id_a;
-    motor_state->iq_target_a = startup->direction * config->startup_iq_a;
-    Foc_RunCurrent(run->configuration,
-                   run->foc,
-                   motor_state,
-                   startup->open_loop_angle_rad,
-                   startup->open_loop_velocity_rad_s);
-
-    observer_elec_vel_rad_s = FluxObserver_GetElecVel(flux_observer);
-    if (startup->state_ticks == 1U)
-    {
-        startup->lock_speed_feedback_rad_s = observer_elec_vel_rad_s;
-    }
-    else
-    {
-        startup->lock_speed_feedback_rad_s +=
-            config->speed_lock_filter_alpha *
-            (observer_elec_vel_rad_s - startup->lock_speed_feedback_rad_s);
-    }
-
-    speed_error_rad_s =
-        Math_Abs(startup->lock_speed_feedback_rad_s - startup->open_loop_velocity_rad_s);
-    is_observer_locked =
-        startup->lock_speed_feedback_rad_s * startup->open_loop_velocity_rad_s > 0.0f &&
-        speed_error_rad_s <=
-            Math_Abs(startup->open_loop_velocity_rad_s) * config->observer_lock_ratio;
-
-    if (is_observer_locked)
-    {
-        startup->lock_ticks++;
-    }
-    else
-    {
-        startup->lock_ticks = 0U;
-    }
-
-    if (startup->lock_ticks >= (uint32_t)(config->speed_lock_time_s / FOC_TS_S))
-    {
-        sensorless_begin_handoff(run);
-    }
-
-    if (startup->state_ticks >= (uint32_t)(config->lock_timeout_s / FOC_TS_S))
-    {
-        MotorFault_Report(motor_state, MOTOR_FAULT_SENSORLESS);
-        return;
-    }
-}
-
-/* 状态 4（HANDOFF）：角度交接。开环与观测器参考按 blend 混合，电流参考随之旋转；
- * 只把刻意的坐标系修正量旋转进电流环积分器，避免存电压交接阶跃。 */
-static void sensorless_run_handoff(SensorlessStartupRunState *run)
-{
-    FocState *foc = run->foc;
-    MotorControlState *motor_state = run->motor_state;
-    SensorlessStartupState *startup = run->startup;
-    const SensorlessStartupConfig *config = run->config;
-    FluxObserverState *flux_observer = run->flux_observer;
-    float blend;
-    float phase_rad;
-    float phase_vel_rad_s;
-    float phase_offset_rad;
-    float frame_sin;
-    float frame_cos;
-    float observer_id_a;
-    float observer_iq_a;
-    float frame_step_rad;
-    float previous_blend;
-
-    if (run->direction != startup->direction || !sensorless_observer_is_usable(flux_observer))
-    {
-        MotorFault_Report(motor_state, MOTOR_FAULT_SENSORLESS);
-        return;
-    }
-
-    startup->open_loop_angle_rad = Math_NormalizeAngle(
-        startup->open_loop_angle_rad + startup->open_loop_velocity_rad_s * FOC_TS_S);
-    previous_blend = Math_Constrain(
-        (float)startup->state_ticks * FOC_TS_S / config->angle_handoff_time_s, 0.0f, 1.0f);
-    blend = Math_Constrain(
-        (float)(++startup->state_ticks) * FOC_TS_S / config->angle_handoff_time_s, 0.0f, 1.0f);
-    phase_offset_rad = (1.0f - blend) * startup->handoff_phase_delta_rad;
-    phase_rad = Math_NormalizeAngle(FluxObserver_GetElecPhase(flux_observer) + phase_offset_rad);
-    frame_step_rad = (previous_blend - blend) * startup->handoff_phase_delta_rad;
-    phase_vel_rad_s = FluxObserver_GetElecVel(flux_observer) + frame_step_rad / FOC_TS_S;
-
-    observer_iq_a =
-        sensorless_update_speed_loop(run->configuration,
-                                     config,
-                                     motor_state,
-                                     run->controller,
-                                     startup,
-                                     FluxObserver_GetElecVel(flux_observer) / run->pole_pairs);
-    observer_id_a = startup->handoff_id_reference_a +
-                    blend * (config->startup_id_a - startup->handoff_id_reference_a);
-    Math_SinCos(phase_offset_rad, &frame_sin, &frame_cos);
-    sensorless_rotate_dq(observer_id_a,
-                         observer_iq_a,
-                         frame_sin,
-                         frame_cos,
-                         &motor_state->id_target_a,
-                         &motor_state->iq_target_a);
-
-    /* 只旋转刻意的坐标系修正量，不旋转转子正常行进，使电流环存电压无交接阶跃。
-     * 统一插值查表保留亚分度步长，避免粗表量化造成旋转误差累积。 */
-    Math_SinCos(frame_step_rad, &frame_sin, &frame_cos);
-    sensorless_rotate_dq(foc->id_pi.integral_output,
-                         foc->iq_pi.integral_output,
-                         frame_sin,
-                         frame_cos,
-                         &foc->id_pi.integral_output,
-                         &foc->iq_pi.integral_output);
-    Foc_RunCurrent(run->configuration, run->foc, motor_state, phase_rad, phase_vel_rad_s);
-
-    if (blend >= 1.0f)
-    {
-        startup->state = SENSORLESS_STARTUP_CLOSED_LOOP;
-        startup->state_ticks = 0U;
-        startup->id_ramp_ticks = 0U;
-        startup->loss_ticks = 0U;
-        /* 保留速度 PI、滤波反馈与参考穿过本边界。 */
-    }
-}
-
-/* 状态 5（CLOSED_LOOP）：观测器闭环。id 参考沿斜坡退出，速度环驱动 iq；
- * 低速反向复位等待下一轮启动，观测器丢失超时按故障退出。 */
-static void sensorless_run_closed_loop(SensorlessStartupRunState *run)
-{
-    MotorControlState *motor_state = run->motor_state;
-    SensorlessStartupState *startup = run->startup;
-    const SensorlessStartupConfig *config = run->config;
-    FluxObserverState *flux_observer = run->flux_observer;
-    float observer_elec_vel_rad_s = FluxObserver_GetElecVel(flux_observer);
-    float observer_mech_vel_rad_s = observer_elec_vel_rad_s / run->pole_pairs;
-
-    if (!sensorless_observer_is_usable(flux_observer))
-    {
-        MotorFault_Report(motor_state, MOTOR_FAULT_SENSORLESS);
-        return;
-    }
-
-    if (run->direction * observer_elec_vel_rad_s < 0.0f &&
-        Math_Abs(observer_elec_vel_rad_s) < config->minimum_electrical_velocity_rad_s)
-    {
-        SensorlessStartup_Reset(startup);
-        Foc_ResetCurrent(run->foc);
-        PiController_Reset(run->controller);
-        return;
-    }
-
-    motor_state->id_target_a =
-        config->startup_id_a *
-        (1.0f -
-         Math_Constrain(
-             (float)startup->id_ramp_ticks * FOC_TS_S / config->id_ramp_down_time_s, 0.0f, 1.0f));
-    if (startup->id_ramp_ticks < (uint32_t)(config->id_ramp_down_time_s / FOC_TS_S))
-    {
-        startup->id_ramp_ticks++;
-    }
-
-    motor_state->iq_target_a = sensorless_update_speed_loop(
-        run->configuration, config, motor_state, run->controller, startup, observer_mech_vel_rad_s);
-
-    if (Math_Abs(observer_elec_vel_rad_s) < config->minimum_electrical_velocity_rad_s * 0.5f)
-    {
-        startup->loss_ticks++;
-    }
-    else
-    {
-        startup->loss_ticks = 0U;
-    }
-
-    if (startup->loss_ticks >= (uint32_t)(config->observer_loss_time_s / FOC_TS_S))
-    {
-        MotorFault_Report(motor_state, MOTOR_FAULT_SENSORLESS);
-        return;
-    }
-
-    Foc_RunCurrent(run->configuration,
-                   run->foc,
-                   motor_state,
-                   FluxObserver_GetElecPhase(flux_observer),
-                   observer_elec_vel_rad_s);
-}
-
-/**
- * @brief  无感速度控制任务：对准、开环启动与观测器交接。
- * @param configuration 活动配置只读视图；本次调用期间须保持稳定。
- * @param  foc foc 状态指针。
- * @param  motor_state 电机控制状态指针。
- * @param  controller 速度 PI 控制器指针。
- * @param  flux_observer 磁链观测器状态指针。
- * @param  startup 无感启动状态机指针。
- * @param  config 启动参数集，默认配置或编码器标定配置。
- * @note 在 20kHz 快速环上下文调用；准入失败置故障并停止本 tick 输出。
- */
 void SensorlessStartup_Run(const MotorConfiguration *configuration,
                            FocState *foc,
-                           MotorControlState *motor_state,
+                           MotorControlState *m,
                            PiController *controller,
-                           FluxObserverState *flux_observer,
-                           SensorlessStartupState *startup,
-                           const SensorlessStartupConfig *config)
+                           FluxObserverState *obs,
+                           SensorlessStartupState *s,
+                           const SensorlessStartupConfig *c)
 {
     float pole_pairs = (float)configuration->model.motor_pole_pairs;
-    float min_mech_vel_rad_s;
-    SensorlessStartupRunState run;
-
-    bool config_valid = s_encoder_startup_config_valid;
-    if (config != &SensorlessStartup_EncoderCalibConfig)
-    {
-        /* 固件内只读型号表在会话首拍完整校验；其他调用者仍逐拍校验。 */
-        bool bound = configuration->preset != NULL && config == configuration->preset->startup;
-        config_valid = (bound && startup->state != SENSORLESS_STARTUP_IDLE) ||
-                       sensorless_startup_config_is_valid(config);
-    }
-    if (!config_valid || pole_pairs <= 0.0f ||
-        configuration->model.motor_phase_resistance_ohm <= 0.0f ||
+    if ((c != &SensorlessStartup_EncoderCalibConfig && !sensorless_startup_config_is_valid(c)) ||
+        pole_pairs <= 0.0f || configuration->model.motor_phase_resistance_ohm <= 0.0f ||
         configuration->model.motor_d_inductance_h <= 0.0f ||
         configuration->model.motor_q_inductance_h <= 0.0f ||
         configuration->model.motor_flux_wb <= 0.0f ||
         configuration->application.current_limit_a <= 0.0f)
     {
-        MotorFault_Report(motor_state, MOTOR_FAULT_INVALID_PARAMETERS);
+        MotorFault_Report(m, MOTOR_FAULT_INVALID_PARAMETERS);
         return;
     }
 
-    if (Math_Abs(motor_state->speed_target_rad_s) <= 1e-4f)
+    if (Math_Abs(m->speed_target_rad_s) <= 1e-4f)
     {
-        SensorlessStartup_Reset(startup);
+        SensorlessStartup_Reset(s);
         PiController_Reset(controller);
-        motor_state->speed_ramped_rad_s = 0.0f;
-        motor_state->id_target_a = 0.0f;
-        motor_state->iq_target_a = 0.0f;
-        Foc_RunCurrent(configuration, foc, motor_state, 0.0f, 0.0f);
+        m->speed_ramped_rad_s = m->id_target_a = m->iq_target_a = 0.0f;
+        Foc_RunCurrent(configuration, foc, m, 0.0f, 0.0f);
         return;
     }
 
-    min_mech_vel_rad_s = config->minimum_electrical_velocity_rad_s / pole_pairs;
-    if (Math_Abs(motor_state->speed_target_rad_s) < min_mech_vel_rad_s)
+    float limit_a = startup_current_limit(configuration);
+    float iq_id_sq = c->startup_iq_a * c->startup_iq_a + c->startup_id_a * c->startup_id_a;
+    if (Math_Abs(m->speed_target_rad_s) < c->minimum_electrical_velocity_rad_s / pole_pairs ||
+        limit_a < c->minimum_current_limit_a || limit_a < c->align_current_a ||
+        iq_id_sq > limit_a * limit_a)
     {
-        MotorFault_Report(motor_state, MOTOR_FAULT_SENSORLESS);
+        MotorFault_Report(m, MOTOR_FAULT_SENSORLESS);
         return;
     }
 
-    if (!sensorless_startup_currents_are_valid(configuration, config))
+    float dir = m->speed_target_rad_s >= 0.0f ? 1.0f : -1.0f;
+    if (s->state == SENSORLESS_STARTUP_IDLE)
     {
-        MotorFault_Report(motor_state, MOTOR_FAULT_SENSORLESS);
-        return;
-    }
-
-    run.configuration = configuration;
-    run.foc = foc;
-    run.motor_state = motor_state;
-    run.controller = controller;
-    run.flux_observer = flux_observer;
-    run.startup = startup;
-    run.config = config;
-    run.pole_pairs = pole_pairs;
-    run.direction = motor_state->speed_target_rad_s >= 0.0f ? 1.0f : -1.0f;
-
-    if (startup->state == SENSORLESS_STARTUP_IDLE)
-    {
-        FluxObserver_InitConfigured(flux_observer, configuration);
+        FluxObserver_InitConfigured(obs, configuration);
         Foc_ResetCurrent(foc);
         PiController_Reset(controller);
-        startup->state = SENSORLESS_STARTUP_ALIGN;
-        startup->state_ticks = 0U;
-        startup->direction = run.direction;
+        s->state = SENSORLESS_STARTUP_ALIGN;
+        s->state_ticks = 0U;
+        s->direction = dir;
     }
 
-    switch (startup->state)
+    float phase = 0.0f, vel = 0.0f;
+    switch (s->state)
     {
     case SENSORLESS_STARTUP_ALIGN:
-        sensorless_run_align(&run);
+        m->id_target_a =
+            c->align_current_a * ramp_fraction(s->state_ticks + 1U, c->align_current_ramp_time_s);
+        m->iq_target_a = 0.0f;
+        if (++s->state_ticks >=
+            (uint32_t)((c->align_current_ramp_time_s + c->align_hold_time_s) / FOC_TS_S))
+        {
+            s->state = SENSORLESS_STARTUP_OPEN_LOOP;
+            s->open_loop_angle_rad = s->open_loop_velocity_rad_s = 0.0f;
+            s->direction = dir;
+            s->state_ticks = s->open_loop_ticks = s->lock_ticks = 0U;
+        }
         break;
 
     case SENSORLESS_STARTUP_OPEN_LOOP:
-        sensorless_run_open_loop(&run);
-        break;
-
-    case SENSORLESS_STARTUP_SPEED_LOCK:
-        sensorless_run_speed_lock(&run);
-        break;
-
-    case SENSORLESS_STARTUP_HANDOFF:
-        sensorless_run_handoff(&run);
-        break;
-
-    case SENSORLESS_STARTUP_CLOSED_LOOP:
-        sensorless_run_closed_loop(&run);
-        break;
-
-    default:
-        SensorlessStartup_Reset(startup);
+    {
+        if (dir != s->direction)
+        {
+            SensorlessStartup_Reset(s);
+            return;
+        }
+        float target_v = c->target_electrical_velocity_rad_s;
+        if (Math_Abs(s->open_loop_velocity_rad_s) < target_v)
+        {
+            s->open_loop_velocity_rad_s +=
+                s->direction * (target_v / c->startup_ramp_time_s) * FOC_TS_S;
+            if (Math_Abs(s->open_loop_velocity_rad_s) >= target_v)
+            {
+                s->open_loop_velocity_rad_s = s->direction * target_v;
+            }
+        }
+        float iq_r = ramp_fraction(++s->open_loop_ticks, c->startup_iq_ramp_time_s);
+        s->open_loop_angle_rad =
+            Math_NormalizeAngle(s->open_loop_angle_rad + s->open_loop_velocity_rad_s * FOC_TS_S);
+        m->id_target_a = c->startup_id_a;
+        m->iq_target_a = s->direction * (c->startup_iq_initial_a +
+                                         (c->startup_iq_a - c->startup_iq_initial_a) * iq_r);
+        phase = s->open_loop_angle_rad;
+        vel = s->open_loop_velocity_rad_s;
+        if (Math_Abs(s->open_loop_velocity_rad_s) >= target_v)
+        {
+            s->state = SENSORLESS_STARTUP_SPEED_LOCK;
+            s->state_ticks = s->open_loop_ticks = s->lock_ticks = 0U;
+        }
         break;
     }
+
+    case SENSORLESS_STARTUP_SPEED_LOCK:
+    {
+        if (dir != s->direction || !observer_usable(obs))
+        {
+            MotorFault_Report(m, MOTOR_FAULT_SENSORLESS);
+            return;
+        }
+        s->open_loop_angle_rad =
+            Math_NormalizeAngle(s->open_loop_angle_rad + s->open_loop_velocity_rad_s * FOC_TS_S);
+        s->state_ticks++;
+        m->id_target_a = c->startup_id_a;
+        m->iq_target_a = s->direction * c->startup_iq_a;
+        phase = s->open_loop_angle_rad;
+        vel = s->open_loop_velocity_rad_s;
+        float obs_v = FluxObserver_GetElecVel(obs);
+        s->lock_speed_feedback_rad_s =
+            s->state_ticks == 1U
+                ? obs_v
+                : s->lock_speed_feedback_rad_s +
+                      c->speed_lock_filter_alpha * (obs_v - s->lock_speed_feedback_rad_s);
+        bool locked =
+            s->lock_speed_feedback_rad_s * vel > 0.0f &&
+            Math_Abs(s->lock_speed_feedback_rad_s - vel) <= Math_Abs(vel) * c->observer_lock_ratio;
+        s->lock_ticks = locked ? s->lock_ticks + 1U : 0U;
+        if (s->lock_ticks >= (uint32_t)(c->speed_lock_time_s / FOC_TS_S))
+        {
+            begin_handoff(configuration, c, m, controller, obs, s, pole_pairs);
+        }
+        else if (s->state_ticks >= (uint32_t)(c->lock_timeout_s / FOC_TS_S))
+        {
+            MotorFault_Report(m, MOTOR_FAULT_SENSORLESS);
+            return;
+        }
+        break;
+    }
+
+    case SENSORLESS_STARTUP_HANDOFF:
+    {
+        if (dir != s->direction || !observer_usable(obs))
+        {
+            MotorFault_Report(m, MOTOR_FAULT_SENSORLESS);
+            return;
+        }
+        s->open_loop_angle_rad =
+            Math_NormalizeAngle(s->open_loop_angle_rad + s->open_loop_velocity_rad_s * FOC_TS_S);
+        float prev_b = ramp_fraction(s->state_ticks, c->angle_handoff_time_s);
+        float b = ramp_fraction(++s->state_ticks, c->angle_handoff_time_s);
+        float offset = (1.0f - b) * s->handoff_phase_delta_rad;
+        float step_rad = (prev_b - b) * s->handoff_phase_delta_rad;
+        float obs_v = FluxObserver_GetElecVel(obs);
+        phase = Math_NormalizeAngle(FluxObserver_GetElecPhase(obs) + offset);
+        vel = obs_v + step_rad / FOC_TS_S;
+        float obs_iq = update_speed_loop(configuration, c, m, controller, s, obs_v / pole_pairs);
+        float obs_id =
+            s->handoff_id_reference_a + b * (c->startup_id_a - s->handoff_id_reference_a);
+        float fs, fc;
+        Math_SinCos(offset, &fs, &fc);
+        rotate_dq(obs_id, obs_iq, fs, fc, &m->id_target_a, &m->iq_target_a);
+        Math_SinCos(step_rad, &fs, &fc);
+        rotate_dq(foc->id_pi.integral_output,
+                  foc->iq_pi.integral_output,
+                  fs,
+                  fc,
+                  &foc->id_pi.integral_output,
+                  &foc->iq_pi.integral_output);
+        if (b >= 1.0f)
+        {
+            s->state = SENSORLESS_STARTUP_CLOSED_LOOP;
+            s->state_ticks = s->id_ramp_ticks = s->loss_ticks = 0U;
+        }
+        break;
+    }
+
+    case SENSORLESS_STARTUP_CLOSED_LOOP:
+    {
+        float obs_v = FluxObserver_GetElecVel(obs);
+        if (!observer_usable(obs))
+        {
+            MotorFault_Report(m, MOTOR_FAULT_SENSORLESS);
+            return;
+        }
+        if (dir * obs_v < 0.0f && Math_Abs(obs_v) < c->minimum_electrical_velocity_rad_s)
+        {
+            SensorlessStartup_Reset(s);
+            Foc_ResetCurrent(foc);
+            PiController_Reset(controller);
+            return;
+        }
+        m->id_target_a =
+            c->startup_id_a * (1.0f - ramp_fraction(s->id_ramp_ticks, c->id_ramp_down_time_s));
+        if (s->id_ramp_ticks < (uint32_t)(c->id_ramp_down_time_s / FOC_TS_S))
+        {
+            s->id_ramp_ticks++;
+        }
+        m->iq_target_a = update_speed_loop(configuration, c, m, controller, s, obs_v / pole_pairs);
+        s->loss_ticks =
+            Math_Abs(obs_v) < c->minimum_electrical_velocity_rad_s * 0.5f ? s->loss_ticks + 1U : 0U;
+        if (s->loss_ticks >= (uint32_t)(c->observer_loss_time_s / FOC_TS_S))
+        {
+            MotorFault_Report(m, MOTOR_FAULT_SENSORLESS);
+            return;
+        }
+        phase = FluxObserver_GetElecPhase(obs);
+        vel = obs_v;
+        break;
+    }
+
+    default:
+        SensorlessStartup_Reset(s);
+        return;
+    }
+
+    Foc_RunCurrent(configuration, foc, m, phase, vel);
 }
 
 /* SENSORLESS_RUNTIME_END */

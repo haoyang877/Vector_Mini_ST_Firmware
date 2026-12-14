@@ -17,8 +17,7 @@ typedef struct
 
 typedef struct
 {
-    int32_t sum;
-    int64_t squares;
+    float anchor, sum, squares;
     float mean_counts, rms_counts;
 } HardwareCheckNoiseWindow;
 

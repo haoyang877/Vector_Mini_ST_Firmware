@@ -298,18 +298,17 @@ static void observe_start(void *context, uint8_t mode, uint16_t sequence)
 }
 
 /* 仅在采集停止后读取；所有数值来自当前轮，读取不改变检测判据和统计。 */
-int64_t AppHardwareCheck_ReadNoise(const HardwareCheckNoiseWindow *noise,
-                                   uint32_t samples,
-                                   float *mean,
-                                   float *rms)
+float AppHardwareCheck_ReadNoise(const HardwareCheckNoiseWindow *noise,
+                                 uint32_t samples,
+                                 float *mean,
+                                 float *rms)
 {
-    int64_t n = samples;
-    int64_t sum = noise->sum;
-    int64_t variance = n * noise->squares - sum * sum;
-    float denom = 4.0f * (float)n;
-    *mean = 2048.0f + (float)sum / denom;
-    *rms = sqrtf((float)variance) / denom;
-    return variance;
+    float n = (float)samples;
+    float avg_q4 = noise->sum / n;
+    float var_q4 = fmaxf(0.0f, noise->squares / n - avg_q4 * avg_q4);
+    *mean = 2048.0f + 0.25f * (noise->anchor + avg_q4);
+    *rms = 0.25f * sqrtf(var_q4);
+    return *rms;
 }
 
 void AppHardwareCheck_FreezeMeasurement(AppHardwareCheck *check, uint8_t item)

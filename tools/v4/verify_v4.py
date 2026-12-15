@@ -294,7 +294,9 @@ def gate_armclang_cortex_m4() -> None:
         details: list[tuple[int, str]] = []
         for obj in objs:
             out = run([str(FROMELF), "-z", obj])
-            m = re.search(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\S+\.o\s*$", out, re.M)
+            m = re.search(
+                r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\S+\.o\s*$", out, re.M
+            )
             if m:
                 c, ro, rw, zi = int(m.group(1)), int(m.group(3)), int(m.group(4)), int(m.group(5))
                 total_code += c

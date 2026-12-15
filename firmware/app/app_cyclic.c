@@ -91,7 +91,7 @@ static ProtocolCode arm(MotorStateMachine *machine,
         }
         /* 原闭环可以已经使能但仍在收敛。此时保留原会话和轨迹，允许主控稍后再接管。 */
         const MotorOuterLoop *outer = machine->drive.outer;
-        if (outer->plan.state != PLAN_IDLE || outer->stop_shaper.tail_ticks != 0U ||
+        if (outer->plan.state != PLAN_IDLE ||
             !PositionStream_CanTransfer(&outer->position_otg,
                                         machine->drive.motor->position_target_rad,
                                         motor_origin - coordinates.motor_position_rad,
@@ -117,7 +117,8 @@ static ProtocolCode arm(MotorStateMachine *machine,
         stream->iq_per_nm = (scale > 0.0f ? 1.0e6f : -1.0e6f) / (float)gains->torque_per_amp;
         stream->kp_a_rad = ((float)gains->kp * 1.0e-6f) * stream->iq_per_nm / scale;
         stream->kd_a_rad_s = ((float)gains->kd * 1.0e-6f) * stream->iq_per_nm / scale;
-        stream->slew_a_per_tick = (float)gains->current_slew * 2.5e-10f;
+        /* MIT 内部闭环运行于 1 kHz（1 ms），将 µA/s 换算为每 1 ms 拍允许的电流变化量（A/tick）。 */
+        stream->slew_a_per_tick = (float)gains->current_slew * 1.0e-9f;
         stream->terminal_integral = terminal_integral;
         stream->ki_a_rad_s = ((float)gains->terminal_ki * 1.0e-6f) * stream->iq_per_nm / scale;
         stream->integral_limit_a =

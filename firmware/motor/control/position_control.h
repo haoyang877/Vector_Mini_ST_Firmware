@@ -22,10 +22,6 @@ typedef struct
     float speed_kp;
     float speed_ki;
     float current_limit_a;
-    float damper_current_a; /* 标称阻尼补偿电流，0 关闭。 */
-    float reference_acceleration_rad_s2;
-    uint16_t measured_position_q15;
-    bool roll_motion_enabled; /* Roll 使用速度误差反馈、惯量前馈和终点卸流。 */
 } PositionCascadeConfig;
 
 /* 零初始化从普通跟踪开始。 */
@@ -36,20 +32,6 @@ typedef enum
     POSITION_CASCADE_HOLD
 } PositionCascadeHoldPhase;
 
-enum
-{
-    POSITION_ROLL_SPEED_WINDOW_MS = 40
-};
-
-typedef struct
-{
-    uint16_t positions_q15[POSITION_ROLL_SPEED_WINDOW_MS + 1];
-    uint8_t index;
-    uint8_t ready_samples;
-    uint8_t interval_ticks;
-    float speed_rad_s;
-} PositionSpeedWindow;
-
 /** @brief 一根轴独占的位置控制器；零初始化后串行推进。 */
 typedef struct
 {
@@ -58,20 +40,8 @@ typedef struct
     float filtered_speed_rad_s;
     float velocity_filter_alpha;
     float current_budget_a;
-    float damper_feedforward_a;
-    float damper_assist_direction;
-    float damper_assist_speed_rad_s;
-    float inertia_feedforward_a;
-    PositionSpeedWindow speed_window;
     PositionCascadeHoldPhase hold_phase;
     uint16_t hold_settle_ticks;
-    uint16_t roll_relief_ticks; /* UINT16_MAX 表示本终点已发现负载，不再尝试卸流。 */
-    uint16_t roll_relief_drift_ticks;
-    float roll_relief_target_rad;
-    float roll_relief_recovery_a; /* 近期主动减流的有符号差额；只在识别偏载后缓复。 */
-    float roll_relief_min_error_rad;
-    float roll_relief_max_error_rad;
-    float roll_relief_first_drift_rad; /* 第一次越出静稳范围的有符号误差增量。 */
     uint16_t loop_count;
     bool configured;
 } PositionCascadeState;

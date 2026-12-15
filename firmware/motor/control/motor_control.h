@@ -39,32 +39,6 @@ typedef struct
     bool missed_deadline;
 } PositionPlanQueue;
 
-#if BSP_BOARD == BSP_BOARD_AT32F456
-/** @brief 延迟线按 1 kHz 保留参考；外环按原节拍读取插值后的抽头。 */
-enum
-{
-    POSITION_STOP_SHAPER_SAMPLE_TICKS = CASCADE_POSITION_LOOP_FREQ / 1000U,
-    YAW_STOP_SHAPER_HALF_SAMPLES = 116U,
-    PITCH_STOP_SHAPER_LOW_HALF_SAMPLES = 182U,
-    PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES = 67U,
-    POSITION_STOP_SHAPER_MAX_DELAY_SAMPLES =
-        2U * (PITCH_STOP_SHAPER_LOW_HALF_SAMPLES + PITCH_STOP_SHAPER_HIGH_HALF_SAMPLES)
-};
-
-/** @brief 位置外环独占的延迟轨迹历史。切换模式时丢弃旧历史，不刷新缓冲的字节。 */
-typedef struct
-{
-    PositionOtgReference
-        history[POSITION_STOP_SHAPER_MAX_DELAY_SAMPLES + 1U]; /**< 原始 p/v/a 历史。 */
-    float rest_position_rad; /**< 延时窗口启动前的静止位置，rad。 */
-    uint16_t write_index;    /**< 下一条原始参考的写入下标。 */
-    uint16_t sample_phase;   /**< 当前样本内的位置外环拍号。 */
-    uint16_t count;          /**< 当前有效历史条数，上限为缓冲容量。 */
-    uint16_t tail_ticks;     /**< 到位前剩余整形拍数，零表示没有待处理的尾段。 */
-    bool armed;              /**< 已获得合法的静止起点。 */
-} PositionStopShaper;
-#endif
-
 /** @brief 调用方独占的外环及前台位置规划状态。 */
 typedef struct
 {
@@ -76,8 +50,7 @@ typedef struct
     PositionCascadeState cascade;
     PositionPlanQueue plan;
 #if BSP_BOARD == BSP_BOARD_AT32F456
-    PositionStream stream;          /**< 周期位置参考及计时统计。 */
-    PositionStopShaper stop_shaper; /**< 仅 AT32F456 的 Pitch/Yaw 位置模式使用。 */
+    PositionStream stream; /**< 周期位置参考及计时统计。 */
 #endif
     uint32_t plan_serial;
 } MotorOuterLoop;

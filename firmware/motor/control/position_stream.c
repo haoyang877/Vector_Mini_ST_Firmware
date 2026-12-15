@@ -34,7 +34,11 @@ void PositionStream_Tick(PositionStream *stream, uint32_t tick)
     {
         return;
     }
-    bool mit = stream->mode == PROTOCOL_CYCLIC_ARM_MIT;
+    const bool mit = stream->mode == PROTOCOL_CYCLIC_ARM_MIT;
+    if (mit)
+    {
+        stream->mit_tick_due = false;
+    }
     if (mit && stream->applied != 0U &&
         (uint32_t)(tick - stream->previous.tick) >= 15U * POSITION_STREAM_TICKS_PER_MS)
     {
@@ -44,12 +48,35 @@ void PositionStream_Tick(PositionStream *stream, uint32_t tick)
         stream->disarming = true;
         return;
     }
+    const uint32_t applied_before = stream->applied;
     while (stream->count != 0U)
     {
         const PositionStreamPoint *point = &stream->points[stream->head];
         int32_t late = (int32_t)(tick - point->tick);
         if (late < 0)
         {
+            if (mit)
+            {
+                /* MIT 内部闭环直接按 1 kHz 与主控帧同频执行，不做 4× 亚毫秒插值。 */
+                if (stream->applied != applied_before)
+                {
+                    stream->mit_tick_due = true;
+                    stream->mit_last_ctrl_tick = tick;
+                }
+                else if (stream->applied != 0U && late <= -2 &&
+                         (uint32_t)(tick - stream->mit_last_ctrl_tick) >=
+                             POSITION_STREAM_TICKS_PER_MS)
+                {
+                    /* 队列中存在延后 >= 0.5 ms 的后续点（如中间丢帧）时，按 1 kHz 节拍外推。 */
+                    uint32_t elapsed = tick - stream->previous.tick;
+                    float dt = (float)(elapsed < 8U ? elapsed : 8U) * 0.00025f;
+                    stream->reference.position_rad = stream->previous.reference.position_rad +
+                                                     stream->previous.reference.speed_rad_s * dt;
+                    stream->mit_tick_due = true;
+                    stream->mit_last_ctrl_tick = tick;
+                }
+                return;
+            }
             if (stream->applied != 0U)
             {
                 float fraction = (float)(tick - stream->previous.tick) /
@@ -83,15 +110,26 @@ void PositionStream_Tick(PositionStream *stream, uint32_t tick)
         ++stream->applied;
         stream->applied_ms = point->master_ms;
     }
+    if (mit && stream->applied != applied_before)
+    {
+        stream->mit_tick_due = true;
+        stream->mit_last_ctrl_tick = tick;
+        return;
+    }
     if (stream->applied != 0U && tick != stream->previous.tick)
     {
         if (mit)
         {
-            /* 最多外推 2 ms，之后等待新帧或本地看门狗。 */
-            uint32_t elapsed = tick - stream->previous.tick;
-            float dt = (float)(elapsed < 8U ? elapsed : 8U) * 0.00025f;
-            stream->reference.position_rad = stream->previous.reference.position_rad +
-                                             stream->previous.reference.speed_rad_s * dt;
+            if ((uint32_t)(tick - stream->mit_last_ctrl_tick) >= POSITION_STREAM_TICKS_PER_MS)
+            {
+                /* 最多外推 2 ms，之后等待新帧或本地看门狗，并按 1 kHz 持续刷新 MIT 闭环。 */
+                uint32_t elapsed = tick - stream->previous.tick;
+                float dt = (float)(elapsed < 8U ? elapsed : 8U) * 0.00025f;
+                stream->reference.position_rad = stream->previous.reference.position_rad +
+                                                 stream->previous.reference.speed_rad_s * dt;
+                stream->mit_tick_due = true;
+                stream->mit_last_ctrl_tick = tick;
+            }
             return;
         }
         ++stream->missing;

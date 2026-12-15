@@ -126,9 +126,6 @@ static void test_reference_stream(MotorJointType role, unsigned node)
     outer.plan.state = PLAN_QUEUED;
     assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_BUSY);
     outer.plan.state = PLAN_IDLE;
-    outer.stop_shaper.tail_ticks = 1U;
-    assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_BUSY);
-    outer.stop_shaper.tail_ticks = 0U;
     motor.position_velocity_filtered_rad_s = 0.011f * s_coordinates.gear_ratio;
     assert(service->control(&machine, 2, 22, &status) == PROTOCOL_RESULT_BUSY);
     motor.position_velocity_filtered_rad_s = 0.0f;
@@ -298,16 +295,25 @@ static void test_mit_feedback_and_watchdog(void)
     assert(PositionStream_Push(&stream, reference, 101U, 1000U, 1U, false, -0.5f));
     assert(PositionStream_Push(&stream, reference, 102U, 1000U, 2U, false, 0.5f));
     PositionStream_Tick(&stream, 1004U);
-    assert(stream.applied == 1U && stream.feedforward_nm == -0.5f);
+    assert(stream.applied == 1U && stream.feedforward_nm == -0.5f && stream.mit_tick_due);
+    /* 中间 250 us 子拍不做 4× 插值，保持上一拍前馈且不触发 1 kHz MIT 闭环。 */
     PositionStream_Tick(&stream, 1006U);
-    assert(stream.feedforward_nm == 0.0f);
+    assert(stream.feedforward_nm == -0.5f && !stream.mit_tick_due);
     PositionStream_Tick(&stream, 1008U);
-    assert(stream.applied == 2U && stream.feedforward_nm == 0.5f);
+    assert(stream.applied == 2U && stream.feedforward_nm == 0.5f && stream.mit_tick_due);
+    unsigned due_count = 0U;
     for (uint32_t now = 1009U; now < 1068U; ++now)
     {
         PositionStream_Tick(&stream, now);
         assert(!stream.braking);
+        if (stream.mit_tick_due)
+        {
+            ++due_count;
+            assert((now - 1008U) % POSITION_STREAM_TICKS_PER_MS == 0U);
+        }
     }
+    /* 1009..1067 共经历 14 个 1 ms 拍（1012, 1016, ..., 1064），最多外推 2 ms 至 0.004 rad。 */
+    assert(due_count == 14U);
     assert(fabsf(stream.reference.position_rad - 0.004f) < 1.0e-6f);
     assert(PositionStream_Push(&stream, reference, 117U, 1067U, 17U, false, 0.7f));
     PositionStream_Tick(&stream, 1068U);

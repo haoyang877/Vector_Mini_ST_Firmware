@@ -376,9 +376,6 @@ void MotorAxis_OuterTick(MotorAxis *axis)
         /* 已在自然刹停点持位。将同一静止参考交还原规划器，零位和电流积分均连续。 */
         machine->drive.motor->position_target_rad = stream->reference.position_rad;
         axis->outer.plan.state = PLAN_IDLE;
-        axis->outer.stop_shaper.armed = false;
-        axis->outer.stop_shaper.count = 0U;
-        axis->outer.stop_shaper.tail_ticks = 0U;
         stream->mode = 0U;
     }
 #endif

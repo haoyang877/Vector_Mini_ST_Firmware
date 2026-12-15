@@ -414,10 +414,8 @@ static void check_roll_position_hold(void)
             s_encoder.speed_pll_hz > 0.0f ? 0.0f : POSITION_SERVO_VELOCITY_FILTER_HZ;
         CHECK(outer.cascade.config.velocity_filter_hz ==
               (roll ? ROLL_POSITION_VELOCITY_FILTER_HZ : regular_filter_hz));
-        CHECK(fabsf(outer.cascade.config.damper_current_a - (roll ? 2.7207f : 0.0f)) < 1e-4f);
         CHECK(outer.cascade.hold_phase == POSITION_CASCADE_MOVE &&
               !s_motor.position_target_reached);
-        CHECK(outer.cascade.config.roll_motion_enabled == roll);
         CHECK(outer.plan.apply_tick == (roll ? 3U * (CASCADE_POSITION_LOOP_FREQ / 250U)
                                              : CASCADE_POSITION_LOOP_FREQ / 250U));
         for (unsigned step = 0U;
@@ -446,13 +444,13 @@ static void check_roll_position_hold(void)
             {
                 regular_iq_a[step] = s_motor.iq_target_a;
             }
-            else if (!roll)
+            else if (roll)
             {
-                CHECK(s_motor.iq_target_a == regular_iq_a[step]);
+                CHECK(s_motor.iq_target_a < regular_iq_a[step]);
             }
             else
             {
-                CHECK(s_motor.iq_target_a < regular_iq_a[step]);
+                CHECK(s_motor.iq_target_a == regular_iq_a[step]);
             }
         }
         if (roll)
@@ -698,62 +696,6 @@ static void check_position_plan_deadline(void)
     CHECK(!outer.plan.missed_deadline && s_motor.fault_code == MOTOR_FAULT_INVALID_PARAMETERS);
 }
 
-#if BSP_BOARD == BSP_BOARD_AT32F456
-/**
- * @brief 检查两轴用实际外环执行整形后的速度上限、刹停时序和位置跟踪。
- * @param[in] preset 夹具所用的 Pitch 或 Yaw 轴，须在用例内保持有效。
- * @param[in] expected_delay_ticks 预期的最后一个抽头延时，单位为外环拍。
- */
-static void check_stop_shaping(const MotorAxisPreset *preset, unsigned expected_delay_ticks)
-{
-    setup(MOTOR_CONTROL_POSITION);
-    s_configuration.preset = preset;
-    s_configuration.application.axis_profile.magic = 1U;
-    s_configuration.application.axis_profile.minimum_position_rad = -1.5f;
-    s_configuration.application.axis_profile.maximum_position_rad = 1.5f;
-    s_configuration.application.axis_profile.maximum_speed_rad_s = 0.6f;
-    tick();
-    s_motor.position_target_rad = -1.2f;
-    bool has_lag = false;
-    bool has_cruise = false;
-    bool delayed_after_raw_finish = false;
-    unsigned held_tail_ticks = 0U;
-    for (unsigned i = 0U; i < 6U * CASCADE_POSITION_LOOP_FREQ; ++i)
-    {
-        tick();
-        if (!MotorOuterLoop_IsReady(&outer))
-        {
-            break;
-        }
-        s_position_rad = s_motor.position_reference_rad;
-        s_speed_rad_s = s_motor.position_trajectory_speed_rad_s;
-        CHECK(fabsf(s_speed_rad_s) <= 0.600001f);
-        CHECK(s_position_rad >= -1.200001f && s_position_rad <= 0.300001f);
-        has_lag |= s_position_rad - outer.position_otg.reference.position_rad > 0.01f;
-        has_cruise |= fabsf(s_speed_rad_s + 0.6f) < 0.000001f;
-        if (outer.position_otg.finished && outer.position_otg.target_rad == -1.2f &&
-            outer.stop_shaper.tail_ticks != 0U)
-        {
-            delayed_after_raw_finish = true;
-            ++held_tail_ticks;
-            CHECK(!s_motor.position_target_reached);
-        }
-        if (s_motor.position_target_reached && outer.position_otg.target_rad == -1.2f)
-        {
-            break;
-        }
-    }
-    CHECK(MotorOuterLoop_IsReady(&outer) && s_motor.fault_code == MOTOR_FAULT_NONE);
-    CHECK(has_lag && has_cruise && delayed_after_raw_finish);
-    CHECK(held_tail_ticks == expected_delay_ticks);
-    CHECK(s_motor.position_target_reached && s_position_rad == -1.2f && s_speed_rad_s == 0.0f);
-    CHECK(s_motor.position_trajectory_acceleration_rad_s2 == 0.0f);
-    s_motor.control_mode = MOTOR_CONTROL_VQ;
-    tick();
-    CHECK(!outer.stop_shaper.armed && outer.stop_shaper.tail_ticks == 0U);
-}
-#endif
-
 static void check_roll_sustained_phase_current(void)
 {
     static const MotorAxisPreset s_roll = {.joint = MOTOR_JOINT_ROLL};
@@ -792,7 +734,14 @@ static void check_roll_sustained_phase_current(void)
 
 /** @brief 执行单项核心组合合同；失败返回非零，不接触硬件。 */
 #if BSP_BOARD == BSP_BOARD_AT32F456
-/** @brief MIT 阻尼低通衰减测速阶跃，稳态保持原系数且不会提前判定到位。 */
+/** @brief 触发一次 1 kHz MIT 控制拍（置位 mit_tick_due 后推进外环慢拍）。 */
+static void mit_tick_ms(void)
+{
+    outer.stream.mit_tick_due = true;
+    tick();
+}
+
+/** @brief MIT 1 kHz 阻尼低通衰减测速阶跃，中间 250 us 子拍保持指令并实时响应该拍限流。 */
 static void check_mit_damping_filter(void)
 {
     setup(MOTOR_CONTROL_POSITION);
@@ -810,18 +759,33 @@ static void check_mit_damping_filter(void)
         .slew_a_per_tick = 1.0f,
     };
     s_speed_rad_s = 0.2f;
-    tick();
-    CHECK(s_motor.iq_target_a < 0.0f && s_motor.iq_target_a > -0.01f);
-    CHECK(!s_motor.position_target_reached);
-    for (unsigned i = 0U; i < 280U; ++i)
+    mit_tick_ms();
+    /* 15 Hz @ 1 kHz 首拍系数约 0.086，0.2 rad/s 阶跃衰减至约 -0.017 A。 */
+    const float first_iq_a = s_motor.iq_target_a;
+    const float first_vel = s_motor.position_velocity_filtered_rad_s;
+    CHECK(first_iq_a < -0.01f && first_iq_a > -0.025f);
+    CHECK(!s_motor.position_target_reached && !outer.stream.mit_tick_due);
+    /* 中间 3 个 250 us 子拍不重算 MIT 滤波与控制，保持上一拍电流；若动态限流收紧则立即截幅。 */
+    for (unsigned i = 0U; i < 3U; ++i)
     {
         tick();
+        CHECK(s_motor.iq_target_a == first_iq_a &&
+              s_motor.position_velocity_filtered_rad_s == first_vel);
+    }
+    s_configuration.application.current_limit_a = 0.01f;
+    tick();
+    CHECK(s_motor.iq_target_a == -0.01f);
+    s_configuration.application.current_limit_a = 4.0f;
+
+    for (unsigned i = 0U; i < 70U; ++i)
+    {
+        mit_tick_ms();
     }
     CHECK(fabsf(s_motor.iq_target_a + 0.2f) < 0.001f);
     s_speed_rad_s = 0.0f;
-    for (unsigned i = 0U; i < 280U; ++i)
+    for (unsigned i = 0U; i < 70U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(fabsf(s_motor.iq_target_a) < 0.001f && s_motor.position_target_reached);
     outer.stream = (PositionStream){0};
@@ -836,7 +800,7 @@ static void check_mit_brake_current(void)
         s_configuration.application.axis_profile.minimum_position_rad = -2.0f;
         s_configuration.application.axis_profile.maximum_position_rad = 2.0f;
         tick();
-        /* 重放 Roll 联动中旧正向电流尚未卸下、参考已反向的采样。 */
+        /* 重放 Roll 联动中旧正向电流尚未卸下、参考已反向的 1 kHz 采样。 */
         s_position_rad = direction * 0.630f;
         s_speed_rad_s = direction * 2.8f;
         s_motor.iq_target_a = direction * 5.944f;
@@ -850,32 +814,32 @@ static void check_mit_brake_current(void)
             .kd_a_rad_s = 0.8f / 0.55132875f,
             .iq_per_nm = 1.0f / 0.55132875f,
             .feedforward_nm = direction * 0.886f,
-            .slew_a_per_tick = 0.003f,
+            .slew_a_per_tick = 0.012f,
         };
-        for (unsigned i = 0U; i < 72U; ++i)
+        for (unsigned i = 0U; i < 18U; ++i)
         {
             const float previous_a = s_motor.iq_target_a;
-            tick();
+            mit_tick_ms();
             CHECK((previous_a - s_motor.iq_target_a) * direction > 0.0f);
-            CHECK(fabsf(previous_a - s_motor.iq_target_a) <= 0.087501f);
+            CHECK(fabsf(previous_a - s_motor.iq_target_a) <= 0.350001f);
         }
         CHECK(s_motor.iq_target_a * direction < 0.0f);
-        for (unsigned i = 0U; i < 160U; ++i)
+        for (unsigned i = 0U; i < 40U; ++i)
         {
-            tick();
+            mit_tick_ms();
             CHECK(fabsf(s_motor.iq_target_a) <= 7.0f);
         }
         CHECK(s_motor.iq_target_a == direction * -7.0f && s_motor.fault_code == MOTOR_FAULT_NONE);
-        /* 追随运动方向增加驱动力矩时继续使用会话斜率。 */
+        /* 追随运动方向增加驱动力矩时继续使用会话 1 ms 斜率。 */
         outer.stream.reference.position_rad = direction * 1.0f;
         const float braking_a = s_motor.iq_target_a;
-        tick();
-        CHECK(fabsf(s_motor.iq_target_a - braking_a - direction * 0.003f) < 0.00001f);
+        mit_tick_ms();
+        CHECK(fabsf(s_motor.iq_target_a - braking_a - direction * 0.012f) < 0.00001f);
         outer.stream = (PositionStream){0};
     }
 }
 
-/** @brief 回放两种坐标方向，检查静止积分、最终电流余量和改目标时卸载。 */
+/** @brief 回放两种坐标方向，检查 1 kHz 静止积分、最终电流余量和改目标时卸载。 */
 static void check_mit_terminal_current(void)
 {
     for (int direction = -1; direction <= 1; direction += 2)
@@ -900,40 +864,40 @@ static void check_mit_terminal_current(void)
             .ki_a_rad_s = 100.0f,
             .integral_limit_a = 0.2f,
         };
-        tick();
+        mit_tick_ms();
         CHECK(outer.stream.integral_a == 0.0f); /* 基础 P 项已占满首拍斜率。 */
-        for (unsigned i = 0U; i < 1000U; ++i)
+        for (unsigned i = 0U; i < 250U; ++i)
         {
-            tick();
+            mit_tick_ms();
         }
         CHECK(fabsf(outer.stream.integral_a - direction * 0.2f) < 1.0e-6f);
         outer.stream.feedforward_nm = 2.0f;
         outer.stream.reference.position_rad = s_position_rad - direction * 0.01f;
-        for (unsigned i = 0U; i < 800U; ++i)
+        for (unsigned i = 0U; i < 200U; ++i)
         {
-            tick();
+            mit_tick_ms();
         }
         CHECK(fabsf(outer.stream.integral_a) < 0.001f);
         CHECK(s_motor.iq_target_a == direction * 1.0f);
         outer.stream.reference.position_rad = s_position_rad + direction * 0.01f;
-        for (unsigned i = 0U; i < 100U; ++i)
+        for (unsigned i = 0U; i < 40U; ++i)
         {
-            tick();
+            mit_tick_ms();
         }
         CHECK(fabsf(outer.stream.integral_a) < 0.001f);
 
         outer.stream.feedforward_nm = 0.0f;
-        for (unsigned i = 0U; i < 1500U; ++i)
+        for (unsigned i = 0U; i < 400U; ++i)
         {
-            tick();
+            mit_tick_ms();
         }
         CHECK(fabsf(outer.stream.integral_a - direction * 0.2f) < 1.0e-6f);
         outer.stream.settled = false;
         outer.stream.reference.speed_rad_s = direction * 1.0f;
-        for (unsigned i = 0U; i <= 240U; ++i)
+        for (unsigned i = 0U; i <= 70U; ++i)
         {
             float prior_a = s_motor.iq_target_a;
-            tick();
+            mit_tick_ms();
             CHECK(fabsf(s_motor.iq_target_a - prior_a) <= 0.005001f);
         }
         CHECK(fabsf(outer.stream.integral_a) < 1.0e-6f);
@@ -941,7 +905,7 @@ static void check_mit_terminal_current(void)
         outer.stream = (PositionStream){0};
     }
 
-    /* v1.14.7：检查停稳软冻结缓滑积分、35 ms 提前冻结窗以及 40:1 减速轴低速有界扰动积分。 */
+    /* v1.14.10（1 kHz MIT）：检查停稳软冻结缓滑积分、35 ms 提前冻结窗以及 40:1 减速轴低速有界扰动积分。 */
     setup(MOTOR_CONTROL_POSITION);
     s_configuration.application.current_limit_a = 7.0f;
     s_configuration.application.axis_profile.minimum_position_rad = -100.0f;
@@ -959,14 +923,14 @@ static void check_mit_terminal_current(void)
         .scale = 40.0f,
         .kp_a_rad = 0.5f,
         .iq_per_nm = 1.0f / 3.204f,
-        .slew_a_per_tick = 0.02f,
+        .slew_a_per_tick = 0.08f,
         .terminal_integral = true,
         .ki_a_rad_s = 2.0f,
         .integral_limit_a = 3.0f,
     };
-    for (unsigned i = 0U; i < 120U; ++i)
+    for (unsigned i = 0U; i < 30U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(outer.stream.integral_a > 0.01f); /* 缓滑期间继续柔和补力 */
     s_speed_rad_s = 0.0f;
@@ -974,25 +938,25 @@ static void check_mit_terminal_current(void)
     /* 减速轴 0.15° 仍满权修正，进入 0.13° 死区（0.115°）立刻冻结并保留支撑防静摩擦反跳。 */
     outer.stream.reference.position_rad = 0.0026f * 40.0f;
     const float before_full = outer.stream.integral_a;
-    for (unsigned i = 0U; i < 40U; ++i)
+    for (unsigned i = 0U; i < 10U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(fabsf(outer.stream.integral_a - before_full - 0.00208f) < 1.0e-5f);
     const float before_freeze = outer.stream.integral_a;
     outer.stream.reference.position_rad = 0.0020f * 40.0f;
-    for (unsigned i = 0U; i < 40U; ++i)
+    for (unsigned i = 0U; i < 10U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(fabsf(outer.stream.integral_a - before_freeze) < 1.0e-6f);
     /* 以 0.055 rad/s 逼近，35 ms 预测剩余 < 0.05° 时应立刻冻结。 */
     outer.stream.reference.position_rad = 0.0025f * 40.0f;
     s_speed_rad_s = 0.055f * 40.0f;
     s_motor.position_velocity_filtered_rad_s = s_speed_rad_s;
-    for (unsigned i = 0U; i < 20U; ++i)
+    for (unsigned i = 0U; i < 5U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(fabsf(outer.stream.integral_a - before_freeze) < 1.0e-6f);
 
@@ -1003,18 +967,18 @@ static void check_mit_terminal_current(void)
     outer.stream.reference.speed_rad_s = 0.20f * 40.0f;
     s_speed_rad_s = 0.15f * 40.0f;
     s_motor.position_velocity_filtered_rad_s = s_speed_rad_s;
-    for (unsigned i = 0U; i < 2000U; ++i)
+    for (unsigned i = 0U; i < 500U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(fabsf(outer.stream.integral_a - 0.42f) < 1.0e-4f);
     /* 脱粘加速超参考 > 0.06 rad/s 时应冻结同向运动积分不再增长。 */
     outer.stream.integral_a = 0.20f;
     s_speed_rad_s = 0.30f * 40.0f;
     s_motor.position_velocity_filtered_rad_s = s_speed_rad_s;
-    for (unsigned i = 0U; i < 40U; ++i)
+    for (unsigned i = 0U; i < 10U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(fabsf(outer.stream.integral_a - 0.20f) < 1.0e-5f);
     /* 误差反向时应按 4 倍速快速泄放旧积分，避免过冲后滞留。 */
@@ -1022,15 +986,15 @@ static void check_mit_terminal_current(void)
     s_speed_rad_s = 0.15f * 40.0f;
     s_motor.position_velocity_filtered_rad_s = s_speed_rad_s;
     outer.stream.reference.position_rad = -0.02f * 40.0f;
-    for (unsigned i = 0U; i < 200U; ++i)
+    for (unsigned i = 0U; i < 50U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(outer.stream.integral_a < 0.22f);
     outer.stream.reference.speed_rad_s = 1.2f * 40.0f;
-    for (unsigned i = 0U; i < 300U; ++i)
+    for (unsigned i = 0U; i < 80U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(fabsf(outer.stream.integral_a) < 1.0e-5f);
 
@@ -1043,29 +1007,29 @@ static void check_mit_terminal_current(void)
         .scale = 1.0f,
         .kp_a_rad = 40.0f,
         .iq_per_nm = 1.0f / 0.55132875f,
-        .slew_a_per_tick = 0.03f,
+        .slew_a_per_tick = 0.12f,
         .terminal_integral = true,
         .ki_a_rad_s = 250.0f,
         .integral_limit_a = 4.0f,
     };
     s_speed_rad_s = 0.20f;
     s_motor.position_velocity_filtered_rad_s = 0.20f;
-    for (unsigned i = 0U; i < 2000U; ++i)
+    for (unsigned i = 0U; i < 500U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(fabsf(outer.stream.integral_a - 1.68f) < 1.0e-4f);
     /* ZVD 尾段参考速度量化归零但 settled 尚未置位时必须保持积分，不提前卸载丢力。 */
     outer.stream.reference.speed_rad_s = 0.0f;
-    for (unsigned i = 0U; i < 160U; ++i)
+    for (unsigned i = 0U; i < 40U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(fabsf(outer.stream.integral_a - 1.68f) < 1.0e-4f);
     outer.stream.reference.speed_rad_s = 0.80f;
-    for (unsigned i = 0U; i < 300U; ++i)
+    for (unsigned i = 0U; i < 80U; ++i)
     {
-        tick();
+        mit_tick_ms();
     }
     CHECK(fabsf(outer.stream.integral_a) < 1.0e-5f);
     /* 两个方向都只退静稳同向积分（0.123° 窗内 1.5 A/s 退流），不卸重力前馈，不在滑动中卸力。 */
@@ -1079,32 +1043,32 @@ static void check_mit_terminal_current(void)
         s_motor.iq_target_a = direction * 0.38f;
         s_speed_rad_s = direction * 0.03f;
         s_motor.position_velocity_filtered_rad_s = s_speed_rad_s;
-        tick();
+        mit_tick_ms();
         CHECK(outer.stream.integral_a == direction * 0.2f);
         s_speed_rad_s = 0.0f;
         s_motor.position_velocity_filtered_rad_s = 0.0f;
-        for (unsigned i = 0U; i < 400U; ++i)
+        for (unsigned i = 0U; i < 100U; ++i)
         {
-            tick();
+            mit_tick_ms();
         }
         CHECK(fabsf(direction * outer.stream.integral_a - 0.05f) < 1.0e-5f);
         /* 误差超出 0.123° 窗（0.143°）后重新恢复正向纠偏积分（多拍越过首拍 P 项斜率占用）。 */
         outer.stream.reference.position_rad = direction * 0.0025f;
-        for (unsigned i = 0U; i < 10U; ++i)
+        for (unsigned i = 0U; i < 4U; ++i)
         {
-            tick();
+            mit_tick_ms();
         }
         CHECK(direction * outer.stream.integral_a > 0.05f);
         outer.stream.reference.position_rad = 0.0f;
-        for (unsigned i = 0U; i < 500U; ++i)
+        for (unsigned i = 0U; i < 130U; ++i)
         {
-            tick();
+            mit_tick_ms();
         }
         CHECK(outer.stream.integral_a == 0.0f);
         CHECK(fabsf(s_motor.iq_target_a - outer.stream.feedforward_nm * outer.stream.iq_per_nm) <
               1.0e-5f);
         outer.stream.integral_a = -direction * 0.05f;
-        tick();
+        mit_tick_ms();
         CHECK(outer.stream.integral_a == -direction * 0.05f);
     }
     outer.stream = (PositionStream){0};
@@ -1227,10 +1191,6 @@ int main(int argc, char **argv)
         check_cyclic_braking(&s_roll);
         check_cyclic_braking(&s_pitch);
         check_cyclic_braking(&s_yaw);
-        check_stop_shaping(
-            &s_pitch, POSITION_STOP_SHAPER_MAX_DELAY_SAMPLES * POSITION_STOP_SHAPER_SAMPLE_TICKS);
-        check_stop_shaping(&s_yaw,
-                           2U * YAW_STOP_SHAPER_HALF_SAMPLES * POSITION_STOP_SHAPER_SAMPLE_TICKS);
 #endif
     }
     printf("core outer %s: %s\n", argv[1], s_failures == 0U ? "PASS" : "FAIL");

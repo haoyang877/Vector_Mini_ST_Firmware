@@ -27,6 +27,7 @@ static const BoardSpec s_board_spec = {
     .max_3shunt_duty = 0.86f,
 
     .vbus_scale_v_per_lsb = 36.0f / 4095.0f,
+    .vbus_offset_v = 0.0f,
     .has_ibus_sense = false,
     .ibus_scale_a_per_lsb = 0.0f,
     .has_mosfet_temp = true,

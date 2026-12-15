@@ -6,15 +6,51 @@
 #include <stddef.h>
 #include <string.h>
 
-/* 通用 SPI 绝对编码器默认描述（示例：16-bit 高 14 位有效 + 偶校验位，支持替换任意芯片表） */
+/* 通用 SPI 绝对编码器默认描述（示例：16-bit 高 14 位有效，支持替换任意芯片表） */
 static const SpiAbsChipProfile s_default_spi_profile = {
-    .tx_bytes = {0x83U, 0x00U, 0x00U, 0x00U},
+    .tx_bytes = {0x83U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U},
     .xfer_len = 2U,
     .angle_shift = 2U,
     .angle_bits = 14U,
     .parity_mode = 0U,
     .mag_warn_mask = 0x02U,
 };
+
+/* MT6835 21-bit 磁编连续读帧描述：TX=0xA003+4B dummy，RX=[skip2][ANGLE20:5][ANGLE4:0|STS2:0][CRC8] */
+static const SpiAbsChipProfile s_mt6835_spi_profile = {
+    .tx_bytes = {0xA0U, 0x03U, 0x00U, 0x00U, 0x00U, 0x00U},
+    .xfer_len = 6U,
+    .angle_shift = 11U,
+    .angle_bits = 16U,
+    .parity_mode = 4U,
+    .mag_warn_mask = 0x02U,
+};
+
+static uint8_t mt6835_crc8_frame(uint32_t frame)
+{
+    static const uint8_t s_crc_nibble[16] = {
+        0U, 7U, 14U, 9U, 28U, 27U, 18U, 21U, 56U, 63U, 54U, 49U, 36U, 35U, 42U, 45U};
+    uint8_t crc = 0U;
+    for (int shift = 28; shift >= 8; shift -= 4)
+    {
+        crc =
+            (uint8_t)((crc << 4U) ^ s_crc_nibble[(crc >> 4U) ^ ((frame >> (unsigned)shift) & 15U)]);
+    }
+    return crc;
+}
+
+const SpiAbsChipProfile *SensorFusion_GetMt6835Profile(void)
+{
+    return &s_mt6835_spi_profile;
+}
+
+void SensorFusion_SetSpiProfile(SensorFusionContext *ctx, const SpiAbsChipProfile *profile)
+{
+    if (ctx != NULL && profile != NULL)
+    {
+        ctx->spi_profile = profile;
+    }
+}
 
 /* 3 路开关霍尔扇区中心角查表（1..6 有效） */
 static const uint16_t s_hall_sector_q15[8] = {
@@ -29,7 +65,7 @@ static const uint16_t s_hall_sector_q15[8] = {
 };
 
 static uint16_t parse_spi_abs_raw(const SpiAbsChipProfile *profile,
-                                  const uint8_t rx[4],
+                                  const uint8_t rx[6],
                                   bool spi_ok,
                                   uint16_t *out_diag)
 {
@@ -38,6 +74,27 @@ static uint16_t parse_spi_abs_raw(const SpiAbsChipProfile *profile,
     {
         *out_diag |= SENSOR_DIAG_CRC_ERR;
         return 0U;
+    }
+    if (profile->parity_mode == 4U && profile->xfer_len >= 6U)
+    {
+        /* MT6835: rx[2..3]=ANGLE[20:5], rx[4]=ANGLE[4:0]<<3|STATUS[2:0], rx[5]=CRC-8(0x07) */
+        uint32_t frame = ((uint32_t)rx[2] << 24U) | ((uint32_t)rx[3] << 16U) |
+                         ((uint32_t)rx[4] << 8U) | (uint32_t)rx[5];
+        uint8_t status = rx[4] & 0x07U;
+        if ((status & 0x01U) != 0U)
+        {
+            *out_diag |= SENSOR_DIAG_OVERSPEED;
+        }
+        if ((status & 0x02U) != 0U)
+        {
+            *out_diag |= SENSOR_DIAG_MAG_WEAK;
+        }
+        if (status != 0U || mt6835_crc8_frame(frame) != rx[5])
+        {
+            *out_diag |= SENSOR_DIAG_CRC_ERR;
+            return 0U;
+        }
+        return (uint16_t)(frame >> 16U);
     }
     uint32_t word = ((uint32_t)rx[0] << 8U) | (uint32_t)rx[1];
     if (profile->xfer_len >= 3U)
@@ -158,7 +215,7 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
 
     if (ctx->rotor_kind == SENSOR_KIND_SPI_ABS)
     {
-        uint8_t rx[4] = {0};
+        uint8_t rx[6] = {0};
         bool ok = Mcu_SpiFinishXfer(axis, rx, ctx->spi_profile->xfer_len);
         rotor_raw.angle_q15 = parse_spi_abs_raw(ctx->spi_profile, rx, ok, &rotor_raw.diag_flags);
         rotor_raw.valid = ok && ((rotor_raw.diag_flags & SENSOR_DIAG_CRC_ERR) == 0U);

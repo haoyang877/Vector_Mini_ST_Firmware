@@ -220,6 +220,14 @@ PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
                       axis->active_load.transmission.trans_ratio_rad_per_unit,
                       axis->param_store.ram.speed_pll_hz,
                       &calib);
+    if (opt->spi_profile != NULL)
+    {
+        SensorFusion_SetSpiProfile(&axis->fusion, opt->spi_profile);
+    }
+    if (!axis->board->has_mosfet_temp)
+    {
+        axis->mosfet_temp_c = NAN;
+    }
 
     SafetyLimits lim;
     memset(&lim, 0, sizeof(lim));

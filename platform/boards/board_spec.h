@@ -41,6 +41,7 @@ typedef struct BoardSpec
 
     /* 母线、温度与硬件能力位（替代跨板 #ifdef） */
     float vbus_scale_v_per_lsb;
+    float vbus_offset_v; /* 母线前端固定零偏补偿 (V) */
     bool has_ibus_sense;
     float ibus_scale_a_per_lsb;
     bool has_mosfet_temp;

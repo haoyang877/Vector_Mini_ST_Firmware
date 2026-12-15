@@ -2,6 +2,8 @@
 
 #include <math.h>
 
+#define MATH_INV_TWO_PI 0.1591549431f
+
 float MathFast_Clamp(float value, float lower, float upper)
 {
     if (value < lower)
@@ -17,21 +19,48 @@ float MathFast_Clamp(float value, float lower, float upper)
 
 float MathFast_Wrap2Pi(float angle_rad)
 {
-    float wrapped = fmodf(angle_rad, PLAT_TWO_PI);
-    return wrapped < 0.0f ? wrapped + PLAT_TWO_PI : wrapped;
+    if (!isfinite(angle_rad))
+    {
+        return 0.0f;
+    }
+    float turns = (float)(int32_t)(angle_rad * MATH_INV_TWO_PI);
+    float wrapped = angle_rad - turns * PLAT_TWO_PI;
+    if (wrapped < 0.0f)
+    {
+        wrapped += PLAT_TWO_PI;
+    }
+    else if (wrapped >= PLAT_TWO_PI)
+    {
+        wrapped -= PLAT_TWO_PI;
+    }
+    return wrapped;
 }
 
 float MathFast_WrapPi(float angle_rad)
 {
-    float wrapped = MathFast_Wrap2Pi(angle_rad + PLAT_PI) - PLAT_PI;
-    return wrapped;
+    return MathFast_Wrap2Pi(angle_rad + PLAT_PI) - PLAT_PI;
+}
+
+/* 零 libm 依赖单精度 FPU 四分之一波多项式正弦（误差 < 4e-6，适配 20 kHz SRAM 快环） */
+static float fast_sin_q15(uint16_t angle_q15)
+{
+    uint16_t quad = angle_q15 >> 14U;
+    uint16_t frac = angle_q15 & 0x3FFFU;
+    if ((quad & 1U) != 0U)
+    {
+        frac = (uint16_t)(0x4000U - frac);
+    }
+    float x = (float)frac * PLAT_Q15_TO_RAD;
+    float x2 = x * x;
+    float s = x * (1.0f + x2 * (-0.16666667f + x2 * (0.0083333338f +
+                                                     x2 * (-0.00019841270f + x2 * 2.7557319e-6f))));
+    return (quad >= 2U) ? -s : s;
 }
 
 void MathFast_SinCosQ15(uint16_t angle_q15, float *out_sin, float *out_cos)
 {
-    float angle_rad = (float)angle_q15 * PLAT_Q15_TO_RAD;
-    *out_sin = sinf(angle_rad);
-    *out_cos = cosf(angle_rad);
+    *out_sin = fast_sin_q15(angle_q15);
+    *out_cos = fast_sin_q15((uint16_t)(angle_q15 + 16384U));
 }
 
 uint32_t MathFast_Crc32(const void *data, size_t length)

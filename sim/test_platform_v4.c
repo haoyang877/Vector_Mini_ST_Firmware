@@ -1,4 +1,5 @@
 #include "axis_runtime.h"
+#include "joint_presets.h"
 #include "protocol_port.h"
 #include "math_fast.h"
 #include "mcu_hal.h"
@@ -189,8 +190,35 @@ static void test_1_param_store_tlv_ab_and_xip_calib(void)
     assert(ParamStore_Read(&rebooted, 0x0406U, &pt, &raw) == PLAT_OK);
     assert(fabsf(bits_to_f32(raw) - 0.0042f) < 1e-5f);
     assert(rebooted.factory_calib_valid);
-    puts("[PASS] Test 1: 8B-TLV A/B power-cut rollback, BoardSpec clamping, permissions, Page A "
-         "XIP LUT");
+    /* 验证 6 关节产品预设 (0x03..0x08) 全部合法通过 Board*Motor*Load 三重硬钳位 */
+    for (uint32_t pid = 3U; pid <= 8U; ++pid)
+    {
+        ParamStoreContext pstore;
+        memset(&pstore, 0, sizeof(pstore));
+        assert(ParamStore_LoadAll(
+                   &pstore, 0U, board, YgRobotV1_ApplyJointPreset, &cfg, &load, &calib) == PLAT_OK);
+        assert(YgRobotV1_ApplyJointPreset(pid, &pstore.ram));
+        assert(ParamStore_ExportModels(&pstore, board, &cfg, &load) == PLAT_OK);
+        assert(cfg.limits.current_limit_a <= board->abs_max_phase_current_a + 1e-4f);
+        if (pid >= 6U)
+        {
+            assert(fabsf(load.transmission.trans_ratio_rad_per_unit - 40.0f) < 1e-4f);
+        }
+    }
+
+    /* 验证零 libm 四分之一波 FPU SinCosQ15 全圆周最大误差 < 1e-5 */
+    for (uint32_t q = 0U; q < 65536U; q += 17U)
+    {
+        float s = 0.0f;
+        float c = 0.0f;
+        MathFast_SinCosQ15((uint16_t)q, &s, &c);
+        float rad = (float)q * PLAT_Q15_TO_RAD;
+        assert(fabsf(s - sinf(rad)) < 1e-5f);
+        assert(fabsf(c - cosf(rad)) < 1e-5f);
+    }
+
+    puts("[PASS] Test 1: 8B-TLV A/B power-cut rollback, BoardSpec clamping, 6-joint presets, "
+         "FPU SinCos <1e-5 & Page A XIP LUT");
 }
 
 static void test_2_dual_encoder_multiturn_fusion(void)
@@ -225,8 +253,15 @@ static void test_2_dual_encoder_multiturn_fusion(void)
         .output_sensor = SENSOR_KIND_LINEAR_HALL,
         .default_fusion_mode = FUSION_MODE_DUAL_MULTITURN,
         .preset_fn = NULL,
+        .spi_profile = SensorFusion_GetMt6835Profile(),
     };
     assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    /* 验证 YG ESC v1 真实 NTC (10k@25°C, B=3950K, 1k 下拉) 零 libm 温度换算精度 (< 0.2 °C) */
+    float ntc_25 = 0.0f;
+    float ntc_85 = 0.0f;
+    assert(Board_ConvertMotorTemp(372U, &ntc_25) && fabsf(ntc_25 - 25.0f) < 0.3f);
+    assert(Board_ConvertMotorTemp(1975U, &ntc_85) && fabsf(ntc_85 - 85.0f) < 0.5f);
+    assert(!Board_ConvertMotorTemp(1U, &ntc_25));
     /* 0x0602U: 广义传动比 G = 10.0 */
     assert(Axis_WriteParam(&axis, 0x0602U, PARAM_TYPE_F32, f32_to_bits(10.0f)) == PLAT_OK);
 

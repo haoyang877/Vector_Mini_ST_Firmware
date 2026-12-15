@@ -150,6 +150,7 @@ typedef struct
     SensorKind output_sensor;
     SensorFusionMode default_fusion_mode;
     MotorPresetApplyFn preset_fn;
+    const SpiAbsChipProfile *spi_profile; /* NULL=默认2B通用配置；实板传入 MT6835 等芯片表 */
 } AxisInitOptions;
 
 PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt); /* [INIT] */

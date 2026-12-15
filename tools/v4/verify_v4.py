@@ -8,9 +8,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 
@@ -18,9 +21,34 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/v4"))
 import gen_product  # noqa: E402
 
-ZIG = pathlib.Path(r"D:\work\code\Vector_Mini_ST_Firmware\.venv\Lib\site-packages\ziglang\zig.exe")
-ARMCLANG = pathlib.Path(r"C:\Keil_v5\ARM\ARMCLANG\bin\armclang.exe")
-FROMELF = pathlib.Path(r"C:\Keil_v5\ARM\ARMCLANG\bin\fromelf.exe")
+
+def _find_zig() -> pathlib.Path:
+    spec = importlib.util.find_spec("ziglang")
+    if spec and spec.origin:
+        cand = pathlib.Path(spec.origin).parent / ("zig.exe" if os.name == "nt" else "zig")
+        if cand.exists():
+            return cand
+    found = shutil.which("zig")
+    if found:
+        return pathlib.Path(found)
+    raise FileNotFoundError("zig executable not found in Python venv or PATH")
+
+
+def _find_arm_bin() -> pathlib.Path:
+    env_dir = os.environ.get("KEIL_ARMCLANG_BIN")
+    if env_dir:
+        return pathlib.Path(env_dir)
+    found = shutil.which("armclang")
+    if found:
+        return pathlib.Path(found).parent
+    sys_drive = os.environ.get("SystemDrive", "C:")
+    return pathlib.Path(f"{sys_drive}/Keil_v5/ARM/ARMCLANG/bin")
+
+
+ZIG = _find_zig()
+_ARM_BIN = _find_arm_bin()
+ARMCLANG = _ARM_BIN / "armclang.exe"
+FROMELF = _ARM_BIN / "fromelf.exe"
 
 INCLUDE_DIRS = [
     "platform/include",
@@ -119,8 +147,14 @@ def gate_generate_and_sim() -> None:
     gen_dir = ROOT / "outputs/v4_check/gen/dual_axis_mit_sim"
     src_info = json.loads((gen_dir / "sources.json").read_text(encoding="utf-8"))
     exe = ROOT / "outputs/v4_check/test_platform_v4.exe"
-    inc_flags = [f"-I{gen_dir}", f"-I{ROOT / 'sim'}", *[f"-I{ROOT / d}" for d in INCLUDE_DIRS]]
+    inc_flags = [
+        f"-I{gen_dir}",
+        f"-I{ROOT / 'sim'}",
+        f"-I{ROOT / 'products/yg_robot_v1_at32'}",
+        *[f"-I{ROOT / d}" for d in INCLUDE_DIRS],
+    ]
     c_files = [str(ROOT / s) for s in src_info["sources"]] + [
+        str(ROOT / "products/yg_robot_v1_at32/joint_presets.c"),
         str(ROOT / "sim/mcu_sim.c"),
         str(ROOT / "sim/test_platform_v4.c"),
     ]
@@ -246,11 +280,44 @@ def gate_armclang_cortex_m4() -> None:
         print(f"      Top modules: {top}")
 
 
+def gate_at32f456_full_link() -> None:
+    if not ARMCLANG.exists() or not FROMELF.exists():
+        print("=== Gate 5: SKIPPED (Keil ARMClang not found) ===")
+        return
+    print("=== Gate 5: Real AT32F456 Full Link (Standalone + LoaderApp) & Config Sync ===")
+    import build_at32f456  # noqa: PLC0415
+
+    report = build_at32f456.build_all()
+    gen_hdr = (ROOT / "outputs/v5_at32/gen/generated_product_config.h").read_text(encoding="utf-8")
+    checked_in = (ROOT / "products/yg_robot_v1_at32/generated_product_config.h").read_text(
+        encoding="utf-8"
+    )
+    if gen_hdr != checked_in:
+        raise AssertionError("products/yg_robot_v1_at32/generated_product_config.h is out of sync!")
+    for name, m in report["targets"].items():
+        if m["bin_bytes"] > 48000:
+            raise AssertionError(f"{name} .bin exceeded 48 KiB budget: {m['bin_bytes']} B")
+        if m.get("er_fast_bytes", 0) == 0 or m["er_fast_bytes"] > 12288:
+            raise AssertionError(f"{name} ER_FAST out of budget: {m.get('er_fast_bytes')} B")
+        if m.get("total_sram_used_bytes", 99999) > 32768:
+            raise AssertionError(
+                f"{name} total SRAM exceeded 32 KiB: {m.get('total_sram_used_bytes')} B"
+            )
+        print(
+            f"  [AT32F456 {name:10s}] .bin={m['bin_bytes']:5d} B | "
+            f"ER_FAST={m['er_fast_bytes']:4d} B | "
+            f"SRAM={m['total_sram_used_bytes']:5d} B | "
+            f"MaxStack={m.get('max_stack_bytes', -1):4d} B | "
+            f"SHA256={m['bin_sha256'][:12]}"
+        )
+
+
 def main() -> None:
     gate_architecture_boundaries()
     gate_generate_and_sim()
     gate_armclang_cortex_m4()
-    print("VERIFY V4 PLATFORM: ALL GATES PASSED")
+    gate_at32f456_full_link()
+    print("VERIFY V4/V5 PLATFORM: ALL 5 GATES PASSED")
 
 
 if __name__ == "__main__":

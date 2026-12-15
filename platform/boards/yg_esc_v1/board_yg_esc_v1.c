@@ -5,44 +5,60 @@
 #include <math.h>
 #include <stddef.h>
 
-/* [维1] YG ESC v1 功率板描述（与 MCU 彻底解耦：换芯片不改此文件，换板只改此文件） */
+/*
+ * [维1] YG ESC v1 真实硬件功率板描述（对齐现役 AT32F456 实板前端）：
+ * - 三相电流 + 母线电压走 12-bit 4x 硬件过采样累加和（0..16380），运放反相（phase_sign = -1）。
+ * - 相电流分流电阻 4 mΩ × 20x 运放；母线分压 100 kΩ / 3.3 kΩ，零偏补偿 -0.4 V。
+ * - 母线电流单次 12-bit（0..4095），2 mΩ × 20x 正相。
+ * - 电机绕组 NTC：3V3 -- NTC(10kΩ, B=3950K) -- ADC -- 1kΩ -- GND，零 libm 多项式 ln 换算。
+ */
+#define YG_V1_ADC_SINGLE_MAX 4095.0f
+#define YG_V1_ADC_OS4_MAX 16380U
+#define YG_V1_NTC_PULLDOWN_OHM 1000.0f
+#define YG_V1_NTC_R25_OHM 10000.0f
+#define YG_V1_NTC_BETA_K 3950.0f
+#define YG_V1_NTC_RAIL_MARGIN 2U
+#define YG_V1_NTC_MIN_C (-40.0f)
+#define YG_V1_NTC_MAX_C 150.0f
+
 static const BoardSpec s_board_spec = {
     .board_id = 0x0101U,
     .hw_revision = 1U,
-    .axis_count = 2U, /* 支持单轴或双轴装配 */
+    .axis_count = 1U,
     .max_pwm_freq_hz = 25000U,
-    .deadtime_ns = 300U,
+    .deadtime_ns = 200U,
 
     .current_topology = CURRENT_TOPO_3SHUNT_LOWSIDE,
     .adc_vref_v = 3.3f,
-    .adc_full_scale = 4095U,
-    .phase_shunt_ohm = 0.002f,
+    .adc_full_scale = YG_V1_ADC_OS4_MAX,
+    .phase_shunt_ohm = 0.004f,
     .phase_amp_gain = 20.0f,
-    .phase_sign = {1, 1, 1},
+    .phase_sign = {-1, -1, -1},
     .phase_adc_map = {MCU_ADC_IA, MCU_ADC_IB, MCU_ADC_IC},
-    .offset_min_counts = 1800U,
-    .offset_max_counts = 2300U,
-    .offset_sample_target = 64U,
+    .offset_min_counts = 7200U, /* 对应单次 1800..2300，覆盖实板 1948..2148 */
+    .offset_max_counts = 9200U,
+    .offset_sample_target = 64U, /* 64 × 4x 过采样 = 256 次物理 ADC 平均 */
     .min_duty = 0.02f,
     .max_duty = 0.96f,
     .max_3shunt_duty = 0.88f,
 
-    .vbus_scale_v_per_lsb = 60.0f / 4095.0f,
+    .vbus_scale_v_per_lsb = (3.3f / (float)YG_V1_ADC_OS4_MAX) * (103.3f / 3.3f),
+    .vbus_offset_v = 0.4f,
     .has_ibus_sense = true,
-    .ibus_scale_a_per_lsb = 40.0f / 4095.0f,
-    .has_mosfet_temp = true,
+    .ibus_scale_a_per_lsb = 3.3f / (YG_V1_ADC_SINGLE_MAX * 20.0f * 0.002f),
+    .has_mosfet_temp = false,
     .has_motor_temp = true,
-    .has_brake_resistor = true,
+    .has_brake_resistor = false,
     .has_smart_gate_driver = false,
     .can_fd_capable = true,
 
-    .abs_max_phase_current_a = 25.0f,
-    .abs_max_bus_current_a = 18.0f,
-    .abs_max_bus_voltage_v = 56.0f,
-    .abs_min_bus_voltage_v = 10.0f,
+    .abs_max_phase_current_a = 20.0f,
+    .abs_max_bus_current_a = 15.0f,
+    .abs_max_bus_voltage_v = 38.0f,
+    .abs_min_bus_voltage_v = 20.0f,
     .abs_max_mosfet_temp_c = 100.0f,
-    .brake_turn_on_v = 50.0f,
-    .brake_full_on_v = 54.0f,
+    .brake_turn_on_v = 0.0f,
+    .brake_full_on_v = 0.0f,
 };
 
 const BoardSpec *Board_GetSpec(void)
@@ -124,7 +140,9 @@ void Board_ConvertElectrical(uint8_t axis,
         s_board_spec.adc_vref_v / ((float)s_board_spec.adc_full_scale *
                                    s_board_spec.phase_shunt_ohm * s_board_spec.phase_amp_gain);
 
-    out->vbus_v = (float)raw_adc[MCU_ADC_VBUS] * s_board_spec.vbus_scale_v_per_lsb;
+    out->vbus_v = fmaxf(0.0f,
+                        (float)raw_adc[MCU_ADC_VBUS] * s_board_spec.vbus_scale_v_per_lsb -
+                            s_board_spec.vbus_offset_v);
     out->ibus_a = s_board_spec.has_ibus_sense
                       ? ((float)raw_adc[MCU_ADC_IBUS] - offsets->ibus_offset_counts) *
                             s_board_spec.ibus_scale_a_per_lsb
@@ -182,16 +200,43 @@ float Board_ComputeBrakeResistorDuty(float vbus_v)
 
 bool Board_ConvertMosfetTemp(uint16_t raw_adc, float *out_c)
 {
-    if (out_c == NULL || raw_adc < 50U || raw_adc > 4045U)
-    {
-        return false;
-    }
-    /* 线性近似查表占位（量产板填入 32 点实测 NTC LUT 线性插值） */
-    *out_c = 25.0f + ((float)raw_adc - 2048.0f) * 0.05f;
-    return true;
+    (void)raw_adc;
+    (void)out_c;
+    return false; /* YG ESC v1 未装配独立功率管 NTC */
 }
 
 bool Board_ConvertMotorTemp(uint16_t raw_adc, float *out_c)
 {
-    return Board_ConvertMosfetTemp(raw_adc, out_c);
+    if (out_c == NULL || raw_adc < YG_V1_NTC_RAIL_MARGIN ||
+        raw_adc > (uint16_t)(YG_V1_ADC_SINGLE_MAX - (float)YG_V1_NTC_RAIL_MARGIN))
+    {
+        return false;
+    }
+    /* 零 libm 依赖快速多项式 ln() 换算 NTC 绕组温度（R25=10kΩ, B=3950K, Rpull=1kΩ） */
+    float counts = (float)raw_adc;
+    float ratio =
+        YG_V1_NTC_PULLDOWN_OHM * (YG_V1_ADC_SINGLE_MAX - counts) / (counts * YG_V1_NTC_R25_OHM);
+    union
+    {
+        float f;
+        uint32_t u;
+    } v = {.f = ratio};
+    int32_t exp = (int32_t)((v.u >> 23U) & 0xFFU) - 127;
+    v.u = (v.u & 0x007FFFFFU) | 0x3F800000U;
+    if (v.f > 1.41421356f)
+    {
+        v.f *= 0.5f;
+        ++exp;
+    }
+    float u = (v.f - 1.0f) / (v.f + 1.0f);
+    float u2 = u * u;
+    float ln_ratio = (float)exp * 0.69314718f +
+                     2.0f * u * (1.0f + u2 * (0.33333334f + u2 * (0.2f + u2 * 0.14285715f)));
+    float temp_c = 1.0f / (1.0f / 298.15f + ln_ratio / YG_V1_NTC_BETA_K) - 273.15f;
+    if (!isfinite(temp_c) || temp_c < YG_V1_NTC_MIN_C || temp_c > YG_V1_NTC_MAX_C)
+    {
+        return false;
+    }
+    *out_c = temp_c;
+    return true;
 }

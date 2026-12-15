@@ -45,14 +45,14 @@ typedef enum
 #define SENSOR_CALIB_FLAG_DUAL_ALIGNED (1U << 2)
 #define SENSOR_CALIB_FLAG_JOINT_ZERO (1U << 3)
 
-/* 通用 SPI 绝对编码器芯片描述符（1 个通用驱动通吃 MT6816/MA730/AS5048/TLE5012） */
+/* 通用 SPI 绝对编码器芯片描述符（1 个通用驱动通吃 MT6816/MT6835/MA730/AS5048/TLE5012） */
 typedef struct
 {
-    uint8_t tx_bytes[4];
-    uint8_t xfer_len;      /* 传输字节数 (2..4) */
+    uint8_t tx_bytes[6];
+    uint8_t xfer_len;      /* 传输字节数 (2..6) */
     uint8_t angle_shift;   /* 有效角右移位数 */
     uint8_t angle_bits;    /* 有效角位宽 (14 / 15 / 16) */
-    uint8_t parity_mode;   /* 0=无校验 1=偶校验(bit0) 2=奇校验 3=高4位CRC */
+    uint8_t parity_mode;   /* 0=无校验 1=偶校验 2=奇校验 3=高4位CRC 4=MT6835 6B CRC-8(0x07) */
     uint8_t mag_warn_mask; /* 弱磁标志掩码 */
 } SpiAbsChipProfile;
 
@@ -133,6 +133,10 @@ typedef struct
     SensorRaw last_rotor_raw;
     SensorRaw last_output_raw;
 } SensorFusionContext;
+
+const SpiAbsChipProfile *SensorFusion_GetMt6835Profile(void); /* [ATOMIC] MT6835 21b CRC8 */
+void SensorFusion_SetSpiProfile(SensorFusionContext *ctx,
+                                const SpiAbsChipProfile *profile); /* [INIT] */
 
 void SensorFusion_Init(SensorFusionContext *ctx,
                        SensorFusionMode mode,

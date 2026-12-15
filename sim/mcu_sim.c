@@ -60,17 +60,23 @@ static uint8_t *resolve_flash_ptr(uint32_t addr, size_t len)
     return NULL;
 }
 
-static uint16_t clamp_adc(float counts)
+static uint16_t clamp_adc_max(float counts, uint16_t full_scale)
 {
     if (counts < 1.0f)
     {
         return 1U;
     }
-    if (counts > 4094.0f)
+    float hi = (float)(full_scale > 2U ? full_scale - 1U : 1U);
+    if (counts > hi)
     {
-        return 4094U;
+        return (uint16_t)hi;
     }
     return (uint16_t)(counts + 0.5f);
+}
+
+static uint16_t clamp_adc(float counts)
+{
+    return clamp_adc_max(counts, 4095U);
 }
 
 void SimMcu_ResetAll(void)
@@ -411,14 +417,28 @@ void Mcu_AdcReadFast(uint8_t axis, uint16_t raw_out[MCU_ADC_CH_COUNT])
     float lsb_per_a =
         ((float)board->adc_full_scale * board->phase_shunt_ohm * board->phase_amp_gain) /
         board->adc_vref_v;
-    float mid = 2048.0f;
-    raw_out[MCU_ADC_IA] = clamp_adc(mid + p->ia_a * lsb_per_a * (float)board->phase_sign[0]);
-    raw_out[MCU_ADC_IB] = clamp_adc(mid + p->ib_a * lsb_per_a * (float)board->phase_sign[1]);
-    raw_out[MCU_ADC_IC] = clamp_adc(mid + p->ic_a * lsb_per_a * (float)board->phase_sign[2]);
-    raw_out[MCU_ADC_VBUS] = clamp_adc(p->vbus_v / board->vbus_scale_v_per_lsb);
-    raw_out[MCU_ADC_IBUS] = clamp_adc(mid);
+    float mid = 0.5f * (float)board->adc_full_scale;
+    raw_out[MCU_ADC_IA] = clamp_adc_max(mid + p->ia_a * lsb_per_a * (float)board->phase_sign[0],
+                                        board->adc_full_scale);
+    raw_out[MCU_ADC_IB] = clamp_adc_max(mid + p->ib_a * lsb_per_a * (float)board->phase_sign[1],
+                                        board->adc_full_scale);
+    raw_out[MCU_ADC_IC] = clamp_adc_max(mid + p->ic_a * lsb_per_a * (float)board->phase_sign[2],
+                                        board->adc_full_scale);
+    raw_out[MCU_ADC_VBUS] = clamp_adc_max(
+        (p->vbus_v + board->vbus_offset_v) / board->vbus_scale_v_per_lsb, board->adc_full_scale);
+    raw_out[MCU_ADC_IBUS] = clamp_adc(2048.0f);
     raw_out[MCU_ADC_TEMP_MOSFET] = clamp_adc(2048.0f + (p->mosfet_temp_c - 25.0f) / 0.05f);
-    raw_out[MCU_ADC_TEMP_MOTOR] = clamp_adc(2048.0f + (p->motor_temp_c - 25.0f) / 0.05f);
+    if (board->board_id == 0x0101U)
+    {
+        /* YG ESC v1 真实 NTC (10kΩ@25°C, B=3950K, 1kΩ 下拉) 逆向生成 12-bit 原始码 */
+        float t_k = p->motor_temp_c + 273.15f;
+        float r_ntc = 10000.0f * expf(3950.0f * (1.0f / t_k - 1.0f / 298.15f));
+        raw_out[MCU_ADC_TEMP_MOTOR] = clamp_adc(4095.0f * 1000.0f / (1000.0f + r_ntc));
+    }
+    else
+    {
+        raw_out[MCU_ADC_TEMP_MOTOR] = clamp_adc(2048.0f + (p->motor_temp_c - 25.0f) / 0.05f);
+    }
 
     /* 模拟输出轴正余弦线性霍尔（由减速比后的真实输出轴角生成） */
     float output_rad =
@@ -448,10 +468,31 @@ bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
     {
         return false;
     }
-    /* 将真实转子角 + 电零位偏置编码成 14-bit SPI 磁编字（高 14 位有效） */
     float mech_rad =
         MathFast_Wrap2Pi(p->rotor_angle_rad +
                          ((float)p->elec_zero_offset_q15 * PLAT_Q15_TO_RAD) / (float)p->pole_pairs);
+    if (len >= 6U)
+    {
+        /* 合成真实 MT6835 6 字节 SPI 帧（21-bit 角度 + 状态 + CRC-8 0x07） */
+        uint32_t code21 = (uint32_t)(mech_rad * (2097152.0f / PLAT_TWO_PI)) & 0x1FFFFFU;
+        uint32_t payload = (code21 << 11U); /* status = 0 */
+        static const uint8_t s_crc_nibble[16] = {
+            0U, 7U, 14U, 9U, 28U, 27U, 18U, 21U, 56U, 63U, 54U, 49U, 36U, 35U, 42U, 45U};
+        uint8_t crc = 0U;
+        for (int shift = 28; shift >= 8; shift -= 4)
+        {
+            crc = (uint8_t)((crc << 4U) ^
+                            s_crc_nibble[(crc >> 4U) ^ ((payload >> (unsigned)shift) & 15U)]);
+        }
+        rx[0] = 0U;
+        rx[1] = 0U;
+        rx[2] = (uint8_t)((payload >> 24U) & 0xFFU);
+        rx[3] = (uint8_t)((payload >> 16U) & 0xFFU);
+        rx[4] = (uint8_t)((payload >> 8U) & 0xFFU);
+        rx[5] = crc;
+        return true;
+    }
+    /* 将真实转子角 + 电零位偏置编码成 14-bit SPI 磁编字（高 14 位有效） */
     uint16_t code14 = (uint16_t)((uint32_t)(mech_rad * (16384.0f / PLAT_TWO_PI)) & 0x3FFFU);
     uint16_t word = (uint16_t)(code14 << 2U);
     rx[0] = (uint8_t)(word >> 8U);

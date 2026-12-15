@@ -1,0 +1,24 @@
+# 产品装配清单：STM32G431 紧凑型单轴驱动（单 SPI 磁编 + MIT 8 字节实时协议，极简裁剪）
+name: vector_mini_g431
+mcu: stm32g431
+board: mini_g431_v1
+axes: 1
+
+timing:
+  pwm_freq_hz: 20000
+  outer_freq_hz: 2000
+
+sensors:
+  rotor: spi_abs
+  output: none
+  fusion: single_rotor
+
+features:
+  observer: false
+  mit_mode: true
+  field_weakening: false
+  deadtime_comp: false
+  commissioning: false
+  factory_test_in_app: false
+
+protocol: mit_can

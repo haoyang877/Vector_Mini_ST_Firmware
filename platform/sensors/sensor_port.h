@@ -1,0 +1,169 @@
+#ifndef SENSOR_PORT_H
+#define SENSOR_PORT_H
+
+#include "platform_types.h"
+
+/*
+ * [维4] 多传感器接入与统一融合契约：
+ * - 第一层 SensorRaw：SPI磁编 / ABZ / 开关霍尔 / 线性霍尔 / 无感观测器统一原始输出。
+ * - 第二层 SensorCalibView：直接指向 Page A Flash XIP 只读标定区（0 字节 RAM 拷贝）。
+ * - 第三层 AxisFeedback：对控制内核和协议暴露唯一关节空间 SI 视图，彻底隔离双编/直驱差异。
+ */
+
+typedef enum
+{
+    SENSOR_KIND_NONE = 0,
+    SENSOR_KIND_SPI_ABS,       /* 通用表驱动 SPI 绝对磁编 */
+    SENSOR_KIND_ABZ_QUAD,      /* 正交 ABZ + Z 索引 */
+    SENSOR_KIND_HALL_SWITCH,   /* 3 路开关霍尔 */
+    SENSOR_KIND_LINEAR_HALL,   /* 模拟正余弦线性霍尔 */
+    SENSOR_KIND_FLUX_OBSERVER, /* 无感磁链观测器 */
+} SensorKind;
+
+typedef enum
+{
+    FUSION_MODE_SINGLE_ROTOR = 0,    /* 单转子传感直出 */
+    FUSION_MODE_DUAL_MULTITURN = 1,  /* 上电输出轴绝对角解算多圈 + 运行转子编追踪 */
+    FUSION_MODE_SENSORLESS = 2,      /* 纯无感观测器 */
+    FUSION_MODE_HYBRID_FALLBACK = 3, /* 主编掉线时平滑降级到观测器受控减速 */
+} SensorFusionMode;
+
+#define SENSOR_DIAG_CRC_ERR (1U << 0)
+#define SENSOR_DIAG_MAG_WEAK (1U << 1)
+#define SENSOR_DIAG_MAG_STRONG (1U << 2)
+#define SENSOR_DIAG_OVERSPEED (1U << 3)
+#define SENSOR_DIAG_INDEX_CAPTURED (1U << 4)
+
+#define SENSOR_HEALTH_ROTOR_ONLINE (1U << 0)
+#define SENSOR_HEALTH_OUTPUT_ONLINE (1U << 1)
+#define SENSOR_HEALTH_MULTITURN_READY (1U << 2)
+#define SENSOR_HEALTH_ZERO_SET (1U << 3)
+#define SENSOR_HEALTH_FALLBACK_ACTIVE (1U << 4)
+
+#define SENSOR_CALIB_FLAG_ROTOR_LUT (1U << 0)
+#define SENSOR_CALIB_FLAG_ELEC_ZERO (1U << 1)
+#define SENSOR_CALIB_FLAG_DUAL_ALIGNED (1U << 2)
+#define SENSOR_CALIB_FLAG_JOINT_ZERO (1U << 3)
+
+/* 通用 SPI 绝对编码器芯片描述符（1 个通用驱动通吃 MT6816/MA730/AS5048/TLE5012） */
+typedef struct
+{
+    uint8_t tx_bytes[4];
+    uint8_t xfer_len;      /* 传输字节数 (2..4) */
+    uint8_t angle_shift;   /* 有效角右移位数 */
+    uint8_t angle_bits;    /* 有效角位宽 (14 / 15 / 16) */
+    uint8_t parity_mode;   /* 0=无校验 1=偶校验(bit0) 2=奇校验 3=高4位CRC */
+    uint8_t mag_warn_mask; /* 弱磁标志掩码 */
+} SpiAbsChipProfile;
+
+/* 底层原子传感器原始输出（驱动 → 融合层） */
+typedef struct
+{
+    SensorKind kind;
+    uint16_t angle_q15;   /* 单圈绝对角 0..65535 = [0, 2*pi) */
+    int32_t delta_counts; /* 增量编码器本拍增量（ABZ） */
+    uint16_t sin_raw;     /* 模拟正余弦原始码（LinearHall） */
+    uint16_t cos_raw;
+    uint32_t edge_period_cycles; /* 开关霍尔边沿周期 */
+    uint16_t diag_flags;         /* SENSOR_DIAG_* */
+    bool valid;
+} SensorRaw;
+
+/* 传感器只读标定视图（直接指向 Page A Flash XIP，运行期 0 字节 RAM 占用） */
+typedef struct
+{
+    uint16_t elec_zero_q15;
+    int8_t direction;    /* +1 / -1 */
+    uint8_t calib_flags; /* SENSOR_CALIB_FLAG_* */
+    uint16_t lut_size;   /* 0 或 1024 */
+    const int16_t *rotor_lut_q15_xip;
+
+    /* 输出轴标定（双编场景） */
+    float hall_sin_offset;
+    float hall_cos_offset;
+    float hall_sin_amp;
+    float hall_cos_amp;
+    uint16_t output_lut_size;
+    const int16_t *output_lut_q15_xip;
+    float dual_phase_offset_rad;
+    float joint_zero_rad;
+    int8_t output_direction;
+} SensorCalibView;
+
+/* 融合层唯一出口（控制内核、安全护栏、协议层只认此结构） */
+typedef struct
+{
+    uint16_t elec_angle_q15;  /* [FAST] 20 kHz FOC 唯一电角度 */
+    float elec_vel_rad_s;     /* [FAST] 反电势前馈解耦用电角速度 */
+    float rotor_pos_rad;      /* 连续电机轴机械角 */
+    float rotor_vel_rad_s;    /* 电机轴机械角速度 */
+    float joint_pos_rad;      /* 关节输出轴连续角（已融合减速比与零位） */
+    float joint_vel_rad_s;    /* 关节输出轴角速度 */
+    uint32_t sample_cycles;   /* 本拍采样时间戳 */
+    SensorKind active_source; /* 当前主源（正常主编或观测器降级） */
+    uint16_t health_flags;    /* SENSOR_HEALTH_* */
+} AxisFeedback;
+
+/* 传感器融合静态上下文（由 AxisRuntime 内嵌，零堆分配） */
+typedef struct
+{
+    SensorFusionMode mode;
+    SensorKind rotor_kind;
+    SensorKind output_kind;
+    uint8_t pole_pairs;
+    float gear_ratio;
+    float speed_pll_hz;
+    uint32_t abz_cpr;
+    const SpiAbsChipProfile *spi_profile;
+    SensorCalibView calib;
+
+    /* 运行时连续追踪状态 */
+    bool initialized;
+    bool multiturn_locked;
+    uint16_t prev_rotor_q15;
+    int64_t rotor_accum_q15;
+    float joint_anchor_rad;
+    int64_t joint_anchor_rotor_q15;
+    float pll_pos_rad;
+    float pll_vel_rad_s;
+    uint32_t prev_abz_count;
+    uint32_t rotor_err_streak;
+
+    /* 供标定包采样的最近原始快照 */
+    SensorRaw last_rotor_raw;
+    SensorRaw last_output_raw;
+} SensorFusionContext;
+
+void SensorFusion_Init(SensorFusionContext *ctx,
+                       SensorFusionMode mode,
+                       SensorKind rotor_kind,
+                       SensorKind output_kind,
+                       uint8_t pole_pairs,
+                       float gear_ratio,
+                       float speed_pll_hz,
+                       const SensorCalibView *calib); /* [INIT/CTRL_ISR] */
+
+void SensorFusion_BeginFast(SensorFusionContext *ctx, uint8_t axis); /* [FAST_ISR] 重叠传输 */
+
+void SensorFusion_StepFast(SensorFusionContext *ctx,
+                           uint8_t axis,
+                           float dt_s,
+                           const uint16_t raw_adc[],
+                           bool observer_valid,
+                           float observer_elec_rad,
+                           float observer_elec_vel_rad_s,
+                           AxisFeedback *out_fb); /* [FAST_ISR] */
+
+void SensorFusion_StepOuter(SensorFusionContext *ctx,
+                            uint8_t axis,
+                            float dt_s,
+                            AxisFeedback *inout_fb); /* [CTRL_ISR] 双编辨圈/滤波 */
+
+void SensorFusion_ReadLastRaw(const SensorFusionContext *ctx,
+                              SensorRaw *out_rotor,
+                              SensorRaw *out_output); /* [FAST_ISR/CTRL_ISR] */
+
+uint16_t SensorFusion_LinearizeQ15(const SensorCalibView *calib,
+                                   uint16_t directed_q15); /* [FAST_ISR] Flash XIP LUT */
+
+#endif /* SENSOR_PORT_H */

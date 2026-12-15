@@ -1,0 +1,58 @@
+#ifndef PLANT_PMSM_H
+#define PLANT_PMSM_H
+
+#include "platform_types.h"
+#include "board_spec.h"
+
+/*
+ * PC 真物理闭环被控对象仿真接口（PMSM + 逆变器 + 减速器 + 多传感器 + 故障注入）：
+ * - 直接实现 platform/mcu/mcu_hal.h 全部符号，生产代码一字不改直接链接运行。
+ */
+
+typedef struct
+{
+    /* 电机真实物理参数 */
+    uint8_t pole_pairs;
+    float rs_ohm;
+    float ls_h;
+    float flux_wb;
+    float inertia_kg_m2;
+    float damping_nm_s_per_rad;
+    float gear_ratio;
+    float load_torque_nm;
+
+    /* 动态物理状态 */
+    float i_alpha_a;
+    float i_beta_a;
+    float ia_a, ib_a, ic_a;
+    float rotor_angle_rad;
+    float rotor_vel_rad_s;
+    float vbus_v;
+    float mosfet_temp_c;
+    float motor_temp_c;
+
+    /* 逆变器状态 */
+    bool pwm_enabled;
+    bool brake_lowside;
+    uint8_t phase_mask_abc;
+    float duty[3];
+    float brake_resistor_duty;
+
+    /* 故障与传感器注入 */
+    bool inject_bkin;
+    bool inject_spi_crc_err;
+    uint16_t elec_zero_offset_q15;
+    float dual_phase_offset_rad;
+} SimAxisPlant;
+
+void SimMcu_ResetAll(void);
+SimAxisPlant *SimMcu_GetPlant(uint8_t axis);
+void SimMcu_StepPhysics(uint8_t axis, float dt_s);
+void SimMcu_AdvanceTimeMs(uint32_t delta_ms);
+void SimMcu_InjectFlashWriteFail(bool enable);
+void SimMcu_PushCanRx(uint8_t bus, const CanFrame *frame);
+bool SimMcu_PopCanTx(uint8_t bus, CanFrame *out_frame);
+bool SimMcu_ConsumeOuterIrq(uint8_t axis);
+uint32_t SimMcu_GetBootloadMagic(void);
+
+#endif /* PLANT_PMSM_H */

@@ -1,0 +1,12 @@
+#ifndef MATH_FAST_H
+#define MATH_FAST_H
+
+#include "platform_types.h"
+
+float MathFast_Clamp(float value, float lower, float upper);
+float MathFast_Wrap2Pi(float angle_rad);
+float MathFast_WrapPi(float angle_rad);
+void MathFast_SinCosQ15(uint16_t angle_q15, float *out_sin, float *out_cos);
+uint32_t MathFast_Crc32(const void *data, size_t length);
+
+#endif /* MATH_FAST_H */

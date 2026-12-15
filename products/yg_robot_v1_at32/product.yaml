@@ -1,0 +1,24 @@
+# 产品装配清单：AT32F456 现役机器人关节伺服（单轴 + 双编多圈融合 + YG v2 协议）
+name: yg_robot_v1_at32
+mcu: at32f456
+board: yg_esc_v1
+axes: 1
+
+timing:
+  pwm_freq_hz: 20000
+  outer_freq_hz: 4000
+
+sensors:
+  rotor: spi_abs
+  output: linear_hall
+  fusion: dual_multiturn
+
+features:
+  observer: true
+  mit_mode: true
+  field_weakening: false
+  deadtime_comp: true
+  commissioning: true
+  factory_test_in_app: false
+
+protocol: yg_v2

@@ -1,0 +1,197 @@
+#include "board_spec.h"
+#include "math_fast.h"
+#include "mcu_hal.h"
+
+#include <math.h>
+#include <stddef.h>
+
+/* [维1] YG ESC v1 功率板描述（与 MCU 彻底解耦：换芯片不改此文件，换板只改此文件） */
+static const BoardSpec s_board_spec = {
+    .board_id = 0x0101U,
+    .hw_revision = 1U,
+    .axis_count = 2U, /* 支持单轴或双轴装配 */
+    .max_pwm_freq_hz = 25000U,
+    .deadtime_ns = 300U,
+
+    .current_topology = CURRENT_TOPO_3SHUNT_LOWSIDE,
+    .adc_vref_v = 3.3f,
+    .adc_full_scale = 4095U,
+    .phase_shunt_ohm = 0.002f,
+    .phase_amp_gain = 20.0f,
+    .phase_sign = {1, 1, 1},
+    .phase_adc_map = {MCU_ADC_IA, MCU_ADC_IB, MCU_ADC_IC},
+    .offset_min_counts = 1800U,
+    .offset_max_counts = 2300U,
+    .offset_sample_target = 64U,
+    .min_duty = 0.02f,
+    .max_duty = 0.96f,
+    .max_3shunt_duty = 0.88f,
+
+    .vbus_scale_v_per_lsb = 60.0f / 4095.0f,
+    .has_ibus_sense = true,
+    .ibus_scale_a_per_lsb = 40.0f / 4095.0f,
+    .has_mosfet_temp = true,
+    .has_motor_temp = true,
+    .has_brake_resistor = true,
+    .has_smart_gate_driver = false,
+    .can_fd_capable = true,
+
+    .abs_max_phase_current_a = 25.0f,
+    .abs_max_bus_current_a = 18.0f,
+    .abs_max_bus_voltage_v = 56.0f,
+    .abs_min_bus_voltage_v = 10.0f,
+    .abs_max_mosfet_temp_c = 100.0f,
+    .brake_turn_on_v = 50.0f,
+    .brake_full_on_v = 54.0f,
+};
+
+const BoardSpec *Board_GetSpec(void)
+{
+    return &s_board_spec;
+}
+
+PlatformStatus Board_PowerStageInit(uint8_t axis)
+{
+    (void)axis;
+    return PLAT_OK;
+}
+
+uint32_t Board_ReadGateDriverFault(uint8_t axis)
+{
+    (void)axis;
+    return 0U;
+}
+
+void Board_ClearGateDriverFault(uint8_t axis)
+{
+    (void)axis;
+}
+
+void Board_ResetOffsets(BoardOffsetState *offsets)
+{
+    if (offsets == NULL)
+    {
+        return;
+    }
+    offsets->phase_offset_counts[0] = 0.0f;
+    offsets->phase_offset_counts[1] = 0.0f;
+    offsets->phase_offset_counts[2] = 0.0f;
+    offsets->ibus_offset_counts = 0.0f;
+    offsets->sample_count = 0U;
+    offsets->ready = false;
+}
+
+bool Board_AccumulateOffsets(uint8_t axis, const uint16_t raw_adc[], BoardOffsetState *offsets)
+{
+    (void)axis;
+    if (offsets == NULL || raw_adc == NULL || offsets->ready)
+    {
+        return offsets != NULL && offsets->ready;
+    }
+    for (unsigned ch = 0U; ch < 3U; ++ch)
+    {
+        uint16_t raw = raw_adc[s_board_spec.phase_adc_map[ch]];
+        if (raw < s_board_spec.offset_min_counts || raw > s_board_spec.offset_max_counts)
+        {
+            Board_ResetOffsets(offsets);
+            return false;
+        }
+        offsets->phase_offset_counts[ch] += (float)raw;
+    }
+    offsets->ibus_offset_counts += (float)raw_adc[MCU_ADC_IBUS];
+    offsets->sample_count++;
+
+    if (offsets->sample_count >= s_board_spec.offset_sample_target)
+    {
+        float inv_n = 1.0f / (float)offsets->sample_count;
+        offsets->phase_offset_counts[0] *= inv_n;
+        offsets->phase_offset_counts[1] *= inv_n;
+        offsets->phase_offset_counts[2] *= inv_n;
+        offsets->ibus_offset_counts *= inv_n;
+        offsets->ready = true;
+    }
+    return offsets->ready;
+}
+
+void Board_ConvertElectrical(uint8_t axis,
+                             const uint16_t raw_adc[],
+                             const float last_duty[3],
+                             const BoardOffsetState *offsets,
+                             BoardElectricalSample *out)
+{
+    (void)axis;
+    const float a_per_lsb =
+        s_board_spec.adc_vref_v / ((float)s_board_spec.adc_full_scale *
+                                   s_board_spec.phase_shunt_ohm * s_board_spec.phase_amp_gain);
+
+    out->vbus_v = (float)raw_adc[MCU_ADC_VBUS] * s_board_spec.vbus_scale_v_per_lsb;
+    out->ibus_a = s_board_spec.has_ibus_sense
+                      ? ((float)raw_adc[MCU_ADC_IBUS] - offsets->ibus_offset_counts) *
+                            s_board_spec.ibus_scale_a_per_lsb
+                      : NAN;
+
+    float i_abc[3];
+    bool saturated = false;
+    for (unsigned ch = 0U; ch < 3U; ++ch)
+    {
+        uint16_t raw = raw_adc[s_board_spec.phase_adc_map[ch]];
+        if (raw == 0U || raw >= s_board_spec.adc_full_scale)
+        {
+            saturated = true;
+        }
+        i_abc[ch] = ((float)raw - offsets->phase_offset_counts[ch]) * a_per_lsb *
+                    (float)s_board_spec.phase_sign[ch];
+    }
+
+    /* 三下桥高占空比两相重构：抛弃下桥导通时间不足的最高占空比相 */
+    if (s_board_spec.current_topology == CURRENT_TOPO_3SHUNT_LOWSIDE && last_duty != NULL)
+    {
+        unsigned high_idx = 0U;
+        if (last_duty[1] > last_duty[high_idx])
+        {
+            high_idx = 1U;
+        }
+        if (last_duty[2] > last_duty[high_idx])
+        {
+            high_idx = 2U;
+        }
+        if (last_duty[high_idx] > s_board_spec.max_3shunt_duty)
+        {
+            unsigned other1 = (high_idx + 1U) % 3U;
+            unsigned other2 = (high_idx + 2U) % 3U;
+            i_abc[high_idx] = -(i_abc[other1] + i_abc[other2]);
+        }
+    }
+
+    out->ia_a = i_abc[0];
+    out->ib_a = i_abc[1];
+    out->ic_a = i_abc[2];
+    out->valid = !saturated && offsets->ready;
+}
+
+float Board_ComputeBrakeResistorDuty(float vbus_v)
+{
+    if (!s_board_spec.has_brake_resistor || !isfinite(vbus_v) ||
+        vbus_v <= s_board_spec.brake_turn_on_v)
+    {
+        return 0.0f;
+    }
+    float span = fmaxf(s_board_spec.brake_full_on_v - s_board_spec.brake_turn_on_v, 0.5f);
+    return MathFast_Clamp((vbus_v - s_board_spec.brake_turn_on_v) / span, 0.0f, 1.0f);
+}
+
+bool Board_ConvertMosfetTemp(uint16_t raw_adc, float *out_c)
+{
+    if (out_c == NULL || raw_adc < 50U || raw_adc > 4045U)
+    {
+        return false;
+    }
+    /* 线性近似查表占位（量产板填入 32 点实测 NTC LUT 线性插值） */
+    *out_c = 25.0f + ((float)raw_adc - 2048.0f) * 0.05f;
+    return true;
+}
+
+bool Board_ConvertMotorTemp(uint16_t raw_adc, float *out_c)
+{
+    return Board_ConvertMosfetTemp(raw_adc, out_c);
+}

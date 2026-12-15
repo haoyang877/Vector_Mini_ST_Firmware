@@ -65,19 +65,30 @@ static void svc_read_id(void *ctx, DeviceIdentityInfo *out)
 {
     (void)ctx;
     memset(out, 0, sizeof(*out));
+    out->uid[0] = 0x16U;
+    out->uid[11] = 0x99U;
     out->product_id = 0x59473236U;
-    out->hardware_revision = 1U;
+    out->hardware_revision = 2U;
     out->boot_api = 3U;
-    out->app_version = 0x00010C02U;
-    out->boot_version = 0x00020200U;
+    out->app_version = 0x00010C03U;
+    out->boot_version = 0x00020304U;
     out->image_crc32 = 0x12345678U;
     out->boot_state = s_boot_confirmed ? 1U : 2U;
+    out->profile_magic = 0x53593549U;
+    out->target_layout[0] = 0x04560100U;
+    out->target_layout[1] = 7U;
+    out->target_layout[2] = 0x000E08F0U;
+    out->target_layout[3] = 14U;
+    out->target_layout[4] = 0x08004000U;
+    out->target_layout[5] = 0x18000U;
+    out->target_layout[6] = 0x4000U;
+    out->target_layout[7] = 0x0801F800U;
 }
 
 static bool svc_confirm_boot(void *ctx, uint32_t ver, uint32_t crc)
 {
     (void)ctx;
-    if (ver == 0x00010C02U && crc == 0x12345678U)
+    if (ver == 0x00010C03U && crc == 0x12345678U)
     {
         s_boot_confirmed = true;
         return true;
@@ -182,15 +193,35 @@ int main(void)
         }
     }
 
-    /* 1. GET_INFO (0x0001) & BOOT_CONFIRM (57) & GET_STATUS (0x0003) */
+    /* 1. GET_INFO (0x0001) 三页查询 (Page 0/1/2) & BOOT_CONFIRM (57) & GET_STATUS (0x0003) */
     CanFrame tx;
-    send_yg_req(6U, 0x0001U, 1U, NULL, 0U);
+    uint8_t page_req[12];
+    memset(page_req, 0, sizeof(page_req));
+    send_yg_req(6U, 0x0001U, 1U, page_req, 12U);
     Protocol_Poll(&svc, &link, Mcu_TimeMs());
     yg_protocol_frame_view_t rep = expect_yg_reply(&tx, 0x0001U);
-    assert(rep.payload_length == 32U && YgProtocol_ReadU32Le(rep.payload + 20U) == 0x00010C02U);
+    assert(rep.payload_length == 32U && rep.payload[0] == 0x16U &&
+           YgProtocol_ReadU32Le(rep.payload + 20U) == 0x00010C03U);
+
+    page_req[4] = 1U;
+    page_req[8] = 1U;
+    send_yg_req(6U, 0x0001U, 11U, page_req, 12U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 0x0001U);
+    assert(rep.payload_length == 32U && rep.payload[21] == 6U && rep.payload[22] == 1U &&
+           rep.payload[23] == 2U && YgProtocol_ReadU32Le(rep.payload + 24U) == 0x12345678U &&
+           YgProtocol_ReadU32Le(rep.payload + 28U) == 0x53593549U);
+
+    page_req[4] = 2U;
+    page_req[8] = 2U;
+    send_yg_req(6U, 0x0001U, 12U, page_req, 12U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 0x0001U);
+    assert(rep.payload_length == 32U && YgProtocol_ReadU32Le(rep.payload + 0U) == 0x04560100U &&
+           YgProtocol_ReadU32Le(rep.payload + 16U) == 0x08004000U);
 
     uint8_t confirm_pl[8];
-    YgProtocol_WriteU32Le(confirm_pl, 0x00010C02U);
+    YgProtocol_WriteU32Le(confirm_pl, 0x00010C03U);
     YgProtocol_WriteU32Le(confirm_pl + 4U, 0x12345678U);
     send_yg_req(6U, 57U, 2U, confirm_pl, 8U);
     Protocol_Poll(&svc, &link, Mcu_TimeMs());
@@ -300,7 +331,40 @@ int main(void)
     float mit_pos = (float)(int32_t)YgProtocol_ReadU32Le(rep.payload + 12U) * 0.001f;
     assert(rep.payload[41] == 6U && rep.payload[42] == 4U && fabsf(mit_pos - 0.50f) < 0.05f);
 
-    puts("[PASS] YG 29-bit Extended-ID CAN-FD protocol (GET_INFO, BOOT_CONFIRM, 116 CTRL/MIT, "
-         "SET_ZERO, 44B feedback)");
+    /* 4. Type 56 BOOT_ENTER: 运行态先回 ACCEPTED+PENDING(1,1) 并停机，关波后回 ACCEPTED+READY(1,0) */
+    uint8_t nonce_pl[8] = {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U};
+    send_yg_req(6U, 56U, 13U, nonce_pl, 8U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 56U);
+    assert(rep.payload_length == 4U && YgProtocol_ReadU16Le(rep.payload) == 1U &&
+           YgProtocol_ReadU16Le(rep.payload + 2U) == 1U);
+    for (unsigned t = 0U; t < 40U; ++t)
+    {
+        SimMcu_StepPhysics(0U, axis.fast_dt_s);
+        Axis_FastTick20kHz(&axis);
+        if (SimMcu_ConsumeOuterIrq(0U))
+        {
+            Axis_ControlTickOuter(&axis);
+        }
+    }
+    send_yg_req(6U, 56U, 14U, nonce_pl, 8U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 56U);
+    assert(rep.payload_length == 4U && YgProtocol_ReadU16Le(rep.payload) == 1U &&
+           YgProtocol_ReadU16Le(rep.payload + 2U) == 0U);
+    for (unsigned t = 0U; t < 20U; ++t)
+    {
+        SimMcu_StepPhysics(0U, axis.fast_dt_s);
+        Axis_FastTick20kHz(&axis);
+        if (SimMcu_ConsumeOuterIrq(0U))
+        {
+            Axis_ControlTickOuter(&axis);
+        }
+    }
+    Axis_ServicePoll(&axis);
+    assert(SimMcu_GetBootloadMagic() == 0x424F4F54U);
+
+    puts("[PASS] YG 29-bit Extended-ID CAN-FD protocol (3-page GET_INFO, Type 56/57 OTA, 116 "
+         "CTRL/MIT, SET_ZERO, 44B feedback)");
     return 0;
 }

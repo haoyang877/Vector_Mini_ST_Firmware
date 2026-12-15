@@ -548,6 +548,11 @@ AT32_COLD void Mcu_RequestBootloader(uint32_t magic, uint32_t arg)
     {
         return;
     }
+    /* 等待 Type 56 READY 回复帧物理发送完毕再复位进 Loader，避免主机丢 ACK */
+    uint32_t tx_wait_start = s_time_ms;
+    while (CAN1->ctrlstat_bit.tpe && (uint32_t)(s_time_ms - tx_wait_start) < 20U)
+    {
+    }
     BootMailboxMessage msg = {.command = YG_BOOT_ENTER, .node = (arg & 0xFFU)};
     uint8_t raw[YGIM_BYTES];
     if (!BootMailbox_Encode(&msg, raw))

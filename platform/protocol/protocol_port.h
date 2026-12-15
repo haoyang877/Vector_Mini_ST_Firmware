@@ -21,6 +21,11 @@ typedef struct
     uint32_t boot_version;
     uint32_t image_crc32;
     uint8_t boot_state; /* 0=Standalone 1=ConfirmedApp 2=TrialApp */
+    uint8_t sn[16];
+    uint32_t motor_type;
+    bool sn_valid;
+    uint32_t profile_magic;    /* Page 1[28..31]: YGI_PROFILE (0x53593549) */
+    uint32_t target_layout[8]; /* Page 2: MCU/LAYOUT/ABI/SCHEMA/APP_BASE/BYTES/LOADER/ID */
 } DeviceIdentityInfo;
 
 typedef struct

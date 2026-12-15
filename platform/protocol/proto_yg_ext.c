@@ -38,6 +38,7 @@
 #define YG_EXT_MSG_CALIBRATION 160U
 
 #define YG_RES_OK 0U
+#define YG_RES_ACCEPTED 1U
 #define YG_RES_UNSUPPORTED 2U
 #define YG_RES_BAD_LENGTH 3U
 #define YG_RES_BAD_FIELD 4U
@@ -376,20 +377,60 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
         {
         case YG_EXT_MSG_GET_INFO:
         {
+            uint16_t page = 0U;
+            if (req.payload_length == 12U)
+            {
+                page = YgProtocol_ReadU16Le(req.payload + 8U);
+            }
+            else if (req.payload_length != 0U)
+            {
+                continue;
+            }
+            if (page > 2U)
+            {
+                continue;
+            }
             DeviceIdentityInfo info;
             memset(&info, 0, sizeof(info));
             if (service->read_identity != NULL)
             {
                 service->read_identity(service->user_ctx, &info);
             }
-            /* 严格对齐现役 32B ProtocolInfo 线格式（无 4B 状态头） */
-            memcpy(rep, info.uid, 12U);
-            YgProtocol_WriteU32Le(rep + 12U, info.product_id);
-            YgProtocol_WriteU16Le(rep + 16U, info.hardware_revision);
-            YgProtocol_WriteU16Le(rep + 18U, info.boot_api);
-            YgProtocol_WriteU32Le(rep + 20U, info.app_version);
-            YgProtocol_WriteU32Le(rep + 24U, info.boot_version);
-            YgProtocol_WriteU32Le(rep + 28U, info.image_crc32);
+            if (page == 0U)
+            {
+                /* Page 0: 严格对齐现役 32B ProtocolInfo 线格式 */
+                memcpy(rep, info.uid, 12U);
+                YgProtocol_WriteU32Le(rep + 12U, info.product_id);
+                YgProtocol_WriteU16Le(rep + 16U, info.hardware_revision);
+                YgProtocol_WriteU16Le(rep + 18U, info.boot_api);
+                YgProtocol_WriteU32Le(rep + 20U, info.app_version);
+                YgProtocol_WriteU32Le(rep + 24U, info.boot_version);
+                YgProtocol_WriteU32Le(rep + 28U, info.image_crc32);
+            }
+            else if (page == 1U)
+            {
+                /* Page 1: 严格对齐 DeviceIdentity_EncodeInfo 32B（UpgradeClient 必检） */
+                if (info.sn_valid)
+                {
+                    memcpy(rep, info.sn, 16U);
+                    YgProtocol_WriteU32Le(rep + 16U, info.motor_type);
+                    rep[20] = 1U;
+                }
+                rep[21] = s_node_id;
+                rep[22] = 1U; /* role = APP */
+                rep[23] = info.boot_state;
+                YgProtocol_WriteU32Le(rep + 24U, info.image_crc32);
+                YgProtocol_WriteU32Le(rep + 28U,
+                                      info.profile_magic != 0U ? info.profile_magic : 0x53593549U);
+            }
+            else
+            {
+                /* Page 2: 8 x uint32 目标布局与版本几何表（UpgradeClient check_target 必检） */
+                for (uint32_t i = 0U; i < 8U; ++i)
+                {
+                    YgProtocol_WriteU32Le(rep + i * 4U, info.target_layout[i]);
+                }
+            }
             rep_len = 32U;
             break;
         }
@@ -430,8 +471,46 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
 
         case YG_EXT_MSG_BOOT_ENTER:
         {
+            if (req.payload_length != 8U)
+            {
+                YgProtocol_WriteU16Le(rep, YG_RES_BAD_LENGTH);
+                rep_len = 4U;
+                break;
+            }
+            if (YgProtocol_ReadU64Le(req.payload) == 0ULL)
+            {
+                YgProtocol_WriteU16Le(rep, YG_RES_BAD_FIELD);
+                rep_len = 4U;
+                break;
+            }
+            AxisTelemetry tel;
+            memset(&tel, 0, sizeof(tel));
+            service->read_telemetry(service->user_ctx, 0U, &tel);
+            if (tel.state != AXIS_STATE_OFF && tel.state != AXIS_STATE_BOOTLOAD)
+            {
+                /* 运行/标定/故障中先下发关波停机，回 ACCEPTED+PENDING(1) 待下一拍就绪 */
+                AxisCommand stop_cmd;
+                memset(&stop_cmd, 0, sizeof(stop_cmd));
+                stop_cmd.cmd_seq = ++s_cmd_seq;
+                stop_cmd.timestamp_ms = now_ms;
+                stop_cmd.op = (tel.state == AXIS_STATE_FAULT) ? CMD_OP_CLEAR_FAULT : CMD_OP_DISABLE;
+                (void)service->post_command(service->user_ctx, 0U, &stop_cmd);
+                YgProtocol_WriteU16Le(rep, YG_RES_ACCEPTED);
+                YgProtocol_WriteU16Le(rep + 2U, 1U);
+                rep_len = 4U;
+                break;
+            }
             PlatformStatus st = service->request_bootloader(service->user_ctx, 0U, s_node_id);
-            YgProtocol_WriteU16Le(rep, status_to_yg_code(st));
+            if (st == PLAT_OK)
+            {
+                YgProtocol_WriteU16Le(rep, YG_RES_ACCEPTED);
+                YgProtocol_WriteU16Le(rep + 2U, 0U); /* READY */
+            }
+            else
+            {
+                YgProtocol_WriteU16Le(rep, status_to_yg_code(st));
+                YgProtocol_WriteU16Le(rep + 2U, 0U);
+            }
             rep_len = 4U;
             break;
         }

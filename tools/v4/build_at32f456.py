@@ -80,6 +80,7 @@ SDK_SOURCES = [
 ]
 
 SHARED_SOURCES = [
+    "shared/boot/device_identity.c",
     "shared/boot/image_mailbox.c",
     "shared/checksum/crc32.c",
 ]

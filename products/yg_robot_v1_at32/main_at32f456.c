@@ -3,6 +3,8 @@
 #include "mcu_hal.h"
 #include "protocol_port.h"
 #include "at32f456_pins.h"
+#include "device_identity.h"
+#include "image_format.h"
 #include "yg_esc_v1_at32f456.h"
 
 #include <stddef.h>
@@ -111,6 +113,26 @@ static void svc_read_identity(void *ctx, DeviceIdentityInfo *out)
     out->boot_version = TARGET_LOADER_VERSION;
     out->image_crc32 = McuAt32_ReadImageCrc32();
     out->boot_state = McuAt32_GetBootState();
+    out->profile_magic = YGI_PROFILE;
+
+    uint8_t id_raw[DEVICE_IDENTITY_RECORD_BYTES];
+    memcpy(id_raw, (const void *)(uintptr_t)TARGET_IDENTITY_BASE, sizeof(id_raw));
+    DeviceIdentity prod_id;
+    if (DeviceIdentity_Decode(id_raw, &prod_id))
+    {
+        memcpy(out->sn, prod_id.sn, sizeof(out->sn));
+        out->motor_type = prod_id.motor_type;
+        out->sn_valid = true;
+    }
+
+    out->target_layout[0] = TARGET_MCU;
+    out->target_layout[1] = TARGET_LAYOUT;
+    out->target_layout[2] = TARGET_PARAM_ABI;
+    out->target_layout[3] = TARGET_SCHEMA;
+    out->target_layout[4] = TARGET_APP_BASE;
+    out->target_layout[5] = TARGET_APP_BYTES;
+    out->target_layout[6] = TARGET_LOADER_BYTES;
+    out->target_layout[7] = TARGET_IDENTITY_BASE;
 }
 
 static bool svc_confirm_boot_image(void *ctx, uint32_t version, uint32_t crc32)

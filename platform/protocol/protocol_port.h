@@ -10,6 +10,19 @@
  * - 任何协议适配器（YG v2 / MIT 8B CAN / CANopen / RS485）只通过 DriveService 交互。
  */
 
+/* 设备身份与 OTA 启动状态快照（由产品层提供，协议层零硬件依赖） */
+typedef struct
+{
+    uint8_t uid[12];
+    uint32_t product_id;
+    uint16_t hardware_revision;
+    uint16_t boot_api;
+    uint32_t app_version;
+    uint32_t boot_version;
+    uint32_t image_crc32;
+    uint8_t boot_state; /* 0=Standalone 1=ConfirmedApp 2=TrialApp */
+} DeviceIdentityInfo;
+
 typedef struct
 {
     uint8_t axis_count;
@@ -24,6 +37,9 @@ typedef struct
     PlatformStatus (*save_user_params)(void *ctx, uint8_t axis);
     PlatformStatus (*restore_defaults)(void *ctx, uint8_t axis);
     PlatformStatus (*request_bootloader)(void *ctx, uint8_t axis, uint32_t arg);
+    /* 可选 OTA/身份回调（NULL 时自动回退为 Standalone 占位） */
+    void (*read_identity)(void *ctx, DeviceIdentityInfo *out);
+    bool (*confirm_boot_image)(void *ctx, uint32_t version, uint32_t crc32);
 } DriveService;
 
 /* 协议收发接口（注入自板级/MCU CAN，便于纯离线协议单测） */

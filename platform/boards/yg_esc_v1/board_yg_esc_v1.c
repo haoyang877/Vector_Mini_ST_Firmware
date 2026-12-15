@@ -7,7 +7,9 @@
 
 /*
  * [维1] YG ESC v1 真实硬件功率板描述（对齐现役 AT32F456 实板前端）：
- * - 三相电流 + 母线电压走 12-bit 4x 硬件过采样累加和（0..16380），运放反相（phase_sign = -1）。
+ * - 三相电流 + 母线电压走 12-bit 4x 硬件过采样累加和（0..16380）。
+ * - 在 5D 标准正相 SVPWM（duty 越大上桥导通越久、相端电压越高）下，相电流流入电机时 ADC 计数增大，
+ *   故 phase_sign = {+1, +1, +1}（现役固件因旧 SVM 采用反相低 CCR 占空比才在 ADC 端取负号）。
  * - 相电流分流电阻 4 mΩ × 20x 运放；母线分压 100 kΩ / 3.3 kΩ，零偏补偿 -0.4 V。
  * - 母线电流单次 12-bit（0..4095），2 mΩ × 20x 正相。
  * - 电机绕组 NTC：3V3 -- NTC(10kΩ, B=3950K) -- ADC -- 1kΩ -- GND，零 libm 多项式 ln 换算。
@@ -33,7 +35,7 @@ static const BoardSpec s_board_spec = {
     .adc_full_scale = YG_V1_ADC_OS4_MAX,
     .phase_shunt_ohm = 0.004f,
     .phase_amp_gain = 20.0f,
-    .phase_sign = {-1, -1, -1},
+    .phase_sign = {1, 1, 1},
     .phase_adc_map = {MCU_ADC_IA, MCU_ADC_IB, MCU_ADC_IC},
     .offset_min_counts = 7200U, /* 对应单次 1800..2300，覆盖实板 1948..2148 */
     .offset_max_counts = 9200U,

@@ -160,6 +160,15 @@ def resolve_sources(manifest: dict[str, Any]) -> list[str]:
         sources.append("platform/commissioning/commissioning_runner.c")
     if protocol == "yg_v2":
         sources.append("platform/protocol/proto_yg_v2.c")
+    elif protocol == "yg_ext":
+        sources.extend(
+            [
+                "platform/protocol/proto_yg_ext.c",
+                "shared/protocol/yg_protocol_can_id.c",
+                "shared/protocol/yg_protocol_crc.c",
+                "shared/protocol/yg_protocol_frame_codec.c",
+            ]
+        )
     elif protocol == "mit_can":
         sources.append("platform/protocol/proto_mit_can.c")
     else:

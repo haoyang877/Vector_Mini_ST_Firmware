@@ -3,6 +3,7 @@
 #include "mcu_hal.h"
 #include "protocol_port.h"
 #include "at32f456_pins.h"
+#include "yg_esc_v1_at32f456.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -92,6 +93,34 @@ static PlatformStatus svc_request_bootloader(void *ctx, uint8_t axis, uint32_t a
     cmd.op = CMD_OP_ENTER_BOOTLOAD;
     cmd.payload.commissioning.task_arg = arg;
     return Axis_PostCommand(&axes[axis], &cmd) ? PLAT_OK : PLAT_ERR_BUSY;
+}
+
+static void svc_read_identity(void *ctx, DeviceIdentityInfo *out)
+{
+    (void)ctx;
+    if (out == NULL)
+    {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    McuAt32_ReadUid(out->uid);
+    out->product_id = TARGET_PRODUCT;
+    out->hardware_revision = (uint16_t)TARGET_HARDWARE;
+    out->boot_api = (uint16_t)TARGET_BOOT_API;
+    out->app_version = TARGET_APP_VERSION;
+    out->boot_version = TARGET_LOADER_VERSION;
+    out->image_crc32 = McuAt32_ReadImageCrc32();
+    out->boot_state = McuAt32_GetBootState();
+}
+
+static bool svc_confirm_boot_image(void *ctx, uint32_t version, uint32_t crc32)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (!Axis_IsSafeForFlash(&axes[0]))
+    {
+        return false;
+    }
+    return McuAt32_ConfirmAppImage(version, crc32);
 }
 
 /* ─────────────────────────── Cortex-M4F 实机中断向量桥接 ─────────────────────────── */
@@ -206,6 +235,8 @@ int main(void)
         .save_user_params = svc_save_user_params,
         .restore_defaults = svc_restore_defaults,
         .request_bootloader = svc_request_bootloader,
+        .read_identity = svc_read_identity,
+        .confirm_boot_image = svc_confirm_boot_image,
     };
     const ProtocolBusLink link = {
         .bus_index = 0U,

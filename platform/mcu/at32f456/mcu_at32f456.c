@@ -3,6 +3,7 @@
 
 #include "at32f456_can_timing.h"
 #include "at32f45x.h"
+#include "image_format.h"
 #include "image_mailbox.h"
 
 #include <stddef.h>
@@ -1177,4 +1178,122 @@ AT32_COLD void McuAt32_EmergencyHalt(void)
     {
         __WFI();
     }
+}
+
+static uint32_t read_be32_flash(const volatile uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24U) | ((uint32_t)p[1] << 16U) | ((uint32_t)p[2] << 8U) |
+           (uint32_t)p[3];
+}
+
+static bool descriptor_marker_valid(uint32_t offset, uint32_t magic)
+{
+    const volatile uint8_t *p =
+        (const volatile uint8_t *)(uintptr_t)(AT32_LOADER_APP_BASE + 0x200U + offset);
+    return read_be32_flash(p) == magic && read_be32_flash(p + 4U) == ~magic;
+}
+
+AT32_COLD void McuAt32_ReadUid(uint8_t uid[12])
+{
+    if (uid == NULL)
+    {
+        return;
+    }
+    const volatile uint32_t *words = (const volatile uint32_t *)0x1FFFF7E8U;
+    for (uint32_t w = 0U; w < 3U; ++w)
+    {
+        uint32_t val = words[w];
+        for (uint32_t b = 0U; b < 4U; ++b)
+        {
+            uid[w * 4U + b] = (uint8_t)(val >> (b * 8U));
+        }
+    }
+}
+
+AT32_COLD uint32_t McuAt32_ReadImageCrc32(void)
+{
+    if (!s_loader_present)
+    {
+        return 0U;
+    }
+    const volatile uint8_t *p =
+        (const volatile uint8_t *)(uintptr_t)(AT32_LOADER_APP_BASE + 0x200U +
+                                              YGI_DESCRIPTOR_CRC_OFFSET);
+    return read_be32_flash(p);
+}
+
+AT32_COLD uint8_t McuAt32_GetBootState(void)
+{
+    if (!s_loader_present)
+    {
+        return 0U; /* Standalone */
+    }
+    bool confirmed = descriptor_marker_valid(YGI_ACTIVATION_OFFSET, YGI_ACTIVATION_MAGIC) &&
+                     descriptor_marker_valid(YGI_ATTEMPT_OFFSET, YGI_ATTEMPT_MAGIC) &&
+                     descriptor_marker_valid(YGI_CONFIRM_OFFSET, YGI_CONFIRM_MAGIC);
+    return confirmed ? 1U : 2U; /* 1=ConfirmedApp, 2=TrialApp */
+}
+
+AT32_COLD bool McuAt32_ConfirmAppImage(uint32_t version, uint32_t crc32)
+{
+    if (!s_loader_present || !Mcu_PwmIsDisabled(0U))
+    {
+        return false;
+    }
+    const volatile uint8_t *desc =
+        (const volatile uint8_t *)(uintptr_t)(AT32_LOADER_APP_BASE + 0x200U);
+    if (read_be32_flash(desc + 28U) != version ||
+        read_be32_flash(desc + YGI_DESCRIPTOR_CRC_OFFSET) != crc32 ||
+        !descriptor_marker_valid(YGI_ACTIVATION_OFFSET, YGI_ACTIVATION_MAGIC) ||
+        !descriptor_marker_valid(YGI_ATTEMPT_OFFSET, YGI_ATTEMPT_MAGIC))
+    {
+        return false;
+    }
+    if (McuAt32_GetBootState() == 1U)
+    {
+        return true;
+    }
+    uint32_t addr = AT32_LOADER_APP_BASE + 0x200U + YGI_CONFIRM_OFFSET;
+    if (read_be32_flash((const volatile uint8_t *)(uintptr_t)addr) != UINT32_MAX ||
+        read_be32_flash((const volatile uint8_t *)(uintptr_t)(addr + 4U)) != UINT32_MAX)
+    {
+        return false;
+    }
+    uint8_t raw[8];
+    for (uint32_t i = 0U; i < 4U; ++i)
+    {
+        raw[i] = (uint8_t)(YGI_CONFIRM_MAGIC >> (24U - i * 8U));
+        raw[i + 4U] = (uint8_t)(~YGI_CONFIRM_MAGIC >> (24U - i * 8U));
+    }
+    uint32_t words[2];
+    memcpy(words, raw, sizeof(words));
+
+    uint32_t key = Mcu_CriticalEnter();
+    bool ok = Mcu_PwmIsDisabled(0U) && flash_wait_ready(false);
+    if (ok)
+    {
+        flash_unlock();
+        ok = !FLASH->ctrl_bit.oplk;
+    }
+    if (ok)
+    {
+        adc_stop_triggers();
+        for (uint32_t i = 0U; ok && i < 2U; ++i)
+        {
+            FLASH->ctrl_bit.fprgm = TRUE;
+            *(volatile uint32_t *)(uintptr_t)(addr + i * 4U) = words[i];
+            ok = flash_wait_ready(true);
+            if (!s_flash_blocked)
+            {
+                FLASH->ctrl_bit.fprgm = FALSE;
+            }
+        }
+        if (!s_flash_blocked)
+        {
+            flash_lock();
+            adc_start_triggers();
+        }
+    }
+    Mcu_CriticalExit(key);
+    return ok && McuAt32_GetBootState() == 1U;
 }

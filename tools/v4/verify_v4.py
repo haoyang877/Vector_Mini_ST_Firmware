@@ -61,6 +61,7 @@ INCLUDE_DIRS = [
     "platform/runtime",
     "platform/commissioning",
     "platform/protocol",
+    "shared/protocol",
 ]
 
 
@@ -213,6 +214,36 @@ def gate_generate_and_sim() -> None:
     )
     mini_out = run([str(exe_mini)])
     for line in mini_out.strip().splitlines():
+        print(f"  {line}")
+
+    # 验证 YG 29-bit 扩展帧 CAN-FD 协议 + OTA 确认 + 44B 反馈闭环
+    gen_at32 = ROOT / "outputs/v4_check/gen/yg_robot_v1_at32"
+    at32_src = json.loads((gen_at32 / "sources.json").read_text(encoding="utf-8"))
+    exe_yg_ext = ROOT / "outputs/v4_check/test_yg_ext_protocol.exe"
+    ext_inc = [f"-I{gen_at32}", f"-I{ROOT / 'sim'}", *[f"-I{ROOT / d}" for d in INCLUDE_DIRS]]
+    run(
+        [
+            str(ZIG),
+            "cc",
+            "-std=c11",
+            "-O2",
+            "-UNDEBUG",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-include",
+            "generated_product_config.h",
+            *ext_inc,
+            *[str(ROOT / s) for s in at32_src["sources"]],
+            str(ROOT / "sim/mcu_sim.c"),
+            str(ROOT / "sim/test_yg_ext_protocol.c"),
+            "-lm",
+            "-o",
+            str(exe_yg_ext),
+        ]
+    )
+    ext_out = run([str(exe_yg_ext)])
+    for line in ext_out.strip().splitlines():
         print(f"  {line}")
 
 

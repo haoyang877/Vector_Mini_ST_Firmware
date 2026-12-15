@@ -140,7 +140,7 @@ static void test_1_param_store_tlv_ab_and_xip_calib(void)
     assert(ParamStore_SaveFactoryCalib(&store, 0U, &blob, sizeof(blob), &calib) == PLAT_OK);
     assert(calib.rotor_lut_q15_xip != NULL);
     assert(calib.elec_zero_q15 == 1234U);
-    assert(SensorFusion_LinearizeQ15(&calib, 0U) == (uint16_t)(0 - 512));
+    assert(SensorFusion_LinearizeQ15(&calib, 0U) == (uint16_t)(0 - (-512)));
 
     bool recompute = false;
     assert(ParamStore_Write(&store,
@@ -696,6 +696,131 @@ static void test_8_auto_identify_load_dynamics(void)
     puts("[PASS] Test 8: Auto-ID Load (J_eq, B, Coulomb friction, Static bias) + auto TLV save");
 }
 
+static void test_9_legacy_schema14_oen3_xip_compat(void)
+{
+    SimMcu_ResetAll();
+    const BoardSpec *board = Board_GetSpec();
+    /* 按现役 4372 B MotorAxisRecord 精确字节偏移构造 schema14 + OEN3 产线标定块 */
+    static uint8_t s14_blob[4372];
+    memset(s14_blob, 0, sizeof(s14_blob));
+
+    float node = 6.0f; /* 0x06 Pitch 40:1 */
+    float pp = 14.0f;
+    float rs = 0.55f;
+    float ld = 0.0001425f;
+    float lq = 0.0001425f;
+    float flux = 0.00381429f;
+    uint16_t ezero = 4321U;
+    uint32_t schema = 14U;
+    uint32_t magic = 0x454E4332U;
+    float h_sin_off = 2048.0f;
+    float h_cos_off = 2048.0f;
+    float h_sin_amp = 1200.0f;
+    float h_cos_amp = 1200.0f;
+    uint32_t h_sts = 0x48410180U; /* Hall v1 + OK */
+
+    memcpy(s14_blob + 0U, &node, 4U);
+    memcpy(s14_blob + 16U, &pp, 4U);
+    memcpy(s14_blob + 20U, &rs, 4U);
+    memcpy(s14_blob + 24U, &ld, 4U);
+    memcpy(s14_blob + 28U, &lq, 4U);
+    memcpy(s14_blob + 32U, &flux, 4U);
+    memcpy(s14_blob + 36U, &ezero, 2U);
+    s14_blob[40] = 0x03U; /* ENC_CALIB_LINEARIZED | ENC_CALIB_ELECTRICAL_ZERO */
+    s14_blob[41] = 1U;    /* encoder_reverse = 1 -> direction = -1 */
+    int16_t *rotor_lut = (int16_t *)(s14_blob + 44U);
+    for (int i = 0; i < 1024; ++i)
+    {
+        rotor_lut[i] = (int16_t)(i - 256);
+    }
+    memcpy(s14_blob + 2160U, &schema, 4U);
+    memcpy(s14_blob + 2164U, &magic, 4U);
+    memcpy(s14_blob + 2188U, &h_sin_off, 4U);
+    memcpy(s14_blob + 2192U, &h_cos_off, 4U);
+    memcpy(s14_blob + 2196U, &h_sin_amp, 4U);
+    memcpy(s14_blob + 2200U, &h_cos_amp, 4U);
+    memcpy(s14_blob + 2204U, &h_sts, 4U);
+
+    /* 计算现役 schema14 跳过 offset 2140 的整条 CRC32 */
+    uint32_t crc = 0xFFFFFFFFU;
+    for (size_t i = 0U; i < 2288U; ++i)
+    {
+        if (i >= 2140U && i < 2144U)
+        {
+            continue;
+        }
+        crc ^= s14_blob[i];
+        for (uint8_t b = 0U; b < 8U; ++b)
+        {
+            crc = (crc >> 1U) ^ (0xEDB88320U & (0U - (crc & 1U)));
+        }
+    }
+    uint32_t motor_crc = ~crc;
+    memcpy(s14_blob + 2140U, &motor_crc, 4U);
+
+    /* 追加 2084 B OEN3 输出轴标定扩展（40:1 减速 + 1024 点线性霍尔 LUT） */
+    uint8_t *oen = s14_blob + 2288U;
+    uint32_t oen_magic = 0x334E454FU;
+    float gear = 40.0f;
+    float phase = 0.25f;
+    float zero = 0.50f;
+    int32_t dir = 1;
+    uint32_t oen_sts = 0x180U; /* CAL_OK | ZERO_SET */
+    uint32_t lut_sts = 0x80U;
+    memcpy(oen + 0U, &oen_magic, 4U);
+    memcpy(oen + 4U, &motor_crc, 4U);
+    memcpy(oen + 8U, &gear, 4U);
+    memcpy(oen + 12U, &phase, 4U);
+    memcpy(oen + 16U, &zero, 4U);
+    memcpy(oen + 20U, &dir, 4U);
+    memcpy(oen + 24U, &oen_sts, 4U);
+    memcpy(oen + 28U, &lut_sts, 4U);
+    int16_t *hall_lut = (int16_t *)(oen + 32U);
+    for (int i = 0; i < 1024; ++i)
+    {
+        hall_lut[i] = (int16_t)((i & 31) - 16);
+    }
+    uint32_t oen_crc = MathFast_Crc32(oen, 2080U);
+    memcpy(oen + 2080U, &oen_crc, 4U);
+
+    const McuFlashLayout *layout = Mcu_FlashGetLayout();
+    assert(Mcu_FlashErasePage(layout->factory_page_addr) == PLAT_OK);
+    assert(Mcu_FlashWrite(layout->factory_page_addr, s14_blob, sizeof(s14_blob)) == PLAT_OK);
+
+    ParamStoreContext store;
+    MotorConfig cfg;
+    LoadModel load;
+    SensorCalibView calib;
+    assert(ParamStore_LoadAll(&store, 0U, board, YgRobotV1_ApplyJointPreset, &cfg, &load, &calib) ==
+           PLAT_OK);
+    assert(store.factory_calib_valid && store.legacy_calib_loaded);
+    assert(store.ram.can_node_id == 6U);
+    assert(fabsf(load.transmission.trans_ratio_rad_per_unit - 40.0f) < 1e-4f);
+    uint16_t expected_ez = (uint16_t)(4321U * 14U + 32768U);
+    assert(calib.elec_zero_q15 == expected_ez && calib.direction == -1);
+    assert(calib.lut_size == 1024U && calib.rotor_lut_q15_xip != NULL);
+    assert(calib.rotor_lut_q15_xip[0] == -256 && calib.rotor_lut_q15_xip[512] == 256);
+    assert(calib.output_lut_size == 1024U && calib.output_lut_q15_xip != NULL);
+    assert(fabsf(calib.dual_phase_offset_rad - 0.25f) < 1e-5f);
+    assert(fabsf(calib.joint_zero_rad - 0.50f) < 1e-5f);
+
+    /* 在 Page B 保存新的 5D 用户调参后重启，验证旧 schema14 出厂标定零损坏且新参数生效 */
+    assert(ParamStore_Write(
+               &store, board, 0x060DU, PARAM_TYPE_F32, f32_to_bits(180.0f), AXIS_STATE_OFF, NULL) ==
+           PLAT_OK);
+    assert(ParamStore_SaveUser(&store, 0U) == PLAT_OK);
+
+    ParamStoreContext rebooted;
+    SensorCalibView reboot_calib;
+    assert(ParamStore_LoadAll(
+               &rebooted, 0U, board, YgRobotV1_ApplyJointPreset, &cfg, &load, &reboot_calib) ==
+           PLAT_OK);
+    assert(rebooted.legacy_calib_loaded && reboot_calib.elec_zero_q15 == expected_ez);
+    assert(reboot_calib.rotor_lut_q15_xip != NULL && reboot_calib.output_lut_q15_xip != NULL);
+    assert(fabsf(load.notch[0].center_freq_hz - 180.0f) < 1e-3f);
+    puts("[PASS] Test 9: Legacy schema14 + OEN3 zero-RAM XIP import + Page B coexistence");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -707,6 +832,7 @@ int main(void)
     test_6_notch_filter_resonance_suppression();
     test_7_dob_disturbance_collision_and_stall();
     test_8_auto_identify_load_dynamics();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (8/8)");
+    test_9_legacy_schema14_oen3_xip_compat();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (9/9)");
     return 0;
 }

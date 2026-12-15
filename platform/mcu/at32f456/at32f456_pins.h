@@ -47,11 +47,15 @@
 #define AT32_IRQ_PRIO_CAN 3U
 #define AT32_IRQ_PRIO_SYSTICK 3U
 
-/* 供产品层 ISR 向量桥接调用的轻量片上钩子 */
+/* 供产品层 ISR 向量与 OTA 身份/确认桥接调用的片上钩子 */
 bool McuAt32_AdcCompleteFast(void);
 void McuAt32_OnTmr6Irq(void);
 void McuAt32_OnSysTick(void);
 void McuAt32_OnCanRxIrq(void);
 void McuAt32_EmergencyHalt(void);
+void McuAt32_ReadUid(uint8_t uid[12]);
+uint32_t McuAt32_ReadImageCrc32(void);
+uint8_t McuAt32_GetBootState(void);
+bool McuAt32_ConfirmAppImage(uint32_t version, uint32_t crc32);
 
 #endif /* AT32F456_PINS_H */

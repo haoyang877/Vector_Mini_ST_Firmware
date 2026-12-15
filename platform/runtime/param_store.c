@@ -146,7 +146,235 @@ static bool validate_user_page(uint32_t page_addr,
     return true;
 }
 
-static bool load_factory_calib_xip(uint8_t axis, SensorCalibView *out_calib)
+/* 现役 schema14 (MotorAxisRecord = 2288 B InterfaceParam + 2084 B OEN3) 只读 XIP 兼容布局常量 */
+#define LEGACY_S14_MAGIC 0x454E4332U /* "ENC2" */
+#define LEGACY_S14_VERSION 14U
+#define LEGACY_S14_BASE_BYTES 2288U
+#define LEGACY_S14_OFF_NODE 0U
+#define LEGACY_S14_OFF_PP 16U
+#define LEGACY_S14_OFF_RS 20U
+#define LEGACY_S14_OFF_LD 24U
+#define LEGACY_S14_OFF_LQ 28U
+#define LEGACY_S14_OFF_FLUX 32U
+#define LEGACY_S14_OFF_ELEC_ZERO 36U
+#define LEGACY_S14_OFF_CALIB_FLAG 40U
+#define LEGACY_S14_OFF_REVERSE 41U
+#define LEGACY_S14_OFF_ROTOR_LUT 44U
+#define LEGACY_S14_ROTOR_LUT_LEN 1024U
+#define LEGACY_S14_OFF_CRC32 2140U
+#define LEGACY_S14_OFF_SCHEMA 2160U
+#define LEGACY_S14_OFF_MAGIC 2164U
+#define LEGACY_S14_OFF_HALL_SIN_OFF 2188U
+#define LEGACY_S14_OFF_HALL_COS_OFF 2192U
+#define LEGACY_S14_OFF_HALL_SIN_AMP 2196U
+#define LEGACY_S14_OFF_HALL_COS_AMP 2200U
+#define LEGACY_S14_OFF_HALL_STATUS 2204U
+#define LEGACY_HALL_V1_TAG 0x48410100U
+#define LEGACY_HALL_OK_BIT 0x80U
+
+#define LEGACY_OEN1_MAGIC 0x314E454FU
+#define LEGACY_OEN2_MAGIC 0x324E454FU
+#define LEGACY_OEN3_MAGIC 0x334E454FU
+#define LEGACY_OEN_OFF_BASE 2288U
+#define LEGACY_OEN_OFF_MOTOR_CRC 4U
+#define LEGACY_OEN_OFF_GEAR 8U
+#define LEGACY_OEN_OFF_PHASE 12U
+#define LEGACY_OEN_OFF_ZERO 16U
+#define LEGACY_OEN_OFF_DIR 20U
+#define LEGACY_OEN_OFF_STATUS 24U
+#define LEGACY_OEN_OFF_LUT_STATUS 28U
+#define LEGACY_OEN_OFF_LUT_DATA 32U
+#define LEGACY_OEN3_CRC_OFF 2080U
+#define LEGACY_OEN2_CRC_OFF 288U
+#define LEGACY_OEN1_CRC_OFF 28U
+#define LEGACY_OEN3_TOTAL_BYTES (LEGACY_S14_BASE_BYTES + 2084U)
+
+typedef struct
+{
+    bool valid;
+    uint32_t node_id;
+    uint32_t pole_pairs;
+    float rs_ohm;
+    float ld_h;
+    float lq_h;
+    float flux_wb;
+    bool has_gear_ratio;
+    float gear_ratio;
+} LegacyS14Seed;
+
+static uint32_t read_le_u32(const uint8_t *p)
+{
+    uint32_t v = 0U;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static uint16_t read_le_u16(const uint8_t *p)
+{
+    uint16_t v = 0U;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static float read_le_f32(const uint8_t *p)
+{
+    float v = 0.0f;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+static uint32_t crc32_update(uint32_t crc_state, const uint8_t *data, size_t len)
+{
+    for (size_t i = 0U; i < len; ++i)
+    {
+        crc_state ^= data[i];
+        for (uint8_t b = 0U; b < 8U; ++b)
+        {
+            crc_state = (crc_state >> 1U) ^ (0xEDB88320U & (0U - (crc_state & 1U)));
+        }
+    }
+    return crc_state;
+}
+
+/* 只读 XIP 校验并导入现役 schema14 (+OEN1/2/3) 产线标定，0 字节 RAM 拷贝、绝不擦写旧表 */
+static bool try_load_legacy_s14_xip(const uint8_t *base,
+                                    uint32_t page_bytes,
+                                    SensorCalibView *out_calib,
+                                    LegacyS14Seed *out_seed)
+{
+    if (base == NULL || page_bytes < LEGACY_S14_BASE_BYTES)
+    {
+        return false;
+    }
+    if (read_le_u32(base + LEGACY_S14_OFF_MAGIC) != LEGACY_S14_MAGIC ||
+        read_le_u32(base + LEGACY_S14_OFF_SCHEMA) != LEGACY_S14_VERSION)
+    {
+        return false;
+    }
+    uint32_t stored_crc = read_le_u32(base + LEGACY_S14_OFF_CRC32);
+    uint32_t crc = crc32_update(0xFFFFFFFFU, base, LEGACY_S14_OFF_CRC32);
+    crc = crc32_update(
+        crc, base + LEGACY_S14_OFF_CRC32 + 4U, LEGACY_S14_BASE_BYTES - (LEGACY_S14_OFF_CRC32 + 4U));
+    if (~crc != stored_crc)
+    {
+        return false;
+    }
+
+    float pp_f = read_le_f32(base + LEGACY_S14_OFF_PP);
+    uint32_t seed_pp = (isfinite(pp_f) && pp_f >= 1.0f && pp_f <= 64.0f) ? (uint32_t)pp_f : 7U;
+    uint16_t ez_mech = read_le_u16(base + LEGACY_S14_OFF_ELEC_ZERO);
+    uint8_t cflag = base[LEGACY_S14_OFF_CALIB_FLAG];
+    uint8_t rev = base[LEGACY_S14_OFF_REVERSE];
+    /* 现役 schema14 存机械角零位且对应反相 PWM（相差 180° = 32768 Q15），折算至 5D 标准正相电角零位 */
+    out_calib->elec_zero_q15 = (uint16_t)(((uint32_t)ez_mech * seed_pp) + 32768U);
+    out_calib->direction = (rev == 1U) ? -1 : 1;
+    out_calib->calib_flags =
+        (uint8_t)(cflag & (SENSOR_CALIB_FLAG_ROTOR_LUT | SENSOR_CALIB_FLAG_ELEC_ZERO));
+    if ((out_calib->calib_flags & SENSOR_CALIB_FLAG_ROTOR_LUT) != 0U)
+    {
+        out_calib->lut_size = LEGACY_S14_ROTOR_LUT_LEN;
+        out_calib->rotor_lut_q15_xip = (const int16_t *)(base + LEGACY_S14_OFF_ROTOR_LUT);
+    }
+
+    /* 恢复线性霍尔零偏/幅值（仅当带 Hall v1 成功标签时采用） */
+    uint32_t hall_sts = read_le_u32(base + LEGACY_S14_OFF_HALL_STATUS);
+    if ((hall_sts & 0xFFFFFF00U) == LEGACY_HALL_V1_TAG && (hall_sts & LEGACY_HALL_OK_BIT) != 0U)
+    {
+        float sin_off = read_le_f32(base + LEGACY_S14_OFF_HALL_SIN_OFF);
+        float cos_off = read_le_f32(base + LEGACY_S14_OFF_HALL_COS_OFF);
+        float sin_amp = read_le_f32(base + LEGACY_S14_OFF_HALL_SIN_AMP);
+        float cos_amp = read_le_f32(base + LEGACY_S14_OFF_HALL_COS_AMP);
+        if (isfinite(sin_off) && isfinite(cos_off) && sin_amp >= 400.0f && cos_amp >= 400.0f)
+        {
+            out_calib->hall_sin_offset = sin_off;
+            out_calib->hall_cos_offset = cos_off;
+            out_calib->hall_sin_amp = sin_amp;
+            out_calib->hall_cos_amp = cos_amp;
+        }
+    }
+
+    if (out_seed != NULL)
+    {
+        float node_f = read_le_f32(base + LEGACY_S14_OFF_NODE);
+        out_seed->valid = true;
+        out_seed->node_id =
+            (isfinite(node_f) && node_f >= 1.0f && node_f <= 127.0f) ? (uint32_t)node_f : 1U;
+        out_seed->pole_pairs = seed_pp;
+        out_seed->rs_ohm = read_le_f32(base + LEGACY_S14_OFF_RS);
+        out_seed->ld_h = read_le_f32(base + LEGACY_S14_OFF_LD);
+        out_seed->lq_h = read_le_f32(base + LEGACY_S14_OFF_LQ);
+        out_seed->flux_wb = read_le_f32(base + LEGACY_S14_OFF_FLUX);
+        out_seed->has_gear_ratio = false;
+        out_seed->gear_ratio = 1.0f;
+    }
+
+    /* 可选恢复 OEN1 / OEN2 / OEN3 双编输出相位与 1024/128 点 Hall LUT（零 RAM 拷贝 XIP） */
+    if (page_bytes >= LEGACY_OEN3_TOTAL_BYTES)
+    {
+        const uint8_t *oen = base + LEGACY_OEN_OFF_BASE;
+        uint32_t oen_magic = read_le_u32(oen);
+        uint32_t crc_off = 0U;
+        uint16_t lut_len = 0U;
+        if (oen_magic == LEGACY_OEN3_MAGIC)
+        {
+            crc_off = LEGACY_OEN3_CRC_OFF;
+            lut_len = 1024U;
+        }
+        else if (oen_magic == LEGACY_OEN2_MAGIC)
+        {
+            crc_off = LEGACY_OEN2_CRC_OFF;
+            lut_len = 128U;
+        }
+        else if (oen_magic == LEGACY_OEN1_MAGIC)
+        {
+            crc_off = LEGACY_OEN1_CRC_OFF;
+        }
+        if (crc_off != 0U && read_le_u32(oen + LEGACY_OEN_OFF_MOTOR_CRC) == stored_crc)
+        {
+            uint32_t oen_crc = ~crc32_update(0xFFFFFFFFU, oen, crc_off);
+            if (oen_crc == read_le_u32(oen + crc_off))
+            {
+                float gear = read_le_f32(oen + LEGACY_OEN_OFF_GEAR);
+                float phase = read_le_f32(oen + LEGACY_OEN_OFF_PHASE);
+                float zero = read_le_f32(oen + LEGACY_OEN_OFF_ZERO);
+                int32_t dir = (int32_t)read_le_u32(oen + LEGACY_OEN_OFF_DIR);
+                uint32_t sts = read_le_u32(oen + LEGACY_OEN_OFF_STATUS);
+                if (isfinite(gear) && gear >= 1.0f && isfinite(phase) && isfinite(zero) &&
+                    (dir == 1 || dir == -1))
+                {
+                    out_calib->dual_phase_offset_rad = phase;
+                    out_calib->joint_zero_rad = zero;
+                    out_calib->output_direction = (int8_t)dir;
+                    if ((sts & 0x80U) != 0U)
+                    {
+                        out_calib->calib_flags |= SENSOR_CALIB_FLAG_DUAL_ALIGNED;
+                    }
+                    if ((sts & 0x100U) != 0U)
+                    {
+                        out_calib->calib_flags |= SENSOR_CALIB_FLAG_JOINT_ZERO;
+                    }
+                    if (lut_len > 0U && read_le_u32(oen + LEGACY_OEN_OFF_LUT_STATUS) == 0x80U)
+                    {
+                        out_calib->output_lut_size = lut_len;
+                        out_calib->output_lut_q15_xip =
+                            (const int16_t *)(oen + LEGACY_OEN_OFF_LUT_DATA);
+                    }
+                    if (out_seed != NULL)
+                    {
+                        out_seed->has_gear_ratio = true;
+                        out_seed->gear_ratio = gear;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+static bool load_factory_calib_xip(uint8_t axis,
+                                   SensorCalibView *out_calib,
+                                   LegacyS14Seed *out_legacy_seed,
+                                   bool *out_is_legacy)
 {
     (void)axis;
     memset(out_calib, 0, sizeof(*out_calib));
@@ -154,6 +382,14 @@ static bool load_factory_calib_xip(uint8_t axis, SensorCalibView *out_calib)
     out_calib->output_direction = 1;
     out_calib->hall_sin_amp = 1.0f;
     out_calib->hall_cos_amp = 1.0f;
+    if (out_legacy_seed != NULL)
+    {
+        memset(out_legacy_seed, 0, sizeof(*out_legacy_seed));
+    }
+    if (out_is_legacy != NULL)
+    {
+        *out_is_legacy = false;
+    }
 
     const McuFlashLayout *layout = Mcu_FlashGetLayout();
     const uint8_t *base = (const uint8_t *)Mcu_FlashXipPtr(layout->factory_page_addr);
@@ -166,7 +402,14 @@ static bool load_factory_calib_xip(uint8_t axis, SensorCalibView *out_calib)
     memcpy(&hdr, base, sizeof(hdr));
     if (hdr.magic != FACTORY_CALIB_MAGIC || hdr.version != FACTORY_CALIB_VERSION)
     {
-        return false;
+        /* 自动降级识别现役 schema14 (+OEN3) 已标定产线表，保证老关节免重标即插即用 */
+        bool legacy_ok =
+            try_load_legacy_s14_xip(base, layout->factory_page_bytes, out_calib, out_legacy_seed);
+        if (out_is_legacy != NULL)
+        {
+            *out_is_legacy = legacy_ok;
+        }
+        return legacy_ok;
     }
     size_t lut_bytes =
         ((size_t)hdr.rotor_lut_count + (size_t)hdr.output_lut_count) * sizeof(int16_t);
@@ -379,7 +622,44 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
         (void)preset_fn(store->ram.motor_preset_id, &store->ram);
     }
 
-    store->factory_calib_valid = load_factory_calib_xip(axis, out_calib);
+    LegacyS14Seed legacy_seed;
+    store->factory_calib_valid =
+        load_factory_calib_xip(axis, out_calib, &legacy_seed, &store->legacy_calib_loaded);
+
+    /* 若检测到现役已标定 schema14 记录，先按其节点与电机模型初始化（Page B 若已存新参数仍优先覆盖） */
+    if (store->legacy_calib_loaded && legacy_seed.valid)
+    {
+        store->ram.can_node_id = legacy_seed.node_id;
+        store->ram.motor_preset_id = legacy_seed.node_id;
+        if (preset_fn != NULL)
+        {
+            (void)preset_fn(legacy_seed.node_id, &store->ram);
+        }
+        store->ram.motor_pole_pairs = legacy_seed.pole_pairs;
+        if (isfinite(legacy_seed.rs_ohm) && legacy_seed.rs_ohm >= 0.005f &&
+            legacy_seed.rs_ohm <= 50.0f)
+        {
+            store->ram.motor_rs_ohm = legacy_seed.rs_ohm;
+        }
+        if (isfinite(legacy_seed.ld_h) && legacy_seed.ld_h >= 5e-6f && legacy_seed.ld_h <= 0.1f)
+        {
+            store->ram.motor_ld_h = legacy_seed.ld_h;
+        }
+        if (isfinite(legacy_seed.lq_h) && legacy_seed.lq_h >= 5e-6f && legacy_seed.lq_h <= 0.1f)
+        {
+            store->ram.motor_lq_h = legacy_seed.lq_h;
+        }
+        if (isfinite(legacy_seed.flux_wb) && legacy_seed.flux_wb >= 1e-4f &&
+            legacy_seed.flux_wb <= 0.5f)
+        {
+            store->ram.motor_flux_wb = legacy_seed.flux_wb;
+        }
+        if (legacy_seed.has_gear_ratio && legacy_seed.gear_ratio >= 1.0f)
+        {
+            store->ram.load_trans_ratio = legacy_seed.gear_ratio;
+            store->ram.load_output_direction = out_calib->output_direction;
+        }
+    }
 
     const McuFlashLayout *layout = Mcu_FlashGetLayout();
     UserParamPageHeader hdr_a;
@@ -611,6 +891,7 @@ PlatformStatus ParamStore_SaveFactoryCalib(ParamStoreContext *store,
     {
         return st;
     }
-    store->factory_calib_valid = load_factory_calib_xip(axis, out_calib);
+    store->factory_calib_valid =
+        load_factory_calib_xip(axis, out_calib, NULL, &store->legacy_calib_loaded);
     return store->factory_calib_valid ? PLAT_OK : PLAT_ERR_CRC;
 }

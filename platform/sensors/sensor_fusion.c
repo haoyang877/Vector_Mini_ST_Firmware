@@ -154,7 +154,8 @@ uint16_t SensorFusion_LinearizeQ15(const SensorCalibView *calib, uint16_t direct
     int32_t c0 = calib->rotor_lut_q15_xip[idx0];
     int32_t c1 = calib->rotor_lut_q15_xip[idx1];
     int32_t corr = c0 + (((c1 - c0) * (int32_t)frac) >> 16U);
-    return (uint16_t)((int32_t)directed_q15 + corr);
+    /* 与现役 Encoder_Linearize 一致：表项为测得误差，线性化角 = 方向校正原码 - 插值误差 */
+    return (uint16_t)((int32_t)directed_q15 - corr);
 }
 
 void SensorFusion_Init(SensorFusionContext *ctx,

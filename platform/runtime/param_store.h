@@ -87,7 +87,10 @@ typedef struct
     uint16_t rotor_lut_count;
     uint16_t output_lut_count;
     uint32_t crc32;
+    uint32_t reserved_pad; /* 保持 56 B 严格 8 字节对齐，兼容 STM32G4 双字写入 */
 } FactoryCalibBlobHeader;
+
+typedef char factory_calib_align_check[(sizeof(FactoryCalibBlobHeader) % 8U == 0U) ? 1 : -1];
 
 /* 活动用户参数 RAM 镜像（0x01xx~0x06xx 与 params.def 一一对应） */
 typedef struct
@@ -175,6 +178,7 @@ typedef struct
     uint32_t active_sequence;
     bool loaded_from_flash;
     bool factory_calib_valid;
+    bool legacy_calib_loaded; /* true=从现役 schema14 Flash 无损 XIP 映射出厂标定 */
 } ParamStoreContext;
 
 typedef bool (*MotorPresetApplyFn)(uint32_t preset_id, UserParamRam *ram);

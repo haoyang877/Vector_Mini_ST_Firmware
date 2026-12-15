@@ -23,4 +23,4 @@ features:
   commissioning: true
   factory_test_in_app: false
 
-protocol: yg_v2
+protocol: yg_ext

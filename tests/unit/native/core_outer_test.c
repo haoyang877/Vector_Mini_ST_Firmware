@@ -929,6 +929,7 @@ static void check_mit_terminal_current(void)
         }
         CHECK(fabsf(outer.stream.integral_a - direction * 0.2f) < 1.0e-6f);
         outer.stream.settled = false;
+        outer.stream.reference.speed_rad_s = direction * 1.0f;
         for (unsigned i = 0U; i <= 240U; ++i)
         {
             float prior_a = s_motor.iq_target_a;
@@ -939,6 +940,174 @@ static void check_mit_terminal_current(void)
         CHECK(s_motor.fault_code == MOTOR_FAULT_NONE);
         outer.stream = (PositionStream){0};
     }
+
+    /* v1.14.7：检查停稳软冻结缓滑积分、35 ms 提前冻结窗以及 40:1 减速轴低速有界扰动积分。 */
+    setup(MOTOR_CONTROL_POSITION);
+    s_configuration.application.current_limit_a = 7.0f;
+    s_configuration.application.axis_profile.minimum_position_rad = -100.0f;
+    s_configuration.application.axis_profile.maximum_position_rad = 100.0f;
+    tick();
+    s_motor.iq_target_a = 0.0f;
+    s_position_rad = 0.0f;
+    s_speed_rad_s = 0.03f * 40.0f; /* 输出轴 0.03 rad/s (1.72°/s) 朝目标缓滑 */
+    s_motor.position_velocity_filtered_rad_s = s_speed_rad_s;
+    outer.stream = (PositionStream){
+        .mode = PROTOCOL_CYCLIC_ARM_MIT,
+        .applied = 1U,
+        .reference = {.position_rad = 0.01f * 40.0f}, /* 距目标 0.57° */
+        .settled = true,
+        .scale = 40.0f,
+        .kp_a_rad = 0.5f,
+        .iq_per_nm = 1.0f / 3.204f,
+        .slew_a_per_tick = 0.02f,
+        .terminal_integral = true,
+        .ki_a_rad_s = 2.0f,
+        .integral_limit_a = 3.0f,
+    };
+    for (unsigned i = 0U; i < 120U; ++i)
+    {
+        tick();
+    }
+    CHECK(outer.stream.integral_a > 0.01f); /* 缓滑期间继续柔和补力 */
+    s_speed_rad_s = 0.0f;
+    s_motor.position_velocity_filtered_rad_s = 0.0f;
+    /* 减速轴 0.15° 仍满权修正，进入 0.13° 死区（0.115°）立刻冻结并保留支撑防静摩擦反跳。 */
+    outer.stream.reference.position_rad = 0.0026f * 40.0f;
+    const float before_full = outer.stream.integral_a;
+    for (unsigned i = 0U; i < 40U; ++i)
+    {
+        tick();
+    }
+    CHECK(fabsf(outer.stream.integral_a - before_full - 0.00208f) < 1.0e-5f);
+    const float before_freeze = outer.stream.integral_a;
+    outer.stream.reference.position_rad = 0.0020f * 40.0f;
+    for (unsigned i = 0U; i < 40U; ++i)
+    {
+        tick();
+    }
+    CHECK(fabsf(outer.stream.integral_a - before_freeze) < 1.0e-6f);
+    /* 以 0.055 rad/s 逼近，35 ms 预测剩余 < 0.05° 时应立刻冻结。 */
+    outer.stream.reference.position_rad = 0.0025f * 40.0f;
+    s_speed_rad_s = 0.055f * 40.0f;
+    s_motor.position_velocity_filtered_rad_s = s_speed_rad_s;
+    for (unsigned i = 0U; i < 20U; ++i)
+    {
+        tick();
+    }
+    CHECK(fabsf(outer.stream.integral_a - before_freeze) < 1.0e-6f);
+
+    /* 40:1 减速轴低速运动（0.20 rad/s）积分封顶于 6% 限流（0.42 A），脱粘超速冻结，反向 4 倍速泄放。 */
+    outer.stream.settled = false;
+    outer.stream.integral_a = 0.0f;
+    outer.stream.reference.position_rad = 0.02f * 40.0f;
+    outer.stream.reference.speed_rad_s = 0.20f * 40.0f;
+    s_speed_rad_s = 0.15f * 40.0f;
+    s_motor.position_velocity_filtered_rad_s = s_speed_rad_s;
+    for (unsigned i = 0U; i < 2000U; ++i)
+    {
+        tick();
+    }
+    CHECK(fabsf(outer.stream.integral_a - 0.42f) < 1.0e-4f);
+    /* 脱粘加速超参考 > 0.06 rad/s 时应冻结同向运动积分不再增长。 */
+    outer.stream.integral_a = 0.20f;
+    s_speed_rad_s = 0.30f * 40.0f;
+    s_motor.position_velocity_filtered_rad_s = s_speed_rad_s;
+    for (unsigned i = 0U; i < 40U; ++i)
+    {
+        tick();
+    }
+    CHECK(fabsf(outer.stream.integral_a - 0.20f) < 1.0e-5f);
+    /* 误差反向时应按 4 倍速快速泄放旧积分，避免过冲后滞留。 */
+    outer.stream.integral_a = 0.42f;
+    s_speed_rad_s = 0.15f * 40.0f;
+    s_motor.position_velocity_filtered_rad_s = s_speed_rad_s;
+    outer.stream.reference.position_rad = -0.02f * 40.0f;
+    for (unsigned i = 0U; i < 200U; ++i)
+    {
+        tick();
+    }
+    CHECK(outer.stream.integral_a < 0.22f);
+    outer.stream.reference.speed_rad_s = 1.2f * 40.0f;
+    for (unsigned i = 0U; i < 300U; ++i)
+    {
+        tick();
+    }
+    CHECK(fabsf(outer.stream.integral_a) < 1.0e-5f);
+
+    /* 1:1 直驱 Roll 减速尾段（0.20 rad/s）积分封顶于 24% 限流（1.68 A），高速 0.80 rad/s 卸载归零。 */
+    outer.stream = (PositionStream){
+        .mode = PROTOCOL_CYCLIC_ARM_MIT,
+        .applied = 1U,
+        .reference = {.position_rad = 0.02f, .speed_rad_s = 0.20f},
+        .settled = false,
+        .scale = 1.0f,
+        .kp_a_rad = 40.0f,
+        .iq_per_nm = 1.0f / 0.55132875f,
+        .slew_a_per_tick = 0.03f,
+        .terminal_integral = true,
+        .ki_a_rad_s = 250.0f,
+        .integral_limit_a = 4.0f,
+    };
+    s_speed_rad_s = 0.20f;
+    s_motor.position_velocity_filtered_rad_s = 0.20f;
+    for (unsigned i = 0U; i < 2000U; ++i)
+    {
+        tick();
+    }
+    CHECK(fabsf(outer.stream.integral_a - 1.68f) < 1.0e-4f);
+    /* ZVD 尾段参考速度量化归零但 settled 尚未置位时必须保持积分，不提前卸载丢力。 */
+    outer.stream.reference.speed_rad_s = 0.0f;
+    for (unsigned i = 0U; i < 160U; ++i)
+    {
+        tick();
+    }
+    CHECK(fabsf(outer.stream.integral_a - 1.68f) < 1.0e-4f);
+    outer.stream.reference.speed_rad_s = 0.80f;
+    for (unsigned i = 0U; i < 300U; ++i)
+    {
+        tick();
+    }
+    CHECK(fabsf(outer.stream.integral_a) < 1.0e-5f);
+    /* 两个方向都只退静稳同向积分（0.123° 窗内 1.5 A/s 退流），不卸重力前馈，不在滑动中卸力。 */
+    outer.stream.settled = true;
+    outer.stream.reference.speed_rad_s = 0.0f;
+    for (int direction = -1; direction <= 1; direction += 2)
+    {
+        outer.stream.reference.position_rad = 0.0f;
+        outer.stream.integral_a = direction * 0.2f;
+        outer.stream.feedforward_nm = direction * 0.1f;
+        s_motor.iq_target_a = direction * 0.38f;
+        s_speed_rad_s = direction * 0.03f;
+        s_motor.position_velocity_filtered_rad_s = s_speed_rad_s;
+        tick();
+        CHECK(outer.stream.integral_a == direction * 0.2f);
+        s_speed_rad_s = 0.0f;
+        s_motor.position_velocity_filtered_rad_s = 0.0f;
+        for (unsigned i = 0U; i < 400U; ++i)
+        {
+            tick();
+        }
+        CHECK(fabsf(direction * outer.stream.integral_a - 0.05f) < 1.0e-5f);
+        /* 误差超出 0.123° 窗（0.143°）后重新恢复正向纠偏积分（多拍越过首拍 P 项斜率占用）。 */
+        outer.stream.reference.position_rad = direction * 0.0025f;
+        for (unsigned i = 0U; i < 10U; ++i)
+        {
+            tick();
+        }
+        CHECK(direction * outer.stream.integral_a > 0.05f);
+        outer.stream.reference.position_rad = 0.0f;
+        for (unsigned i = 0U; i < 500U; ++i)
+        {
+            tick();
+        }
+        CHECK(outer.stream.integral_a == 0.0f);
+        CHECK(fabsf(s_motor.iq_target_a - outer.stream.feedforward_nm * outer.stream.iq_per_nm) <
+              1.0e-5f);
+        outer.stream.integral_a = -direction * 0.05f;
+        tick();
+        CHECK(outer.stream.integral_a == -direction * 0.05f);
+    }
+    outer.stream = (PositionStream){0};
 }
 
 static void check_cyclic_braking(const MotorAxisPreset *preset)

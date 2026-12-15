@@ -416,10 +416,10 @@ request_start(MotorStateMachine *machine, MotorControlMode mode, bool host_posit
         if (mode == MOTOR_CONTROL_POSITION &&
             !(host_position_unlimited
                   ? config->application.axis_profile_valid && isfinite(position_rad)
-                  : MotorAxisProfile_AllowsPosition(&config->application.axis_profile,
-                                                    config->application.axis_profile_valid,
-                                                    position_rad,
-                                                    position_rad)))
+                  : MotorOuterLoop_AllowsPosition(&config->application.axis_profile,
+                                                  config->application.axis_profile_valid,
+                                                  position_rad,
+                                                  position_rad)))
         {
             result =
                 motor->fault_code == MOTOR_FAULT_NONE ? MOTOR_CONTROL_DENIED : MOTOR_CONTROL_FAULT;
@@ -517,10 +517,10 @@ static MotorControlResult validate_and_set_mode_target(MotorStateMachine *machin
                   ? configuration->application.axis_profile_valid &&
                         isfinite(Encoder_GetMechPos(drive->rotor_encoder)) &&
                         isfinite(target->position_rad)
-                  : MotorAxisProfile_AllowsPosition(&configuration->application.axis_profile,
-                                                    configuration->application.axis_profile_valid,
-                                                    Encoder_GetMechPos(drive->rotor_encoder),
-                                                    target->position_rad)))
+                  : MotorOuterLoop_AllowsPosition(&configuration->application.axis_profile,
+                                                  configuration->application.axis_profile_valid,
+                                                  Encoder_GetMechPos(drive->rotor_encoder),
+                                                  target->position_rad)))
         {
             return MOTOR_CONTROL_OUT_OF_RANGE;
         }

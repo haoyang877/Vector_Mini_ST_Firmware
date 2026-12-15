@@ -141,6 +141,20 @@ bool MotorOuterLoop_IsReady(const MotorOuterLoop *outer);
  * @param outer 调用方持有的实例状态。
  */
 void MotorOuterLoop_RequestReset(MotorOuterLoop *outer);
+
+/**
+ * @brief 使能、位置指令及外环共用同一份轴行程检查。
+ * @param profile 只读轴配置。
+ * @param valid 轴配置已通过校验。
+ * @param actual 实际位置，rad。
+ * @param target 目标位置，rad。
+ * @return 轴记录和位置范围均允许时返回 true。
+ */
+bool MotorOuterLoop_AllowsPosition(const MotorAxisProfile *profile,
+                                   bool valid,
+                                   float actual,
+                                   float target);
+
 /**
  * @brief 选择反馈/开环角度和电流/电压控制律，再执行共用FOC流水线。
  * @param configuration 只读活动配置。

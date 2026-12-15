@@ -37,46 +37,171 @@ static float position_mode_maximum_speed(const MotorConfiguration *configuration
 #define MIT_DAMPING_FILTER_HZ 15.0f
 #define MIT_INTEGRAL_RELEASE_S 0.060f
 #define MIT_INTEGRAL_ERROR_CAP_RAD 0.034906585f /* 输出轴 2° */
+#define MIT_SETTLED_CREEP_MIN_RAD_S 0.010f      /* 输出轴 0.57°/s 以下停稳全权积分 */
+#define MIT_SETTLED_CREEP_MAX_RAD_S 0.070f      /* 输出轴 4.0°/s 以上停稳积分冻结 */
+#define MIT_SETTLED_LEAD_S 0.035f               /* 停稳缓滑 35 ms 提前冻结防过冲 */
+#define MIT_SETTLED_WINDOW_RAD 0.000872665f     /* 输出轴 0.05° 预测冻结窗 */
+#define MIT_ROLL_DEADBAND_RAD 0.00215f /* 直驱轴静稳死区 0.123°：覆盖 2 mrad 量化并触发退流降温 */
+#define MIT_ROLL_FULL_RAD 0.00279f     /* 直驱轴 0.16° 起恢复完整误差权重 */
+#define MIT_SETTLED_DEADBAND_RAD 0.00227f /* 减速轴停稳死区 0.13°：已达标后冻结防静摩擦反跳 */
+#define MIT_ROLL_UNLOAD_A_S 1.5f          /* 直驱轴静稳后积分退流上限，A/s */
+#define MIT_MOTION_SPEED_FULL_RAD_S 0.55f /* 减速轴 31.5°/s 以下全权低速扰动积分 */
+#define MIT_MOTION_SPEED_ZERO_RAD_S 1.05f /* 减速轴 60.2°/s 以上完全卸载运动积分 */
+#define MIT_MOTION_INTEGRAL_CURRENT_RATIO                                                          \
+    0.06f /* 40:1 轴运动期扰动积分上限：6% 限流（0.42 A，防脱粘过冲） */
+#define MIT_MOTION_CLOSING_FREEZE_RAD_S 0.06f /* 运动脱粘追近超参考 3.4°/s 时冻结同向积分防过冲 */
+#define MIT_ROLL_MOTION_FULL_RAD_S 0.35f      /* 直驱轴 20.0°/s 以下全权减速尾段扰动积分 */
+#define MIT_ROLL_MOTION_ZERO_RAD_S 0.70f      /* 直驱轴 40.1°/s 以上完全卸载，防高速饱和 */
+#define MIT_ROLL_MOTION_CURRENT_RATIO 0.24f   /* 直驱轴减速尾段积分上限：24% 限流（1.68 A） */
 
 #if BSP_BOARD == BSP_BOARD_AT32F456
 #if defined(__CC_ARM)
 #pragma push
-#pragma O2
+#pragma O3
 #pragma Ospace
 #endif
 
+/**
+ * @brief 更新 0x2D 驱动本地 MIT 积分（停稳软冻结防分段 + 减速轴低速有界扰动积分）。
+ * @param[in,out] stream 当前轴周期 MIT 状态，更新 stream->integral_a。
+ * @param[in] base_a 本拍 PD 加前馈基础电流，A。
+ * @param[in] error_rad 电机坐标下的跟踪误差（参考减实测），rad。
+ * @param[in] velocity 原始电机机械转速，rad/s。
+ * @param[in] filtered_rad_s 15 Hz 一阶低通电机机械转速，rad/s。
+ * @param[in] previous_a 上一拍实际下发的 Iq 指令，A。
+ * @param[in] slew_a 本拍允许的电流变化量，A。
+ * @param[in] current_limit_a 驱动电流上限，A。
+ * @return 本拍应叠加到基础电流上的积分电流，A。
+ */
 static float mit_terminal_current(PositionStream *stream,
                                   float base_a,
                                   float error_rad,
-                                  bool slow,
+                                  float velocity,
+                                  float filtered_rad_s,
                                   float previous_a,
                                   float slew_a,
                                   float current_limit_a)
 {
+    const float scale_abs = fabsf(stream->scale) > 0.0f ? fabsf(stream->scale) : 1.0f;
+    const float inv_scale = 1.0f / scale_abs;
     const float limit_a =
         stream->integral_limit_a < current_limit_a ? stream->integral_limit_a : current_limit_a;
+    const float max_release_a = limit_a * (CASCADE_POSITION_LOOP_TS_S / MIT_INTEGRAL_RELEASE_S);
+    const float release_a = slew_a < max_release_a ? slew_a : max_release_a;
     float integral_a = Math_Constrain(stream->integral_a, -limit_a, limit_a);
+    float weight = 0.0f;
+    float clamp_a = limit_a;
+
+    const bool geared = scale_abs >= 2.0f;
+
     if (!stream->settled)
     {
-        /* 改目标时连续卸去旧端点的积分，并保持总电流斜率限制。 */
-        const float max_release_a = limit_a * (CASCADE_POSITION_LOOP_TS_S / MIT_INTEGRAL_RELEASE_S);
-        const float release_a = slew_a < max_release_a ? slew_a : max_release_a;
-        integral_a -= Math_Constrain(integral_a, -release_a, release_a);
-    }
-    else if (slow)
-    {
-        const float error_cap_rad = MIT_INTEGRAL_ERROR_CAP_RAD * fabsf(stream->scale);
-        const float step_a = stream->ki_a_rad_s * CASCADE_POSITION_LOOP_TS_S *
-                             Math_Constrain(error_rad, -error_cap_rad, error_cap_rad);
-        const float direction = step_a >= 0.0f ? 1.0f : -1.0f;
-        const float bound_a =
-            Math_Constrain(previous_a + direction * slew_a, -current_limit_a, current_limit_a);
-        /* 按增加积分的方向取本拍可执行边界；趋向脱离饱和时始终允许积分。 */
-        const float remaining_a = direction * (bound_a - (base_a + integral_a));
-        if (remaining_a > 0.0f)
+        /* 运动低速与 ZVD 尾段启用有界扰动积分并无缝衔接停稳；高速巡航卸载归零防饱和。 */
+        const float ref_out = fabsf(stream->reference.speed_rad_s) * inv_scale;
+        const float v_full = geared ? MIT_MOTION_SPEED_FULL_RAD_S : MIT_ROLL_MOTION_FULL_RAD_S;
+        const float v_zero = geared ? MIT_MOTION_SPEED_ZERO_RAD_S : MIT_ROLL_MOTION_ZERO_RAD_S;
+        float motion_lim =
+            (geared ? MIT_MOTION_INTEGRAL_CURRENT_RATIO : MIT_ROLL_MOTION_CURRENT_RATIO) *
+            current_limit_a;
+        if (motion_lim > limit_a)
         {
-            integral_a += direction * Math_Constrain(direction * step_a, 0.0f, remaining_a);
-            integral_a = Math_Constrain(integral_a, -limit_a, limit_a);
+            motion_lim = limit_a;
+        }
+        if (ref_out < v_zero)
+        {
+            weight = ref_out <= v_full ? 1.0f : (v_zero - ref_out) / (v_zero - v_full);
+        }
+        if (weight <= 0.0f)
+        {
+            integral_a -= Math_Constrain(integral_a, -release_a, release_a);
+        }
+        else if (fabsf(integral_a) > motion_lim)
+        {
+            const float excess = integral_a - Math_Constrain(integral_a, -motion_lim, motion_lim);
+            integral_a -= Math_Constrain(excess, -release_a, release_a);
+            weight = 0.0f;
+        }
+        else
+        {
+            clamp_a = motion_lim;
+            /* 脱粘加速追近参考且速度超参考 3.4°/s 时冻结同向运动积分，防冲过目标引发过冲回拉。 */
+            if (error_rad != 0.0f && integral_a * error_rad >= 0.0f)
+            {
+                const float dir = error_rad > 0.0f ? 1.0f : -1.0f;
+                const float rel_close =
+                    dir * (filtered_rad_s - stream->reference.speed_rad_s) * inv_scale;
+                if (rel_close > MIT_MOTION_CLOSING_FREEZE_RAD_S)
+                {
+                    weight = 0.0f;
+                }
+            }
+        }
+    }
+    else
+    {
+        /* 减速轴 0.13° 死区冻结防静摩擦反跳；直驱轴 0.123°~0.16° 平滑退坡，窗内静稳缓退降温。 */
+        const float err_out = fabsf(error_rad) * inv_scale;
+        const float deadband = geared ? MIT_SETTLED_DEADBAND_RAD : MIT_ROLL_DEADBAND_RAD;
+        if (err_out > deadband)
+        {
+            const float sign_err = error_rad >= 0.0f ? 1.0f : -1.0f;
+            const float c_lpf = sign_err * filtered_rad_s * inv_scale;
+            const float c_raw = 0.5f * sign_err * velocity * inv_scale;
+            float closing = c_lpf > c_raw ? c_lpf : c_raw;
+            if (closing < 0.0f)
+            {
+                closing = 0.0f;
+            }
+            if (closing <= MIT_SETTLED_CREEP_MIN_RAD_S)
+            {
+                weight = 1.0f;
+            }
+            else if (closing < MIT_SETTLED_CREEP_MAX_RAD_S &&
+                     (err_out - MIT_SETTLED_LEAD_S * closing) > MIT_SETTLED_WINDOW_RAD)
+            {
+                weight = (MIT_SETTLED_CREEP_MAX_RAD_S - closing) *
+                         (1.0f / (MIT_SETTLED_CREEP_MAX_RAD_S - MIT_SETTLED_CREEP_MIN_RAD_S));
+            }
+            if (!geared && err_out < MIT_ROLL_FULL_RAD)
+            {
+                weight *= (err_out - MIT_ROLL_DEADBAND_RAD) *
+                          (1.0f / (MIT_ROLL_FULL_RAD - MIT_ROLL_DEADBAND_RAD));
+            }
+        }
+        else if (!geared && fabsf(filtered_rad_s) <= MIT_SETTLED_CREEP_MIN_RAD_S * scale_abs &&
+                 integral_a * previous_a > 0.0f)
+        {
+            /* 仅在积分与实际出力同向时缓退降温，窗沿保留 35% 退流速率使 2 mrad 落点也能降温。 */
+            const float unload_a =
+                MIT_ROLL_UNLOAD_A_S * CASCADE_POSITION_LOOP_TS_S *
+                (0.35f + 0.65f * (1.0f - err_out * (1.0f / MIT_ROLL_DEADBAND_RAD)));
+            const float step_a = unload_a < slew_a ? unload_a : slew_a;
+            integral_a -= Math_Constrain(integral_a, -step_a, step_a);
+        }
+    }
+
+    if (weight > 0.0f)
+    {
+        /* 运动期（全轴）与停稳期（减速轴）误差反向时 4 倍速泄放旧积分，迅速抑止过冲并消除回拉停顿。 */
+        if ((!stream->settled || geared) && integral_a * error_rad < 0.0f)
+        {
+            weight *= 4.0f;
+        }
+        const float error_cap_rad = MIT_INTEGRAL_ERROR_CAP_RAD * scale_abs;
+        const float step_a = weight * stream->ki_a_rad_s * CASCADE_POSITION_LOOP_TS_S *
+                             Math_Constrain(error_rad, -error_cap_rad, error_cap_rad);
+        if (step_a != 0.0f)
+        {
+            const float dir = step_a > 0.0f ? 1.0f : -1.0f;
+            const float bound_a =
+                Math_Constrain(previous_a + dir * slew_a, -current_limit_a, current_limit_a);
+            /* 按增加积分的方向取本拍可执行边界；趋向脱离饱和时始终允许积分。 */
+            const float remaining_a = dir * (bound_a - (base_a + integral_a));
+            if (remaining_a > 0.0f)
+            {
+                integral_a += dir * Math_Constrain(dir * step_a, 0.0f, remaining_a);
+                integral_a = Math_Constrain(integral_a, -clamp_a, clamp_a);
+            }
         }
     }
     stream->integral_a = integral_a;
@@ -484,6 +609,14 @@ void MotorOuterLoop_RequestReset(MotorOuterLoop *outer)
     outer->ready = false;
 }
 
+bool MotorOuterLoop_AllowsPosition(const MotorAxisProfile *profile,
+                                   bool valid,
+                                   float actual,
+                                   float target)
+{
+    return MotorAxisProfile_AllowsPosition(profile, valid, actual, target);
+}
+
 /* 有限反馈、轴边界和原核心增益/电流/速度限值每个慢拍都复核。 */
 static bool motor_outer_loop_inputs_valid(const MotorConfiguration *configuration,
                                           const MotorControlState *motor,
@@ -510,10 +643,10 @@ static bool motor_outer_loop_inputs_valid(const MotorConfiguration *configuratio
         motor->host_position_unlimited
             ? configuration->application.axis_profile_valid && isfinite(position_rad) &&
                   isfinite(motor->position_target_rad)
-            : MotorAxisProfile_AllowsPosition(&configuration->application.axis_profile,
-                                              configuration->application.axis_profile_valid,
-                                              position_rad,
-                                              motor->position_target_rad);
+            : MotorOuterLoop_AllowsPosition(&configuration->application.axis_profile,
+                                            configuration->application.axis_profile_valid,
+                                            position_rad,
+                                            motor->position_target_rad);
     return position_allowed && isfinite(configuration->application.position_error_window_rad) &&
            configuration->application.position_error_window_rad > 0.0f &&
            configuration->application.position_error_window_rad <=
@@ -651,7 +784,8 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
             requested_a = base_a + mit_terminal_current(stream,
                                                         base_a,
                                                         error_rad,
-                                                        fabsf(velocity) <= stationary_speed_rad_s,
+                                                        velocity,
+                                                        filtered_rad_s,
                                                         m->iq_target_a,
                                                         slew_a,
                                                         current_limit_a);

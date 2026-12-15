@@ -187,6 +187,14 @@ void SensorlessStartup_Reset(SensorlessStartupState *state)
 {
     (void)state;
 }
+bool MotorOuterLoop_AllowsPosition(const MotorAxisProfile *profile,
+                                   bool valid,
+                                   float actual,
+                                   float target)
+{
+    return MotorAxisProfile_AllowsPosition(profile, valid, actual, target);
+}
+
 bool MotorOuterLoop_IsReady(const MotorOuterLoop *instance)
 {
     (void)instance;

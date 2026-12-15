@@ -121,7 +121,7 @@ static uint32_t map_5d_faults_to_wire(uint32_t f)
     {
         w |= PROTOCOL_FAULT_MOTOR_OVERTEMPERATURE;
     }
-    if ((f & (FAULT_BIT_LOAD_COLLISION | FAULT_BIT_LOAD_STALL)) != 0U && w == 0U)
+    if (f != 0U && w == 0U)
     {
         w |= PROTOCOL_FAULT_UNKNOWN;
     }
@@ -154,8 +154,9 @@ static uint8_t map_mode_to_wire(ControlMode m)
     case CTRL_MODE_SPEED:
         return 2U;
     case CTRL_MODE_POSITION_OTG:
-    case CTRL_MODE_MIT_IMPEDANCE:
         return 3U;
+    case CTRL_MODE_MIT_IMPEDANCE:
+        return 4U;
     default:
         return 0U;
     }
@@ -483,6 +484,19 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
                 {
                     cmd.mode = CTRL_MODE_POSITION_OTG;
                     cmd.payload.position.pos_rad = f0;
+                    code = YG_RES_OK;
+                }
+                else if (wire_mode == 4U)
+                {
+                    /* MIT 阻抗模式：pos(i32*1e-3), vel(i16*1e-2), kp(u16*1e-2), kd(u16*1e-3), tff(i16*1e-3) */
+                    cmd.mode = CTRL_MODE_MIT_IMPEDANCE;
+                    cmd.payload.mit.pos_rad = f0;
+                    cmd.payload.mit.vel_rad_s =
+                        (float)(int16_t)YgProtocol_ReadU16Le(req.payload + 8U) * 0.01f;
+                    cmd.payload.mit.kp = (float)YgProtocol_ReadU16Le(req.payload + 10U) * 0.01f;
+                    cmd.payload.mit.kd = (float)YgProtocol_ReadU16Le(req.payload + 12U) * 0.001f;
+                    cmd.payload.mit.torque_ff_nm =
+                        (float)(int16_t)YgProtocol_ReadU16Le(req.payload + 14U) * 0.001f;
                     code = YG_RES_OK;
                 }
                 else

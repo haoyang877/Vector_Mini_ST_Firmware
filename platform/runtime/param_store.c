@@ -290,6 +290,7 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
             out_calib->hall_cos_offset = cos_off;
             out_calib->hall_sin_amp = sin_amp;
             out_calib->hall_cos_amp = cos_amp;
+            out_calib->calib_flags |= SENSOR_CALIB_FLAG_HALL_INVERTED;
         }
     }
 

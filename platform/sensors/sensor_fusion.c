@@ -126,7 +126,12 @@ static bool compute_linear_hall_angle(const SensorCalibView *calib,
     {
         return false;
     }
-    float angle = MathFast_Wrap2Pi(atan2f(s, c));
+    float raw_rad = atan2f(s, c);
+    if ((calib->calib_flags & SENSOR_CALIB_FLAG_HALL_INVERTED) != 0U)
+    {
+        raw_rad = -raw_rad;
+    }
+    float angle = MathFast_Wrap2Pi(raw_rad);
     if (calib->output_lut_q15_xip != NULL && calib->output_lut_size >= 64U)
     {
         uint16_t q15 = (uint16_t)(angle * PLAT_RAD_TO_Q15);

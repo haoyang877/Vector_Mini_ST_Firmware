@@ -23,10 +23,11 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
     runner->cfg_copy = *cfg;
     runner->load_copy = *load;
     runner->test_current_a = fminf(2.0f, 0.5f * cfg->limits.current_limit_a);
-    runner->test_voltage_v = fminf(3.0f, runner->test_current_a * cfg->electrical.rs_ohm);
-    if (runner->test_voltage_v < 0.5f)
+    float i_low_target = fmaxf(0.30f, 0.35f * runner->test_current_a);
+    runner->test_voltage_v = fminf(3.0f, i_low_target * cfg->electrical.rs_ohm);
+    if (runner->test_voltage_v < 0.25f)
     {
-        runner->test_voltage_v = 0.5f;
+        runner->test_voltage_v = 0.25f;
     }
     return PLAT_OK;
 }
@@ -37,7 +38,14 @@ static CommissioningStepStatus step_identify_rl(CommissioningRunner *runner,
                                                 CommissioningDriveRequest *out_drive,
                                                 uint32_t *out_fault_bit)
 {
-    const uint32_t rs_settle_ticks = 2000U;
+    /*
+     * 死区自抵消电参数辨识（适配真实逆变器 200 ns 死区与 MOS 管压降）：
+     * - Stage 0 / Stage 1：两档稳态直流电流 (I_low, I_high) 斜率法求 Rs = (V_hi - V_lo)/(I_hi - I_lo)，
+     *   同时提取等效死区压降 V_dead = V_hi - Rs * I_hi，彻底消除零偏与死区导致的阻值偏高。
+     * - Stage 2：以 V_hi 为直流偏置叠加单极性方波，保持相电流全程 > 0 不过零（杜绝死区极性翻转），
+     *   在避开 PWM/ADC 流水延迟后的窗口内做梯形积分求电感 L = ∫(V - V_dead - Rs*i)dt / Δi。
+     */
+    const uint32_t rs_settle_ticks = 3000U;
     const uint32_t rs_sample_ticks = 2000U;
     const uint32_t l_half_period_ticks = 10U;
     const uint32_t l_total_ticks = 4000U;
@@ -48,44 +56,59 @@ static CommissioningStepStatus step_identify_rl(CommissioningRunner *runner,
     out_drive->elec_angle_q15 = 0U;
     out_drive->q_ref = 0.0f;
 
-    if (runner->stage == 0U)
+    if (runner->stage == 0U || runner->stage == 1U)
     {
-        float v_cmd = runner->test_voltage_v;
+        float i_target = (runner->stage == 0U) ? fmaxf(0.30f, 0.35f * runner->test_current_a)
+                                               : runner->test_current_a;
         if (runner->stage_ticks < rs_settle_ticks)
         {
-            if (ia_a < runner->test_current_a * 0.9f && v_cmd < 6.0f)
-            {
-                runner->test_voltage_v += 0.002f;
-            }
-            else if (ia_a > runner->test_current_a * 1.1f && v_cmd > 0.2f)
-            {
-                runner->test_voltage_v -= 0.002f;
-            }
+            float err_i = i_target - ia_a;
+            float dv_step = MathFast_Clamp(0.004f * err_i, -0.004f, 0.004f);
+            runner->test_voltage_v = MathFast_Clamp(runner->test_voltage_v + dv_step, 0.15f, 8.0f);
         }
         else
         {
-            runner->accum_v += v_cmd;
+            runner->accum_v += runner->test_voltage_v;
             runner->accum_i += ia_a;
             runner->sample_count++;
         }
-        out_drive->d_ref = v_cmd;
+        out_drive->d_ref = runner->test_voltage_v;
         runner->stage_ticks++;
-        runner->progress_pct =
-            (uint8_t)((runner->stage_ticks * 50U) / (rs_settle_ticks + rs_sample_ticks));
+        uint32_t stage_pct = (runner->stage_ticks * 25U) / (rs_settle_ticks + rs_sample_ticks);
+        runner->progress_pct = (uint8_t)(runner->stage * 25U + stage_pct);
 
         if (runner->stage_ticks >= rs_settle_ticks + rs_sample_ticks)
         {
             float mean_v = runner->accum_v / (float)runner->sample_count;
             float mean_i = runner->accum_i / (float)runner->sample_count;
-            if (!isfinite(mean_i) || fabsf(mean_i) < 0.05f)
+            if (!isfinite(mean_i) || mean_i < 0.05f)
             {
                 *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
                 return COMM_STEP_FAILED;
             }
-            runner->result.rs_ohm = mean_v / mean_i;
-            runner->stage = 1U;
+            if (runner->stage == 0U)
+            {
+                runner->v_low_v = mean_v;
+                runner->i_low_a = mean_i;
+                runner->stage = 1U;
+            }
+            else
+            {
+                float dv = mean_v - runner->v_low_v;
+                float di = mean_i - runner->i_low_a;
+                if (!isfinite(dv) || !isfinite(di) || di < 0.15f || dv <= 0.01f)
+                {
+                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+                    return COMM_STEP_FAILED;
+                }
+                runner->result.rs_ohm = dv / di;
+                runner->v_dead_v = mean_v - runner->result.rs_ohm * mean_i;
+                runner->test_voltage_v = mean_v;
+                runner->stage = 2U;
+            }
             runner->stage_ticks = 0U;
             runner->accum_v = 0.0f;
+            runner->accum_i = 0.0f;
             runner->accum_di_dt = 0.0f;
             runner->sample_count = 0U;
             runner->prev_i_a = ia_a;
@@ -95,22 +118,21 @@ static CommissioningStepStatus step_identify_rl(CommissioningRunner *runner,
 
     uint32_t phase_in_half = runner->stage_ticks % l_half_period_ticks;
     bool pos_half = ((runner->stage_ticks / l_half_period_ticks) & 1U) == 0U;
-    float v_hf = fminf(4.0f, fmaxf(1.5f, runner->test_voltage_v * 2.0f));
-    float v_applied = pos_half ? v_hf : -v_hf;
+    float dv_span = fmaxf(0.4f, runner->test_voltage_v - runner->v_low_v);
+    float v_ac = fminf(3.0f, fmaxf(0.8f, 0.65f * dv_span));
+    float v_applied = runner->test_voltage_v + (pos_half ? v_ac : -v_ac);
     out_drive->d_ref = v_applied;
 
-    if (runner->stage_ticks > 200U && phase_in_half >= 2U &&
-        phase_in_half < l_half_period_ticks - 1U)
+    /* 避开前 200 拍瞬态与每半周前 3 拍 PWM/ADC 流水延迟，采用梯形积分消除微分噪声与残余偏置 */
+    if (runner->stage_ticks >= 200U && phase_in_half >= 3U && phase_in_half < l_half_period_ticks)
     {
-        float di_dt = (ia_a - runner->prev_i_a) / dt_s;
-        float v_ind = v_applied - runner->result.rs_ohm * ia_a;
+        float i_mid = 0.5f * (ia_a + runner->prev_i_a);
+        float v_ind = v_applied - runner->v_dead_v - runner->result.rs_ohm * i_mid;
+        float di = ia_a - runner->prev_i_a;
         float sign = pos_half ? 1.0f : -1.0f;
-        if (sign * di_dt > 10.0f && sign * v_ind > 0.1f)
-        {
-            runner->accum_v += sign * v_ind;
-            runner->accum_di_dt += sign * di_dt;
-            runner->sample_count++;
-        }
+        runner->accum_v += sign * v_ind * dt_s;
+        runner->accum_di_dt += sign * di;
+        runner->sample_count++;
     }
     runner->prev_i_a = ia_a;
     runner->stage_ticks++;
@@ -118,7 +140,7 @@ static CommissioningStepStatus step_identify_rl(CommissioningRunner *runner,
 
     if (runner->stage_ticks >= l_total_ticks)
     {
-        if (runner->sample_count < 20U || runner->accum_di_dt <= 10.0f)
+        if (runner->sample_count < 40U || runner->accum_di_dt <= 0.1f || runner->accum_v <= 0.0f)
         {
             *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
             return COMM_STEP_FAILED;
@@ -234,20 +256,23 @@ static CommissioningStepStatus step_identify_load(CommissioningRunner *runner,
         return COMM_STEP_RUNNING;
     }
 
-    /* Stage 4: 对称交替加减速脉冲辨识等效总惯量 J_eq（每 40 ms 翻转方向，行程完全有界） */
+    /* Stage 4: 对称交替加减速脉冲辨识等效总惯量 J_eq（每 40 ms 翻转方向，行程与速度双重有界） */
     const uint32_t half_cycle = 800U;   /* 40 ms */
     const uint32_t total_ticks = 6400U; /* 320 ms (4 个完整周期) */
     const uint32_t diff_window = 80U;   /* 4 ms 差分窗口抑制 PLL 与量化噪声 */
     bool pos_pulse = ((runner->stage_ticks / half_cycle) & 1U) == 0U;
-    float i_exc = fminf(3.0f, 0.5f * cfg->limits.current_limit_a);
+    float i_exc = fminf(2.0f, 0.45f * cfg->limits.current_limit_a);
+    float v_cap = fminf(0.80f * cfg->limits.max_speed, 24.0f / g);
     float dir = (float)load->transmission.output_direction;
-    /* 叠加静态偏置补偿，使往返速度对称 */
+    /* 叠加静态偏置补偿，使往返速度对称；触及安全速度包络时退回偏置滑行防反电势饱和 */
     float bias_iq =
         LoadModel_OutputEffortToMotorTorque(load, runner->result.load_static_bias_effort, 0.0f) /
         cfg->electrical.torque_constant_nm_per_a;
-    out_drive->q_ref = MathFast_Clamp((pos_pulse ? i_exc : -i_exc) * dir + bias_iq,
-                                      -cfg->limits.current_limit_a,
-                                      cfg->limits.current_limit_a);
+    bool hit_vcap =
+        (pos_pulse && fb->joint_vel_rad_s > v_cap) || (!pos_pulse && fb->joint_vel_rad_s < -v_cap);
+    float exc_cmd = hit_vcap ? 0.0f : (pos_pulse ? i_exc : -i_exc);
+    out_drive->q_ref = MathFast_Clamp(
+        exc_cmd * dir + bias_iq, -cfg->limits.current_limit_a, cfg->limits.current_limit_a);
 
     if ((runner->stage_ticks % diff_window) == 0U && runner->stage_ticks >= half_cycle)
     {
@@ -255,9 +280,10 @@ static CommissioningStepStatus step_identify_load(CommissioningRunner *runner,
         float alpha = (fb->joint_vel_rad_s - runner->load_prev_vel) / ((float)diff_window * dt_s);
         runner->load_prev_vel = fb->joint_vel_rad_s;
 
-        /* 避开换向瞬态与零速过零点，提取纯加速度主导样本做最小二乘 */
-        if (phase_in_half >= 240.0f && phase_in_half < (float)(half_cycle - 40U) &&
-            fabsf(fb->joint_vel_rad_s) > (0.5f / g) && fabsf(alpha) > (1.0f / g))
+        /* 避开换向瞬态、零速过零点与速度饱和区，提取纯加速度主导样本做最小二乘 */
+        if (!hit_vcap && phase_in_half >= 240.0f && phase_in_half < (float)(half_cycle - 40U) &&
+            fabsf(fb->joint_vel_rad_s) > (0.5f / g) && fabsf(fb->joint_vel_rad_s) < v_cap * 0.95f &&
+            fabsf(alpha) > (1.0f / g))
         {
             float sign_v = fb->joint_vel_rad_s >= 0.0f ? 1.0f : -1.0f;
             float modeled_drag = runner->result.load_static_bias_effort +

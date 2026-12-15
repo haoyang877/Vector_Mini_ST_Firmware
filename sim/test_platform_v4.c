@@ -436,7 +436,7 @@ static void test_4_auto_identify_rl(void)
     cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_IDENTIFY_RL;
     assert(Axis_PostCommand(&axis, &cmd));
 
-    run_sim_ticks(&axis, 1U, 9000U);
+    run_sim_ticks(&axis, 1U, 15000U);
     AxisTelemetry tel;
     Axis_ReadTelemetry(&axis, &tel);
     assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
@@ -445,8 +445,8 @@ static void test_4_auto_identify_rl(void)
     printf("  Auto-ID Motor: Rs=%.4f ohm (true 0.8000), L=%.6f H (true 0.000400)\n",
            res->rs_ohm,
            res->ld_h);
-    assert(fabsf(res->rs_ohm - 0.80f) / 0.80f < 0.05f);
-    assert(fabsf(res->ld_h - 0.00040f) / 0.00040f < 0.15f);
+    assert(fabsf(res->rs_ohm - 0.80f) / 0.80f < 0.02f);
+    assert(fabsf(res->ld_h - 0.00040f) / 0.00040f < 0.05f);
     puts("[PASS] Test 4: Auto-ID Rs & Ld/Lq on RL PMSM plant + auto TLV save");
 }
 
@@ -801,6 +801,7 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     assert(calib.lut_size == 1024U && calib.rotor_lut_q15_xip != NULL);
     assert(calib.rotor_lut_q15_xip[0] == -256 && calib.rotor_lut_q15_xip[512] == 256);
     assert(calib.output_lut_size == 1024U && calib.output_lut_q15_xip != NULL);
+    assert((calib.calib_flags & SENSOR_CALIB_FLAG_HALL_INVERTED) != 0U);
     assert(fabsf(calib.dual_phase_offset_rad - 0.25f) < 1e-5f);
     assert(fabsf(calib.joint_zero_rad - 0.50f) < 1e-5f);
 

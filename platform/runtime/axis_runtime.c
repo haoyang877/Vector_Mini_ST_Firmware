@@ -596,11 +596,21 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
 #if CFG_ENABLE_COMMISSIONING
             if (axis->state == AXIS_STATE_OFF && st.offsets_ready && st.pwm_actually_off)
             {
-                if (Commissioning_Start(&axis->commissioning,
-                                        (CommissioningTaskId)cmd.payload.commissioning.task_id,
-                                        &axis->scratch,
-                                        &axis->active_cfg,
-                                        &axis->active_load) == PLAT_OK)
+                if (cmd.payload.commissioning.task_id == (uint8_t)COMM_TASK_SET_JOINT_ZERO)
+                {
+                    axis->fusion.joint_anchor_rad = 0.0f;
+                    axis->fusion.joint_anchor_rotor_q15 = axis->fusion.rotor_accum_q15;
+                    axis->fusion.multiturn_locked = true;
+                    axis->fusion.calib.calib_flags |= SENSOR_CALIB_FLAG_JOINT_ZERO;
+                    fb.joint_pos_rad = 0.0f;
+                    fb.health_flags |= SENSOR_HEALTH_ZERO_SET | SENSOR_HEALTH_MULTITURN_READY;
+                    MotionCtrl_Reset(&axis->motion, 0.0f, fb.joint_vel_rad_s);
+                }
+                else if (Commissioning_Start(&axis->commissioning,
+                                             (CommissioningTaskId)cmd.payload.commissioning.task_id,
+                                             &axis->scratch,
+                                             &axis->active_cfg,
+                                             &axis->active_load) == PLAT_OK)
                 {
                     axis->pending_comm_save = 0U;
                     transition_state(axis, AXIS_STATE_CALIBRATE, &fb);

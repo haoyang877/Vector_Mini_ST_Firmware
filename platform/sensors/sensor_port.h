@@ -44,6 +44,7 @@ typedef enum
 #define SENSOR_CALIB_FLAG_ELEC_ZERO (1U << 1)
 #define SENSOR_CALIB_FLAG_DUAL_ALIGNED (1U << 2)
 #define SENSOR_CALIB_FLAG_JOINT_ZERO (1U << 3)
+#define SENSOR_CALIB_FLAG_HALL_INVERTED (1U << 4) /* 兼容现役线性霍尔 -atan2 极性 */
 
 /* 通用 SPI 绝对编码器芯片描述符（1 个通用驱动通吃 MT6816/MT6835/MA730/AS5048/TLE5012） */
 typedef struct

@@ -88,6 +88,9 @@ typedef struct
     uint32_t stage_ticks;
     float test_voltage_v;
     float test_current_a;
+    float v_low_v;
+    float i_low_a;
+    float v_dead_v;
     float accum_v;
     float accum_i;
     float accum_di_dt;

@@ -234,7 +234,73 @@ int main(void)
     float vel_meas = (float)(int32_t)YgProtocol_ReadU32Le(rep.payload + 20U) * 0.001f;
     assert(fabsf(vel_meas - 12.0f) < 0.4f);
 
-    puts("[PASS] YG 29-bit Extended-ID CAN-FD protocol (GET_INFO, BOOT_CONFIRM, 116 CTRL, 44B "
-         "feedback)");
+    /* 3. STOP + Type 160 SET_JOINT_ZERO (kind=6) 置机械零位 + Type 116 mode=4 MIT 阻抗跟踪 */
+    send_yg_req(6U, 110U, 6U, NULL, 0U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 110U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 0U);
+    for (unsigned t = 0U; t < 200U; ++t)
+    {
+        SimMcu_StepPhysics(0U, axis.fast_dt_s);
+        Axis_FastTick20kHz(&axis);
+        if (SimMcu_ConsumeOuterIrq(0U))
+        {
+            Axis_ControlTickOuter(&axis);
+        }
+    }
+    uint8_t zero_pl[2] = {1U, (uint8_t)COMM_TASK_SET_JOINT_ZERO};
+    send_yg_req(6U, 160U, 7U, zero_pl, 2U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 160U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 0U);
+    for (unsigned t = 0U; t < 40U; ++t)
+    {
+        SimMcu_StepPhysics(0U, axis.fast_dt_s);
+        Axis_FastTick20kHz(&axis);
+        if (SimMcu_ConsumeOuterIrq(0U))
+        {
+            Axis_ControlTickOuter(&axis);
+        }
+    }
+    send_yg_req(6U, 108U, 8U, NULL, 0U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 108U);
+    float pos_after_zero = (float)(int32_t)YgProtocol_ReadU32Le(rep.payload + 12U) * 0.001f;
+    assert(fabsf(pos_after_zero) < 0.05f && (rep.payload[43] & SENSOR_HEALTH_ZERO_SET) != 0U);
+
+    uint8_t mit_pl[16];
+    memset(mit_pl, 0, sizeof(mit_pl));
+    mit_pl[0] = 4U;                                    /* MIT_IMPEDANCE */
+    YgProtocol_WriteU32Le(mit_pl + 4U, (uint32_t)500); /* target +0.500 rad */
+    YgProtocol_WriteU16Le(mit_pl + 8U, 0U);            /* vel_ref = 0 */
+    YgProtocol_WriteU16Le(mit_pl + 10U, 200U);         /* kp = 2.00 */
+    YgProtocol_WriteU16Le(mit_pl + 12U, 150U);         /* kd = 0.150 */
+    YgProtocol_WriteU16Le(mit_pl + 14U, 0U);           /* tff = 0 */
+    send_yg_req(6U, 116U, 9U, mit_pl, 16U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 116U);
+    assert(rep.payload_length == 44U && YgProtocol_ReadU16Le(rep.payload) == 0U);
+    for (unsigned t = 0U; t < 8000U; ++t)
+    {
+        SimMcu_StepPhysics(0U, axis.fast_dt_s);
+        Axis_FastTick20kHz(&axis);
+        if (SimMcu_ConsumeOuterIrq(0U))
+        {
+            Axis_ControlTickOuter(&axis);
+        }
+        if ((t % 20U) == 19U)
+        {
+            SimMcu_AdvanceTimeMs(1U);
+            Axis_ServicePoll(&axis);
+        }
+    }
+    send_yg_req(6U, 108U, 10U, NULL, 0U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 108U);
+    float mit_pos = (float)(int32_t)YgProtocol_ReadU32Le(rep.payload + 12U) * 0.001f;
+    assert(rep.payload[41] == 6U && rep.payload[42] == 4U && fabsf(mit_pos - 0.50f) < 0.05f);
+
+    puts("[PASS] YG 29-bit Extended-ID CAN-FD protocol (GET_INFO, BOOT_CONFIRM, 116 CTRL/MIT, "
+         "SET_ZERO, 44B feedback)");
     return 0;
 }

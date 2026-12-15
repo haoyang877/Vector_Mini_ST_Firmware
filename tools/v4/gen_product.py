@@ -143,6 +143,7 @@ def resolve_sources(manifest: dict[str, Any]) -> list[str]:
     sources = [
         f"platform/boards/{board}/board_{board}.c",
         "platform/motors/motor_model.c",
+        "platform/load/load_model.c",
         "platform/sensors/sensor_fusion.c",
         "platform/kernel/math_fast.c",
         "platform/kernel/drive_foc.c",
@@ -151,6 +152,10 @@ def resolve_sources(manifest: dict[str, Any]) -> list[str]:
         "platform/runtime/param_store.c",
         "platform/runtime/axis_runtime.c",
     ]
+    if features.get("load_notch", False):
+        sources.append("platform/load/biquad_filter.c")
+    if features.get("load_dob", False):
+        sources.append("platform/load/load_dob.c")
     if features.get("commissioning", False):
         sources.append("platform/commissioning/commissioning_runner.c")
     if protocol == "yg_v2":
@@ -188,6 +193,8 @@ def render_header(manifest: dict[str, Any]) -> str:
         f"#define CFG_ENABLE_MIT_MODE {1 if features.get('mit_mode') else 0}",
         f"#define CFG_ENABLE_FIELD_WEAKENING {1 if features.get('field_weakening') else 0}",
         f"#define CFG_ENABLE_DEADTIME_COMP {1 if features.get('deadtime_comp') else 0}",
+        f"#define CFG_ENABLE_LOAD_NOTCH {1 if features.get('load_notch') else 0}",
+        f"#define CFG_ENABLE_LOAD_DOB {1 if features.get('load_dob') else 0}",
         f"#define CFG_ENABLE_COMMISSIONING {1 if features.get('commissioning') else 0}",
         f"#define CFG_ENABLE_FACTORY_TEST {1 if features.get('factory_test_in_app') else 0}",
         "",

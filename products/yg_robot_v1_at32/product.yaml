@@ -1,4 +1,4 @@
-# 产品装配清单：AT32F456 现役机器人关节伺服（单轴 + 双编多圈融合 + YG v2 协议）
+# 产品装配清单：AT32F456 现役机器人关节伺服（单轴 + 双编多圈融合 + 5D负载Notch/DOB + YG v2 协议）
 name: yg_robot_v1_at32
 mcu: at32f456
 board: yg_esc_v1
@@ -18,6 +18,8 @@ features:
   mit_mode: true
   field_weakening: false
   deadtime_comp: true
+  load_notch: true
+  load_dob: true
   commissioning: true
   factory_test_in_app: false
 

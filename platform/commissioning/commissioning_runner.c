@@ -9,9 +9,11 @@
 PlatformStatus Commissioning_Start(CommissioningRunner *runner,
                                    CommissioningTaskId task_id,
                                    ServiceScratch *scratch,
-                                   const MotorConfig *cfg)
+                                   const MotorConfig *cfg,
+                                   const LoadModel *load)
 {
-    if (runner == NULL || scratch == NULL || cfg == NULL || task_id == COMM_TASK_NONE)
+    if (runner == NULL || scratch == NULL || cfg == NULL || load == NULL ||
+        task_id == COMM_TASK_NONE)
     {
         return PLAT_ERR_INVALID_ARG;
     }
@@ -19,6 +21,7 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
     runner->active_task = task_id;
     runner->scratch = scratch;
     runner->cfg_copy = *cfg;
+    runner->load_copy = *load;
     runner->test_current_a = fminf(2.0f, 0.5f * cfg->limits.current_limit_a);
     runner->test_voltage_v = fminf(3.0f, runner->test_current_a * cfg->electrical.rs_ohm);
     if (runner->test_voltage_v < 0.5f)
@@ -34,15 +37,10 @@ static CommissioningStepStatus step_identify_rl(CommissioningRunner *runner,
                                                 CommissioningDriveRequest *out_drive,
                                                 uint32_t *out_fault_bit)
 {
-    /*
-     * 两阶段自动辨识 Rs & Ld/Lq（全部复用 DRIVE_PRIM_OPEN_VOLTAGE）：
-     *   Stage 0: 施加固定直流电压 V_dc 到 d 轴，稳态测相电阻 Rs = V_dc / I_d；
-     *   Stage 1: 叠加高频方波电压 ±V_hf（1 kHz），由斜率 di/dt 计算电感 L = V_hf / (di/dt)。
-     */
-    const uint32_t rs_settle_ticks = 2000U;   /* 100 ms @ 20 kHz */
-    const uint32_t rs_sample_ticks = 2000U;   /* 100 ms 采样平均 */
-    const uint32_t l_half_period_ticks = 10U; /* 500 us 半周期 (1 kHz 方波) */
-    const uint32_t l_total_ticks = 4000U;     /* 200 ms */
+    const uint32_t rs_settle_ticks = 2000U;
+    const uint32_t rs_sample_ticks = 2000U;
+    const uint32_t l_half_period_ticks = 10U;
+    const uint32_t l_total_ticks = 4000U;
 
     out_drive->primitive = DRIVE_PRIM_OPEN_VOLTAGE;
     out_drive->phase_mask_abc = 0x7U;
@@ -52,7 +50,6 @@ static CommissioningStepStatus step_identify_rl(CommissioningRunner *runner,
 
     if (runner->stage == 0U)
     {
-        /* 简单闭环电压步进，将稳态相电流稳在目标测阻电流附近 */
         float v_cmd = runner->test_voltage_v;
         if (runner->stage_ticks < rs_settle_ticks)
         {
@@ -96,7 +93,6 @@ static CommissioningStepStatus step_identify_rl(CommissioningRunner *runner,
         return COMM_STEP_RUNNING;
     }
 
-    /* Stage 1: 高频对称方波注入测电感 L */
     uint32_t phase_in_half = runner->stage_ticks % l_half_period_ticks;
     bool pos_half = ((runner->stage_ticks / l_half_period_ticks) & 1U) == 0U;
     float v_hf = fminf(4.0f, fmaxf(1.5f, runner->test_voltage_v * 2.0f));
@@ -139,14 +135,167 @@ static CommissioningStepStatus step_identify_rl(CommissioningRunner *runner,
     return COMM_STEP_RUNNING;
 }
 
+static CommissioningStepStatus step_identify_load(CommissioningRunner *runner,
+                                                  float dt_s,
+                                                  float iq_a,
+                                                  const AxisFeedback *fb,
+                                                  CommissioningDriveRequest *out_drive,
+                                                  uint32_t *out_fault_bit)
+{
+    /*
+     * 离线一键负载自辨识（复用 DRIVE_PRIM_CURRENT_DQ 闭环换向，绝不破坏运行态稳定性）：
+     *   Stage 0..3: 四档恒速 (+v1, +v2, -v1, -v2) 稳态回归 → 精确解出 B (粘性阻尼)、tau_c (库仑摩擦)、tau_bias (静态偏置)
+     *   Stage 4:    对称交替方波力矩激励（行程有界）→ 扣除摩擦与偏置后最小二乘解出等效总惯量 J_eq
+     */
+    if (fb == NULL || (fb->health_flags & SENSOR_HEALTH_ROTOR_ONLINE) == 0U)
+    {
+        *out_fault_bit = FAULT_BIT_ROTOR_SENSOR;
+        return COMM_STEP_FAILED;
+    }
+
+    const MotorConfig *cfg = &runner->cfg_copy;
+    const LoadModel *load = &runner->load_copy;
+    float g = load->transmission.trans_ratio_rad_per_unit;
+    float v1 = 8.0f / g;
+    float v2 = 18.0f / g;
+    float v_targets[4] = {v1, v2, -v1, -v2};
+
+    float motor_tau = iq_a * cfg->electrical.torque_constant_nm_per_a;
+    float out_effort = LoadModel_MotorTorqueToOutputEffort(load, motor_tau, fb->joint_vel_rad_s);
+
+    out_drive->primitive = DRIVE_PRIM_CURRENT_DQ;
+    out_drive->phase_mask_abc = 0x7U;
+    out_drive->override_elec_angle = false;
+    out_drive->d_ref = 0.0f;
+
+    if (runner->stage < 4U)
+    {
+        const uint32_t settle_ticks = 8000U; /* 400 ms 充分稳速 */
+        const uint32_t sample_ticks = 3000U; /* 150 ms 采集均值 */
+        float v_ref = v_targets[runner->stage];
+        float v_err = v_ref - fb->joint_vel_rad_s;
+
+        /* 内部高刚度稳速 PI：确保四档速度在采集窗口内真正收敛至零加速度稳态 */
+        float kp_i = 0.50f * g;
+        float ki_i = 8.0f * g;
+        float i_lim = fminf(cfg->limits.current_limit_a, 6.0f);
+        runner->load_vel_integral =
+            MathFast_Clamp(runner->load_vel_integral + ki_i * v_err * dt_s, -i_lim, i_lim);
+        float dir = (float)load->transmission.output_direction;
+        out_drive->q_ref =
+            MathFast_Clamp((kp_i * v_err + runner->load_vel_integral) * dir, -i_lim, i_lim);
+
+        if (runner->stage_ticks >= settle_ticks)
+        {
+            runner->accum_v += out_effort;
+            runner->sample_count++;
+        }
+        runner->stage_ticks++;
+        runner->progress_pct = (uint8_t)((runner->stage * 18U) + (runner->stage_ticks * 18U) /
+                                                                     (settle_ticks + sample_ticks));
+
+        if (runner->stage_ticks >= settle_ticks + sample_ticks)
+        {
+            runner->load_steady_effort[runner->stage] =
+                runner->accum_v / (float)(runner->sample_count > 0U ? runner->sample_count : 1U);
+            runner->stage++;
+            runner->stage_ticks = 0U;
+            runner->accum_v = 0.0f;
+            runner->sample_count = 0U;
+
+            if (runner->stage == 4U)
+            {
+                /* 联立 4 档稳态出力解出 B, tau_bias, tau_c */
+                float e_p1 = runner->load_steady_effort[0];
+                float e_p2 = runner->load_steady_effort[1];
+                float e_n1 = runner->load_steady_effort[2];
+                float e_n2 = runner->load_steady_effort[3];
+
+                float b_est = ((e_p2 - e_p1) + (e_n1 - e_n2)) / (2.0f * (v2 - v1));
+                if (b_est < 0.0f)
+                {
+                    b_est = 0.0f;
+                }
+                float bias_est = 0.5f * (e_p1 + e_n1);
+                float coulomb_est = 0.5f * (e_p1 - e_n1) - b_est * v1;
+                if (coulomb_est < 0.0f)
+                {
+                    coulomb_est = 0.0f;
+                }
+
+                runner->result.load_viscous_damping = b_est;
+                runner->result.load_static_bias_effort = bias_est;
+                runner->result.load_coulomb_friction = coulomb_est;
+                runner->load_prev_vel = fb->joint_vel_rad_s;
+                runner->load_acc_num = 0.0f;
+                runner->load_acc_den = 0.0f;
+            }
+        }
+        return COMM_STEP_RUNNING;
+    }
+
+    /* Stage 4: 对称交替加减速脉冲辨识等效总惯量 J_eq（每 40 ms 翻转方向，行程完全有界） */
+    const uint32_t half_cycle = 800U;   /* 40 ms */
+    const uint32_t total_ticks = 6400U; /* 320 ms (4 个完整周期) */
+    const uint32_t diff_window = 80U;   /* 4 ms 差分窗口抑制 PLL 与量化噪声 */
+    bool pos_pulse = ((runner->stage_ticks / half_cycle) & 1U) == 0U;
+    float i_exc = fminf(3.0f, 0.5f * cfg->limits.current_limit_a);
+    float dir = (float)load->transmission.output_direction;
+    /* 叠加静态偏置补偿，使往返速度对称 */
+    float bias_iq =
+        LoadModel_OutputEffortToMotorTorque(load, runner->result.load_static_bias_effort, 0.0f) /
+        cfg->electrical.torque_constant_nm_per_a;
+    out_drive->q_ref = MathFast_Clamp((pos_pulse ? i_exc : -i_exc) * dir + bias_iq,
+                                      -cfg->limits.current_limit_a,
+                                      cfg->limits.current_limit_a);
+
+    if ((runner->stage_ticks % diff_window) == 0U && runner->stage_ticks >= half_cycle)
+    {
+        float phase_in_half = (float)(runner->stage_ticks % half_cycle);
+        float alpha = (fb->joint_vel_rad_s - runner->load_prev_vel) / ((float)diff_window * dt_s);
+        runner->load_prev_vel = fb->joint_vel_rad_s;
+
+        /* 避开换向瞬态与零速过零点，提取纯加速度主导样本做最小二乘 */
+        if (phase_in_half >= 240.0f && phase_in_half < (float)(half_cycle - 40U) &&
+            fabsf(fb->joint_vel_rad_s) > (0.5f / g) && fabsf(alpha) > (1.0f / g))
+        {
+            float sign_v = fb->joint_vel_rad_s >= 0.0f ? 1.0f : -1.0f;
+            float modeled_drag = runner->result.load_static_bias_effort +
+                                 runner->result.load_viscous_damping * fb->joint_vel_rad_s +
+                                 runner->result.load_coulomb_friction * sign_v;
+            float net_effort = out_effort - modeled_drag;
+            runner->load_acc_num += net_effort * alpha;
+            runner->load_acc_den += alpha * alpha;
+        }
+    }
+
+    runner->stage_ticks++;
+    runner->progress_pct = (uint8_t)(72U + (runner->stage_ticks * 28U) / total_ticks);
+
+    if (runner->stage_ticks >= total_ticks)
+    {
+        if (runner->load_acc_den <= 1e-6f || runner->load_acc_num <= 0.0f)
+        {
+            *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+            return COMM_STEP_FAILED;
+        }
+        runner->result.load_inertia_eq = runner->load_acc_num / runner->load_acc_den;
+        runner->result.has_load_id = true;
+        runner->active_task = COMM_TASK_NONE;
+        runner->progress_pct = 100U;
+        out_drive->primitive = DRIVE_PRIM_FREEWHEEL;
+        return COMM_STEP_DONE_SAVE_USER;
+    }
+    return COMM_STEP_RUNNING;
+}
+
 static CommissioningStepStatus step_calib_elec_zero(CommissioningRunner *runner,
                                                     const SensorRaw *rotor_raw,
                                                     CommissioningDriveRequest *out_drive,
                                                     uint32_t *out_fault_bit)
 {
-    /* d 轴电流对准 + 环形角平均，求出电角度零位 */
-    const uint32_t align_ticks = 4000U;  /* 200 ms 对准阻尼 */
-    const uint32_t sample_ticks = 2000U; /* 100 ms 平均 */
+    const uint32_t align_ticks = 4000U;
+    const uint32_t sample_ticks = 2000U;
 
     if (rotor_raw == NULL || !rotor_raw->valid)
     {
@@ -196,9 +345,11 @@ CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
                                                float ia_a,
                                                float ib_a,
                                                float ic_a,
+                                               float iq_a,
                                                float vbus_v,
                                                const SensorRaw *rotor_raw,
                                                const SensorRaw *output_raw,
+                                               const AxisFeedback *fb,
                                                CommissioningDriveRequest *out_drive,
                                                uint32_t *out_fault_bit)
 {
@@ -215,6 +366,10 @@ CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
     if (runner->active_task == COMM_TASK_IDENTIFY_RL)
     {
         return step_identify_rl(runner, dt_s, ia_a, out_drive, out_fault_bit);
+    }
+    if (runner->active_task == COMM_TASK_IDENTIFY_LOAD)
+    {
+        return step_identify_load(runner, dt_s, iq_a, fb, out_drive, out_fault_bit);
     }
     if (runner->active_task == COMM_TASK_CALIB_ELEC_ZERO)
     {

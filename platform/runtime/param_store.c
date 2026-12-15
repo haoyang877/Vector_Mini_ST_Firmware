@@ -7,7 +7,6 @@
 #include <stddef.h>
 #include <string.h>
 
-/* 辅助宏：把 params.def 里的类型枚举映射到 ParamScalar 联合体初始化器 */
 #define SCALAR_PARAM_TYPE_U32(v) {.u32 = (uint32_t)(v)}
 #define SCALAR_PARAM_TYPE_I32(v) {.i32 = (int32_t)(v)}
 #define SCALAR_PARAM_TYPE_F32(v) {.f32 = (float)(v)}
@@ -60,7 +59,7 @@ static bool validate_value(const ParamMeta *meta, const BoardSpec *board, uint32
     }
     if (meta->type == PARAM_TYPE_I32)
     {
-        if (meta->id == 0x0302U && val.i32 != 1 && val.i32 != -1)
+        if (meta->id == 0x0605U && val.i32 != 1 && val.i32 != -1)
         {
             return false;
         }
@@ -70,7 +69,6 @@ static bool validate_value(const ParamMeta *meta, const BoardSpec *board, uint32
     {
         return false;
     }
-    /* 板级硬件安全硬钳位：任何相电流参数绝不突破 BoardSpec 天花板 */
     if ((meta->flags & PARAM_FLAG_CLAMP_BOARD_CURRENT) != 0U && board != NULL &&
         val.f32 > board->abs_max_phase_current_a)
     {
@@ -94,7 +92,6 @@ static uint32_t compute_user_page_crc(const UserParamPageHeader *hdr, const Para
 {
     UserParamPageHeader zeroed = *hdr;
     zeroed.crc32 = 0U;
-    /* 分段校验：先拷贝页头+KV 或依次计算；本平台单页记录 <= 64 条，栈上安全计算 */
     uint32_t crc = 0xFFFFFFFFU;
     const uint8_t *p = (const uint8_t *)&zeroed;
     for (size_t i = 0U; i < sizeof(zeroed); ++i)
@@ -179,7 +176,6 @@ static bool load_factory_calib_xip(uint8_t axis, SensorCalibView *out_calib)
         return false;
     }
 
-    /* 校验整块标定区 CRC32（头内 crc32 字段置零） */
     FactoryCalibBlobHeader zeroed = hdr;
     zeroed.crc32 = 0U;
     uint32_t crc = 0xFFFFFFFFU;
@@ -206,7 +202,6 @@ static bool load_factory_calib_xip(uint8_t axis, SensorCalibView *out_calib)
         return false;
     }
 
-    /* 绑定 Flash XIP 只读指针（0 字节 RAM 拷贝！） */
     out_calib->elec_zero_q15 = hdr.elec_zero_q15;
     out_calib->direction = hdr.rotor_direction == -1 ? -1 : 1;
     out_calib->calib_flags = hdr.calib_flags;
@@ -260,30 +255,75 @@ const ParamMeta *ParamStore_FindMeta(uint16_t param_id)
     return NULL;
 }
 
-PlatformStatus ParamStore_ExportMotorConfig(const ParamStoreContext *store,
-                                            const BoardSpec *board,
-                                            MotorConfig *out_cfg)
+PlatformStatus ParamStore_ExportModels(const ParamStoreContext *store,
+                                       const BoardSpec *board,
+                                       MotorConfig *out_cfg,
+                                       LoadModel *out_load)
 {
-    if (store == NULL || board == NULL || out_cfg == NULL)
+    if (store == NULL || board == NULL || out_cfg == NULL || out_load == NULL)
     {
         return PLAT_ERR_INVALID_ARG;
     }
     const UserParamRam *r = &store->ram;
-    memset(out_cfg, 0, sizeof(*out_cfg));
 
+    /* 1. 导出 [维5] 独立负载与传动模型 */
+    LoadModel_InitDefault(out_load);
+    out_load->transmission.motion_kind = (LoadMotionKind)r->load_motion_kind;
+    out_load->transmission.trans_ratio_rad_per_unit = r->load_trans_ratio;
+    out_load->transmission.drive_efficiency = r->load_drive_efficiency;
+    out_load->transmission.backdrive_efficiency = r->load_backdrive_efficiency;
+    out_load->transmission.output_direction = (int8_t)r->load_output_direction;
+
+    out_load->dynamics.inertia_eq = r->load_inertia_eq;
+    out_load->dynamics.viscous_damping = r->load_viscous_damping;
+    out_load->dynamics.coulomb_friction = r->load_coulomb_friction;
+    out_load->dynamics.friction_vel_smooth = r->load_friction_smooth_vel;
+    out_load->dynamics.static_bias_effort = r->load_static_bias_effort;
+    out_load->dynamics.gravity_amp_effort = r->load_gravity_amp_effort;
+    out_load->dynamics.gravity_zero_phase = r->load_gravity_zero_phase;
+
+    out_load->notch[0].enabled = (r->load_notch0_freq_hz > 1.0f);
+    out_load->notch[0].center_freq_hz = r->load_notch0_freq_hz;
+    out_load->notch[0].quality_factor = r->load_notch0_q;
+    out_load->notch[0].notch_depth = 0.0f;
+
+    out_load->notch[1].enabled = (r->load_notch1_freq_hz > 1.0f);
+    out_load->notch[1].center_freq_hz = r->load_notch1_freq_hz;
+    out_load->notch[1].quality_factor = r->load_notch1_q;
+    out_load->notch[1].notch_depth = 0.0f;
+
+    out_load->iq_lpf.enabled = (r->load_iq_lpf_hz > 1.0f);
+    out_load->iq_lpf.center_freq_hz = r->load_iq_lpf_hz;
+    out_load->iq_lpf.quality_factor = 0.70710678f;
+
+    out_load->protection.dob_bandwidth_hz = r->load_dob_bandwidth_hz;
+    out_load->protection.dob_comp_gain = r->load_dob_comp_gain;
+    out_load->protection.max_output_effort = r->load_max_output_effort;
+    out_load->protection.collision_effort_thr = r->load_collision_effort_thr;
+    out_load->protection.collision_hold_ms = (uint16_t)r->load_collision_hold_ms;
+    out_load->protection.stall_effort_thr = r->load_stall_effort_thr;
+    out_load->protection.stall_vel_thr = r->load_stall_vel_thr;
+    out_load->protection.stall_hold_ms = (uint16_t)r->load_stall_hold_ms;
+
+    PlatformStatus load_st = LoadModel_Validate(out_load);
+    if (load_st != PLAT_OK)
+    {
+        return load_st;
+    }
+
+    /* 2. 导出 [维3] 电机本体模型（电磁 + 热 + 整定 + 应用包络） */
+    memset(out_cfg, 0, sizeof(*out_cfg));
     out_cfg->electrical.pole_pairs = (uint8_t)r->motor_pole_pairs;
     out_cfg->electrical.rs_ohm = r->motor_rs_ohm;
     out_cfg->electrical.ld_h = r->motor_ld_h;
     out_cfg->electrical.lq_h = r->motor_lq_h;
     out_cfg->electrical.flux_wb = r->motor_flux_wb;
 
-    out_cfg->mechanics.gear_ratio = r->gear_ratio;
-    out_cfg->mechanics.output_direction = (int8_t)r->output_direction;
-    out_cfg->mechanics.rated_current_a = r->rated_current_a;
-    out_cfg->mechanics.peak_current_a = r->peak_current_a;
-    out_cfg->mechanics.thermal_tau_s = r->thermal_tau_s;
-    out_cfg->mechanics.motor_temp_warn_c = r->motor_temp_warn_c;
-    out_cfg->mechanics.motor_temp_fault_c = r->motor_temp_fault_c;
+    out_cfg->thermal.rated_current_a = r->rated_current_a;
+    out_cfg->thermal.peak_current_a = r->peak_current_a;
+    out_cfg->thermal.thermal_tau_s = r->thermal_tau_s;
+    out_cfg->thermal.motor_temp_warn_c = r->motor_temp_warn_c;
+    out_cfg->thermal.motor_temp_fault_c = r->motor_temp_fault_c;
 
     out_cfg->tuning.current_bandwidth_hz = r->current_bandwidth_hz;
     out_cfg->tuning.id_kp = r->id_kp;
@@ -292,26 +332,31 @@ PlatformStatus ParamStore_ExportMotorConfig(const ParamStoreContext *store,
     out_cfg->tuning.iq_ki = r->iq_ki;
     out_cfg->tuning.speed_kp = r->speed_kp;
     out_cfg->tuning.speed_ki = r->speed_ki;
-    out_cfg->tuning.speed_ff_gain_a_per_rad_s2 = r->speed_ff_gain;
     out_cfg->tuning.pos_kp = r->pos_kp;
     out_cfg->tuning.pos_kd = r->pos_kd;
     out_cfg->tuning.mit_kp_max = r->mit_kp_max;
     out_cfg->tuning.mit_kd_max = r->mit_kd_max;
-    out_cfg->tuning.mit_tau_max_nm = r->mit_tau_max_nm;
+    out_cfg->tuning.mit_effort_max = r->mit_effort_max;
     out_cfg->tuning.observer_gamma = r->observer_gamma;
     out_cfg->tuning.sensorless_align_current_a = fminf(2.0f, r->current_limit_a);
     out_cfg->tuning.sensorless_open_current_a = fminf(1.5f, r->current_limit_a);
     out_cfg->tuning.sensorless_handoff_speed_rad_s = 12.0f;
 
     out_cfg->limits.pos_limit_enabled = (r->pos_limit_enabled != 0U);
-    out_cfg->limits.pos_min_rad = r->pos_min_rad;
-    out_cfg->limits.pos_max_rad = r->pos_max_rad;
-    out_cfg->limits.max_speed_rad_s = r->max_speed_rad_s;
-    out_cfg->limits.max_accel_rad_s2 = r->max_accel_rad_s2;
-    out_cfg->limits.max_jerk_rad_s3 = r->max_jerk_rad_s3;
+    out_cfg->limits.pos_min = r->pos_min;
+    out_cfg->limits.pos_max = r->pos_max;
+    out_cfg->limits.max_speed = r->max_speed;
+    out_cfg->limits.max_accel = r->max_accel;
+    out_cfg->limits.max_jerk = r->max_jerk;
     out_cfg->limits.current_limit_a = r->current_limit_a;
 
-    return MotorModel_ResolveAndClamp(out_cfg, board->abs_max_phase_current_a);
+    /* 3. 计算减速机/结构极限出力折算到电机侧的最大相电流，执行 Board × Motor × Load 三重硬钳位 */
+    float kt_est = 1.5f * (float)r->motor_pole_pairs * r->motor_flux_wb;
+    float max_load_tau_nm = LoadModel_MaxMotorTorqueNm(out_load);
+    float max_load_motor_i_a =
+        (isfinite(max_load_tau_nm) && kt_est > 1e-6f) ? (max_load_tau_nm / kt_est) : INFINITY;
+
+    return MotorModel_ResolveAndClamp(out_cfg, board->abs_max_phase_current_a, max_load_motor_i_a);
 }
 
 PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
@@ -319,27 +364,23 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
                                   const BoardSpec *board,
                                   MotorPresetApplyFn preset_fn,
                                   MotorConfig *out_cfg,
+                                  LoadModel *out_load,
                                   SensorCalibView *out_calib)
 {
-    if (store == NULL || board == NULL || out_cfg == NULL || out_calib == NULL)
+    if (store == NULL || board == NULL || out_cfg == NULL || out_load == NULL || out_calib == NULL)
     {
         return PLAT_ERR_INVALID_ARG;
     }
     memset(store, 0, sizeof(*store));
 
-    /* Level 1: 平台兜底安全默认值 */
     apply_platform_defaults(&store->ram);
-
-    /* Level 2: 产品预设（若提供默认模板 0） */
     if (preset_fn != NULL)
     {
         (void)preset_fn(store->ram.motor_preset_id, &store->ram);
     }
 
-    /* Level 3a: Page A 出厂标定区（Flash XIP 原地只读） */
     store->factory_calib_valid = load_factory_calib_xip(axis, out_calib);
 
-    /* Level 3b: Page B1/B2 用户 TLV 双页挑选有效且 sequence 更大的一页 */
     const McuFlashLayout *layout = Mcu_FlashGetLayout();
     UserParamPageHeader hdr_a;
     UserParamPageHeader hdr_b;
@@ -372,7 +413,6 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
         store->active_page_addr = chosen_addr;
         store->active_sequence = chosen_hdr->sequence;
 
-        /* 先识别 preset_id（如有），再按 TLV 逐项覆盖，未知/废弃 ID 自动忽略 */
         for (uint16_t i = 0U; i < chosen_hdr->record_count; ++i)
         {
             if (chosen_rec[i].id == 0x0104U && preset_fn != NULL)
@@ -386,7 +426,7 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
             const ParamMeta *meta = ParamStore_FindMeta(chosen_rec[i].id);
             if (meta == NULL || meta->type != chosen_rec[i].type)
             {
-                continue; /* 废弃或旧版本不兼容条目静默跳过 */
+                continue;
             }
             uint32_t bits = chosen_rec[i].raw_bits;
             if (validate_value(meta, board, &bits))
@@ -396,8 +436,7 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
         }
     }
 
-    /* Level 4 硬安检门：全量导出并经板级安全硬钳位 */
-    return ParamStore_ExportMotorConfig(store, board, out_cfg);
+    return ParamStore_ExportModels(store, board, out_cfg, out_load);
 }
 
 PlatformStatus ParamStore_Read(const ParamStoreContext *store,
@@ -470,13 +509,12 @@ PlatformStatus ParamStore_SaveUser(ParamStoreContext *store, uint8_t axis)
         return PLAT_ERR_INVALID_ARG;
     }
     const McuFlashLayout *layout = Mcu_FlashGetLayout();
-    /* A/B 双页交替：始终擦写非当前活动页，任意时刻断电仍保留上一份完整 CRC 页 */
     uint32_t target_addr = (store->active_page_addr == layout->user_page_a_addr)
                                ? layout->user_page_b_addr
                                : layout->user_page_a_addr;
     size_t count = ParamStore_Count();
     size_t total_bytes = sizeof(UserParamPageHeader) + count * sizeof(ParamKvRecord);
-    if (total_bytes > layout->user_page_bytes || count > 64U)
+    if (total_bytes > layout->user_page_bytes || count > 128U)
     {
         return PLAT_ERR_OUT_OF_RANGE;
     }
@@ -484,7 +522,7 @@ PlatformStatus ParamStore_SaveUser(ParamStoreContext *store, uint8_t axis)
     struct
     {
         UserParamPageHeader hdr;
-        ParamKvRecord records[64];
+        ParamKvRecord records[128];
     } page_buf;
     memset(&page_buf, 0, sizeof(page_buf));
 
@@ -513,7 +551,6 @@ PlatformStatus ParamStore_SaveUser(ParamStoreContext *store, uint8_t axis)
         return st;
     }
 
-    /* 回读校验新页 CRC 确认落盘完整，再切换活动页指针 */
     UserParamPageHeader verify_hdr;
     const ParamKvRecord *verify_rec = NULL;
     if (!validate_user_page(target_addr, layout->user_page_bytes, &verify_hdr, &verify_rec))
@@ -529,9 +566,10 @@ PlatformStatus ParamStore_SaveUser(ParamStoreContext *store, uint8_t axis)
 PlatformStatus ParamStore_RestoreDefaults(ParamStoreContext *store,
                                           const BoardSpec *board,
                                           MotorPresetApplyFn preset_fn,
-                                          MotorConfig *out_cfg)
+                                          MotorConfig *out_cfg,
+                                          LoadModel *out_load)
 {
-    if (store == NULL || board == NULL || out_cfg == NULL)
+    if (store == NULL || board == NULL || out_cfg == NULL || out_load == NULL)
     {
         return PLAT_ERR_INVALID_ARG;
     }
@@ -544,8 +582,7 @@ PlatformStatus ParamStore_RestoreDefaults(ParamStoreContext *store,
     {
         (void)preset_fn(preserved_preset, &store->ram);
     }
-    /* 绝不触碰 Page A 出厂标定区 */
-    return ParamStore_ExportMotorConfig(store, board, out_cfg);
+    return ParamStore_ExportModels(store, board, out_cfg, out_load);
 }
 
 PlatformStatus ParamStore_SaveFactoryCalib(ParamStoreContext *store,

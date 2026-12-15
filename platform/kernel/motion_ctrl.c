@@ -8,80 +8,61 @@
 #define CFG_ENABLE_MIT_MODE 1
 #endif
 
-static float joint_torque_to_motor_iq_a(const MotorConfig *cfg, float joint_torque_nm)
-{
-    float kt = cfg->electrical.torque_constant_nm_per_a;
-    float ratio = cfg->mechanics.gear_ratio;
-    float dir = (float)cfg->mechanics.output_direction;
-    if (kt <= 1e-6f || ratio <= 1e-6f)
-    {
-        return 0.0f;
-    }
-    return (joint_torque_nm * dir) / (kt * ratio);
-}
+#ifndef CFG_ENABLE_LOAD_NOTCH
+#define CFG_ENABLE_LOAD_NOTCH 1
+#endif
 
-static float otg_stop_pos_after_step(float pos_rad,
-                                     float vel_rad_s,
-                                     float acc_rad_s2,
-                                     float next_acc_rad_s2,
-                                     float dt_s,
-                                     float max_accel_rad_s2,
-                                     float max_jerk_rad_s3)
+static float otg_stop_pos_after_step(
+    float pos, float vel, float acc, float next_acc, float dt_s, float max_accel, float max_jerk)
 {
-    float v1 = vel_rad_s + 0.5f * (acc_rad_s2 + next_acc_rad_s2) * dt_s;
-    float p1 = pos_rad + vel_rad_s * dt_s +
-               ((1.0f / 3.0f) * acc_rad_s2 + (1.0f / 6.0f) * next_acc_rad_s2) * dt_s * dt_s;
-    float t0 = fabsf(next_acc_rad_s2) / max_jerk_rad_s3;
-    float v0 = v1 + 0.5f * next_acc_rad_s2 * t0;
-    float dp0 = v1 * t0 + (1.0f / 3.0f) * next_acc_rad_s2 * t0 * t0;
+    float v1 = vel + 0.5f * (acc + next_acc) * dt_s;
+    float p1 = pos + vel * dt_s + ((1.0f / 3.0f) * acc + (1.0f / 6.0f) * next_acc) * dt_s * dt_s;
+    float t0 = fabsf(next_acc) / max_jerk;
+    float v0 = v1 + 0.5f * next_acc * t0;
+    float dp0 = v1 * t0 + (1.0f / 3.0f) * next_acc * t0 * t0;
     float s = fabsf(v0);
-    float tb = s * max_jerk_rad_s3 <= max_accel_rad_s2 * max_accel_rad_s2
-                   ? 2.0f * sqrtf(s / max_jerk_rad_s3)
-                   : s / max_accel_rad_s2 + max_accel_rad_s2 / max_jerk_rad_s3;
+    float tb = s * max_jerk <= max_accel * max_accel ? 2.0f * sqrtf(s / max_jerk)
+                                                     : s / max_accel + max_accel / max_jerk;
     return p1 + dp0 + 0.5f * v0 * tb;
 }
 
 static void step_position_otg(MotionKernelState *motion,
-                              float target_pos_rad,
-                              float max_speed_rad_s,
-                              float max_accel_rad_s2,
-                              float max_jerk_rad_s3,
+                              float target_pos,
+                              float max_speed,
+                              float max_accel,
+                              float max_jerk,
                               float dt_s)
 {
-    float pos = motion->otg_pos_rad;
-    float vel = motion->otg_vel_rad_s;
-    float acc = motion->otg_acc_rad_s2;
-    float da = max_jerk_rad_s3 * dt_s;
+    float pos = motion->otg_pos;
+    float vel = motion->otg_vel;
+    float acc = motion->otg_acc;
+    float da = max_jerk * dt_s;
 
-    if (fabsf(target_pos_rad - pos) <= fmaxf(4.0f * da * dt_s * dt_s, 1e-5f) &&
+    if (fabsf(target_pos - pos) <= fmaxf(4.0f * da * dt_s * dt_s, 1e-5f) &&
         fabsf(vel) <= da * dt_s + 1e-4f && fabsf(acc) <= da)
     {
-        motion->otg_pos_rad = target_pos_rad;
-        motion->otg_vel_rad_s = 0.0f;
-        motion->otg_acc_rad_s2 = 0.0f;
-        motion->otg_target_rad = target_pos_rad;
+        motion->otg_pos = target_pos;
+        motion->otg_vel = 0.0f;
+        motion->otg_acc = 0.0f;
+        motion->otg_target = target_pos;
         return;
     }
 
-    /* 计算本拍同时满足加加速度、加速度与速度上限的可行加速度区间 [a_lo, a_hi] */
-    float a_min = fmaxf(-max_accel_rad_s2, acc - da);
-    float a_max = fminf(max_accel_rad_s2, acc + da);
-    float margin_hi = max_speed_rad_s - vel - 0.5f * acc * dt_s;
-    float margin_lo = max_speed_rad_s + vel + 0.5f * acc * dt_s;
+    float a_min = fmaxf(-max_accel, acc - da);
+    float a_max = fminf(max_accel, acc + da);
+    float margin_hi = max_speed - vel - 0.5f * acc * dt_s;
+    float margin_lo = max_speed + vel + 0.5f * acc * dt_s;
     float lim_hi = margin_hi <= 0.0f ? (2.0f * margin_hi / dt_s)
-                                     : (sqrtf(2.0f * max_jerk_rad_s3 * margin_hi) - 0.5f * da);
+                                     : (sqrtf(2.0f * max_jerk * margin_hi) - 0.5f * da);
     float lim_lo = margin_lo <= 0.0f ? (2.0f * margin_lo / dt_s)
-                                     : (sqrtf(2.0f * max_jerk_rad_s3 * margin_lo) - 0.5f * da);
+                                     : (sqrtf(2.0f * max_jerk * margin_lo) - 0.5f * da);
     float a_hi = MathFast_Clamp(lim_hi, a_min, a_max);
     float a_lo = MathFast_Clamp(-lim_lo, a_min, a_hi);
 
-    /* 精确制动终点预测：端值优先，仅在切换区间 10 次二分，零超调且 O(1) */
     float next_acc = a_hi;
-    if (otg_stop_pos_after_step(pos, vel, acc, a_hi, dt_s, max_accel_rad_s2, max_jerk_rad_s3) >=
-        target_pos_rad)
+    if (otg_stop_pos_after_step(pos, vel, acc, a_hi, dt_s, max_accel, max_jerk) >= target_pos)
     {
-        if (otg_stop_pos_after_step(pos, vel, acc, a_lo, dt_s, max_accel_rad_s2, max_jerk_rad_s3) >
-            target_pos_rad)
+        if (otg_stop_pos_after_step(pos, vel, acc, a_lo, dt_s, max_accel, max_jerk) > target_pos)
         {
             next_acc = a_lo;
         }
@@ -92,9 +73,8 @@ static void step_position_otg(MotionKernelState *motion,
             for (unsigned iter = 0U; iter < 10U; ++iter)
             {
                 float mid = 0.5f * (lo + hi);
-                if (otg_stop_pos_after_step(
-                        pos, vel, acc, mid, dt_s, max_accel_rad_s2, max_jerk_rad_s3) <
-                    target_pos_rad)
+                if (otg_stop_pos_after_step(pos, vel, acc, mid, dt_s, max_accel, max_jerk) <
+                    target_pos)
                 {
                     lo = mid;
                 }
@@ -107,95 +87,123 @@ static void step_position_otg(MotionKernelState *motion,
         }
     }
 
-    float next_vel =
-        MathFast_Clamp(vel + 0.5f * (acc + next_acc) * dt_s, -max_speed_rad_s, max_speed_rad_s);
-    motion->otg_pos_rad =
+    float next_vel = MathFast_Clamp(vel + 0.5f * (acc + next_acc) * dt_s, -max_speed, max_speed);
+    motion->otg_pos =
         pos + vel * dt_s + ((1.0f / 3.0f) * acc + (1.0f / 6.0f) * next_acc) * dt_s * dt_s;
-    motion->otg_vel_rad_s = next_vel;
-    motion->otg_acc_rad_s2 = next_acc;
-    motion->otg_target_rad = target_pos_rad;
+    motion->otg_vel = next_vel;
+    motion->otg_acc = next_acc;
+    motion->otg_target = target_pos;
 }
 
-static float run_speed_pi(MotionKernelState *motion,
-                          const MotorConfig *cfg,
-                          float speed_ref_rad_s,
-                          float speed_fb_rad_s,
-                          float torque_ff_nm,
-                          float dt_s,
-                          float current_limit_a)
+static float run_speed_pi_effort(MotionKernelState *motion,
+                                 const MotorConfig *cfg,
+                                 const LoadModel *load,
+                                 float pos_fb,
+                                 float speed_ref,
+                                 float ref_accel,
+                                 bool ramp_speed,
+                                 float speed_fb,
+                                 float ext_ff_effort,
+                                 float dob_comp_effort,
+                                 float dt_s,
+                                 float max_output_effort)
 {
-    float dir = (float)cfg->mechanics.output_direction;
-    float max_accel = cfg->limits.max_accel_rad_s2;
-    float accel_step = max_accel * dt_s;
-
-    motion->speed_ramped_rad_s = MathFast_Clamp(speed_ref_rad_s,
-                                                motion->speed_ramped_rad_s - accel_step,
-                                                motion->speed_ramped_rad_s + accel_step);
-
-    float ref_accel = (motion->speed_ramped_rad_s - motion->prev_speed_ref_rad_s) / dt_s;
-    motion->prev_speed_ref_rad_s = motion->speed_ramped_rad_s;
-
-    float err_rad_s = motion->speed_ramped_rad_s - speed_fb_rad_s;
-    float ff_a = cfg->tuning.speed_ff_gain_a_per_rad_s2 * ref_accel * dir +
-                 joint_torque_to_motor_iq_a(cfg, torque_ff_nm);
-
-    /* 将关节角速度误差按方向映射到电机轴 Iq 参考 */
-    float p_term_a = cfg->tuning.speed_kp * err_rad_s * dir;
-    float raw_iq_a = p_term_a + motion->speed_integral_a + ff_a;
-    float clamped_iq_a = MathFast_Clamp(raw_iq_a, -current_limit_a, current_limit_a);
-
-    if (fabsf(raw_iq_a - clamped_iq_a) < 1e-6f || (raw_iq_a * err_rad_s * dir < 0.0f))
+    if (ramp_speed)
     {
-        motion->speed_integral_a =
-            MathFast_Clamp(motion->speed_integral_a + cfg->tuning.speed_ki * err_rad_s * dir * dt_s,
-                           -current_limit_a,
-                           current_limit_a);
+        float accel_step = cfg->limits.max_accel * dt_s;
+        motion->speed_ramped = MathFast_Clamp(
+            speed_ref, motion->speed_ramped - accel_step, motion->speed_ramped + accel_step);
+        ref_accel = (motion->speed_ramped - motion->prev_speed_ref) / dt_s;
     }
-    return clamped_iq_a;
+    else
+    {
+        motion->speed_ramped = speed_ref;
+    }
+    motion->prev_speed_ref = motion->speed_ramped;
+
+    float err = motion->speed_ramped - speed_fb;
+    /* 物理负载动力学前馈 + 外部前馈（如上位机多连杆重力）+ DOB 未建模扰动残差抵消 */
+    float ff_effort =
+        LoadModel_ComputeFeedforwardEffort(load, pos_fb, motion->speed_ramped, ref_accel) +
+        ext_ff_effort + dob_comp_effort;
+
+    float p_effort = cfg->tuning.speed_kp * err;
+    float raw_effort = p_effort + motion->speed_integral_effort + ff_effort;
+    float clamped = MathFast_Clamp(raw_effort, -max_output_effort, max_output_effort);
+
+    if (fabsf(raw_effort - clamped) < 1e-6f || (raw_effort * err < 0.0f))
+    {
+        motion->speed_integral_effort =
+            MathFast_Clamp(motion->speed_integral_effort + cfg->tuning.speed_ki * err * dt_s,
+                           -max_output_effort,
+                           max_output_effort);
+    }
+    return clamped;
 }
 
-void MotionCtrl_Reset(MotionKernelState *motion,
-                      float current_joint_pos_rad,
-                      float current_joint_vel_rad_s)
+void MotionCtrl_Reset(MotionKernelState *motion, float current_pos, float current_vel)
 {
     memset(motion, 0, sizeof(*motion));
-    motion->speed_ramped_rad_s = current_joint_vel_rad_s;
-    motion->prev_speed_ref_rad_s = current_joint_vel_rad_s;
-    motion->otg_pos_rad = current_joint_pos_rad;
-    motion->otg_vel_rad_s = current_joint_vel_rad_s;
-    motion->otg_target_rad = current_joint_pos_rad;
+    motion->speed_ramped = current_vel;
+    motion->prev_speed_ref = current_vel;
+    motion->otg_pos = current_pos;
+    motion->otg_vel = current_vel;
+    motion->otg_target = current_pos;
     motion->otg_initialized = true;
 }
 
 float MotionCtrl_StepOuter(MotionKernelState *motion,
+                           LoadFilterBank *filters,
                            const MotorConfig *cfg,
+                           const LoadModel *load,
                            const AxisCommand *target,
                            const AxisFeedback *fb,
+                           float dob_comp_effort,
                            float dt_s,
                            float effective_current_limit_a)
 {
     float i_lim_a = MathFast_Clamp(effective_current_limit_a, 0.0f, cfg->limits.current_limit_a);
+    float kt = cfg->electrical.torque_constant_nm_per_a;
+    if (kt <= 1e-6f)
+    {
+        return 0.0f;
+    }
 
+    /* 计算当前输出端允许的广义出力上限（同时受电机电流上限与减速机结构红线双重约束） */
+    float max_effort_from_i = i_lim_a * kt * load->transmission.trans_ratio_rad_per_unit *
+                              load->transmission.drive_efficiency;
+    float max_out_effort = max_effort_from_i;
+    if (load->protection.max_output_effort > 0.0f &&
+        load->protection.max_output_effort < max_out_effort)
+    {
+        max_out_effort = load->protection.max_output_effort;
+    }
+
+    float effort_cmd = 0.0f;
     switch (target->mode)
     {
     case CTRL_MODE_TORQUE:
-    {
-        float iq_a = joint_torque_to_motor_iq_a(cfg, target->payload.torque.torque_nm);
-        return MathFast_Clamp(iq_a, -i_lim_a, i_lim_a);
-    }
+        effort_cmd =
+            MathFast_Clamp(target->payload.torque.torque_nm, -max_out_effort, max_out_effort);
+        break;
 
     case CTRL_MODE_SPEED:
     {
-        float spd_ref = MathFast_Clamp(target->payload.speed.speed_rad_s,
-                                       -cfg->limits.max_speed_rad_s,
-                                       cfg->limits.max_speed_rad_s);
-        return run_speed_pi(motion,
-                            cfg,
-                            spd_ref,
-                            fb->joint_vel_rad_s,
-                            target->payload.speed.torque_ff_nm,
-                            dt_s,
-                            i_lim_a);
+        float spd_ref = MathFast_Clamp(
+            target->payload.speed.speed_rad_s, -cfg->limits.max_speed, cfg->limits.max_speed);
+        effort_cmd = run_speed_pi_effort(motion,
+                                         cfg,
+                                         load,
+                                         fb->joint_pos_rad,
+                                         spd_ref,
+                                         0.0f,
+                                         true,
+                                         fb->joint_vel_rad_s,
+                                         target->payload.speed.torque_ff_nm,
+                                         dob_comp_effort,
+                                         dt_s,
+                                         max_out_effort);
+        break;
     }
 
     case CTRL_MODE_POSITION_OTG:
@@ -207,30 +215,36 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
         float pos_target = target->payload.position.pos_rad;
         if (cfg->limits.pos_limit_enabled)
         {
-            pos_target =
-                MathFast_Clamp(pos_target, cfg->limits.pos_min_rad, cfg->limits.pos_max_rad);
+            pos_target = MathFast_Clamp(pos_target, cfg->limits.pos_min, cfg->limits.pos_max);
         }
-        float max_spd = cfg->limits.max_speed_rad_s;
+        float max_spd = cfg->limits.max_speed;
         if (isfinite(target->payload.position.max_speed_rad_s) &&
             target->payload.position.max_speed_rad_s > 0.0f)
         {
             max_spd = fminf(max_spd, target->payload.position.max_speed_rad_s);
         }
-        step_position_otg(motion,
-                          pos_target,
-                          max_spd,
-                          cfg->limits.max_accel_rad_s2,
-                          cfg->limits.max_jerk_rad_s3,
-                          dt_s);
+        step_position_otg(
+            motion, pos_target, max_spd, cfg->limits.max_accel, cfg->limits.max_jerk, dt_s);
 
-        float pos_err = motion->otg_pos_rad - fb->joint_pos_rad;
-        float vel_err = motion->otg_vel_rad_s - fb->joint_vel_rad_s;
-        float speed_cmd = MathFast_Clamp(motion->otg_vel_rad_s + cfg->tuning.pos_kp * pos_err +
+        float pos_err = motion->otg_pos - fb->joint_pos_rad;
+        float vel_err = motion->otg_vel - fb->joint_vel_rad_s;
+        float speed_cmd = MathFast_Clamp(motion->otg_vel + cfg->tuning.pos_kp * pos_err +
                                              cfg->tuning.pos_kd * vel_err,
-                                         -cfg->limits.max_speed_rad_s,
-                                         cfg->limits.max_speed_rad_s);
-        motion->speed_ramped_rad_s = speed_cmd;
-        return run_speed_pi(motion, cfg, speed_cmd, fb->joint_vel_rad_s, 0.0f, dt_s, i_lim_a);
+                                         -cfg->limits.max_speed,
+                                         cfg->limits.max_speed);
+        effort_cmd = run_speed_pi_effort(motion,
+                                         cfg,
+                                         load,
+                                         fb->joint_pos_rad,
+                                         speed_cmd,
+                                         motion->otg_acc,
+                                         false,
+                                         fb->joint_vel_rad_s,
+                                         0.0f,
+                                         dob_comp_effort,
+                                         dt_s,
+                                         max_out_effort);
+        break;
     }
 
     case CTRL_MODE_SYNC_POSITION:
@@ -238,15 +252,25 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
         float pos_target = target->payload.position.pos_rad;
         if (cfg->limits.pos_limit_enabled)
         {
-            pos_target =
-                MathFast_Clamp(pos_target, cfg->limits.pos_min_rad, cfg->limits.pos_max_rad);
+            pos_target = MathFast_Clamp(pos_target, cfg->limits.pos_min, cfg->limits.pos_max);
         }
         float speed_cmd = MathFast_Clamp(cfg->tuning.pos_kp * (pos_target - fb->joint_pos_rad) -
                                              cfg->tuning.pos_kd * fb->joint_vel_rad_s,
-                                         -cfg->limits.max_speed_rad_s,
-                                         cfg->limits.max_speed_rad_s);
-        motion->speed_ramped_rad_s = speed_cmd;
-        return run_speed_pi(motion, cfg, speed_cmd, fb->joint_vel_rad_s, 0.0f, dt_s, i_lim_a);
+                                         -cfg->limits.max_speed,
+                                         cfg->limits.max_speed);
+        effort_cmd = run_speed_pi_effort(motion,
+                                         cfg,
+                                         load,
+                                         fb->joint_pos_rad,
+                                         speed_cmd,
+                                         0.0f,
+                                         false,
+                                         fb->joint_vel_rad_s,
+                                         0.0f,
+                                         dob_comp_effort,
+                                         dt_s,
+                                         max_out_effort);
+        break;
     }
 
 #if CFG_ENABLE_MIT_MODE
@@ -255,22 +279,39 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
         float pos_ref = target->payload.mit.pos_rad;
         if (cfg->limits.pos_limit_enabled)
         {
-            pos_ref = MathFast_Clamp(pos_ref, cfg->limits.pos_min_rad, cfg->limits.pos_max_rad);
+            pos_ref = MathFast_Clamp(pos_ref, cfg->limits.pos_min, cfg->limits.pos_max);
         }
         float kp = MathFast_Clamp(target->payload.mit.kp, 0.0f, cfg->tuning.mit_kp_max);
         float kd = MathFast_Clamp(target->payload.mit.kd, 0.0f, cfg->tuning.mit_kd_max);
-        float tau_ff = MathFast_Clamp(target->payload.mit.torque_ff_nm,
-                                      -cfg->tuning.mit_tau_max_nm,
-                                      cfg->tuning.mit_tau_max_nm);
-        float tau_nm = kp * (pos_ref - fb->joint_pos_rad) +
-                       kd * (target->payload.mit.vel_rad_s - fb->joint_vel_rad_s) + tau_ff;
-        tau_nm = MathFast_Clamp(tau_nm, -cfg->tuning.mit_tau_max_nm, cfg->tuning.mit_tau_max_nm);
-        float iq_a = joint_torque_to_motor_iq_a(cfg, tau_nm);
-        return MathFast_Clamp(iq_a, -i_lim_a, i_lim_a);
+        float eff_ff = MathFast_Clamp(target->payload.mit.torque_ff_nm,
+                                      -cfg->tuning.mit_effort_max,
+                                      cfg->tuning.mit_effort_max);
+        float load_ff = LoadModel_ComputeFeedforwardEffort(
+            load, fb->joint_pos_rad, target->payload.mit.vel_rad_s, 0.0f);
+        float total = kp * (pos_ref - fb->joint_pos_rad) +
+                      kd * (target->payload.mit.vel_rad_s - fb->joint_vel_rad_s) + eff_ff +
+                      load_ff + dob_comp_effort;
+        effort_cmd = MathFast_Clamp(total,
+                                    -fminf(cfg->tuning.mit_effort_max, max_out_effort),
+                                    fminf(cfg->tuning.mit_effort_max, max_out_effort));
+        break;
     }
 #endif
 
     default:
         return 0.0f;
     }
+
+    /* 广义传动逆变换（区分正驱/反驱效率） → 电机轴 Iq → Biquad 陷波/低通滤波 → 最终电流硬钳位 */
+    float motor_tau_nm = LoadModel_OutputEffortToMotorTorque(load, effort_cmd, fb->joint_vel_rad_s);
+    float iq_raw_a = motor_tau_nm / kt;
+#if CFG_ENABLE_LOAD_NOTCH
+    if (filters != NULL)
+    {
+        iq_raw_a = LoadFilterBank_Step(filters, iq_raw_a);
+    }
+#else
+    (void)filters;
+#endif
+    return MathFast_Clamp(iq_raw_a, -i_lim_a, i_lim_a);
 }

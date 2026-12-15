@@ -1,4 +1,4 @@
-# 产品装配清单：双轴通用机器人驱动验证（一板两轴 + MIT 协议 + 自辨识 + 双编融合）
+# 产品装配清单：双轴 5D 全功能通用驱动验证（一板两轴 + MIT 协议 + Notch/DOB/碰撞/ID_LOAD + 双编融合）
 name: dual_axis_mit_sim
 mcu: sim_host
 board: yg_esc_v1
@@ -18,6 +18,8 @@ features:
   mit_mode: true
   field_weakening: true
   deadtime_comp: true
+  load_notch: true
+  load_dob: true
   commissioning: true
   factory_test_in_app: false
 

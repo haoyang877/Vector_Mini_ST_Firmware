@@ -224,7 +224,7 @@ FaultSeverity Safety_GetSeverity(uint32_t fault_bits)
     const uint32_t hard_kill_mask = FAULT_BIT_HW_OVERCURRENT | FAULT_BIT_SW_OVERCURRENT |
                                     FAULT_BIT_OVERVOLTAGE | FAULT_BIT_UNDERVOLTAGE |
                                     FAULT_BIT_MOSFET_OVERTEMP | FAULT_BIT_GATE_DRIVER |
-                                    FAULT_BIT_ROTOR_SENSOR;
+                                    FAULT_BIT_ROTOR_SENSOR | FAULT_BIT_LOAD_COLLISION;
     if ((fault_bits & hard_kill_mask) != 0U)
     {
         return FAULT_SEV_HARD_KILL;

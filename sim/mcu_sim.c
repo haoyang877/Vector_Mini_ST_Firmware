@@ -177,7 +177,19 @@ void SimMcu_StepPhysics(uint8_t axis, float dt_s)
 
         float iq_a = -p->i_alpha_a * sin_e + p->i_beta_a * cos_e;
         float torque_em = 1.5f * (float)p->pole_pairs * p->flux_wb * iq_a;
-        float acc = (torque_em - p->damping_nm_s_per_rad * p->rotor_vel_rad_s - p->load_torque_nm) /
+        if (p->mechanical_jam)
+        {
+            p->rotor_vel_rad_s = 0.0f;
+            continue;
+        }
+        float fric_tau = 0.0f;
+        if (p->coulomb_friction_nm > 0.0f)
+        {
+            fric_tau =
+                p->coulomb_friction_nm * (p->rotor_vel_rad_s / (fabsf(p->rotor_vel_rad_s) + 0.05f));
+        }
+        float acc = (torque_em - p->damping_nm_s_per_rad * p->rotor_vel_rad_s - fric_tau -
+                     p->load_torque_nm) /
                     p->inertia_kg_m2;
         p->rotor_vel_rad_s += acc * sub_dt;
         p->rotor_angle_rad += p->rotor_vel_rad_s * sub_dt;

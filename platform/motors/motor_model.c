@@ -8,7 +8,9 @@ static bool is_positive_finite(float value)
     return isfinite(value) && value > 0.0f;
 }
 
-PlatformStatus MotorModel_ResolveAndClamp(MotorConfig *cfg, float abs_max_board_current_a)
+PlatformStatus MotorModel_ResolveAndClamp(MotorConfig *cfg,
+                                          float abs_max_board_current_a,
+                                          float max_load_motor_current_a)
 {
     if (cfg == NULL || !is_positive_finite(abs_max_board_current_a))
     {
@@ -16,14 +18,13 @@ PlatformStatus MotorModel_ResolveAndClamp(MotorConfig *cfg, float abs_max_board_
     }
 
     MotorElectrical *elec = &cfg->electrical;
-    MotorMechanics *mech = &cfg->mechanics;
+    MotorThermal *th = &cfg->thermal;
     MotorTuning *tune = &cfg->tuning;
     ApplicationLimits *lim = &cfg->limits;
 
     if (elec->pole_pairs == 0U || !is_positive_finite(elec->rs_ohm) ||
         !is_positive_finite(elec->ld_h) || !is_positive_finite(elec->lq_h) ||
-        !is_positive_finite(elec->flux_wb) || !is_positive_finite(mech->gear_ratio) ||
-        (mech->output_direction != 1 && mech->output_direction != -1))
+        !is_positive_finite(elec->flux_wb))
     {
         elec->identified_valid = false;
         return PLAT_ERR_OUT_OF_RANGE;
@@ -43,26 +44,34 @@ PlatformStatus MotorModel_ResolveAndClamp(MotorConfig *cfg, float abs_max_board_
         tune->iq_ki = elec->rs_ohm * omega_c_rad_s;
     }
 
-    /* 硬件安全硬钳位：任何电机/用户电流参数不得突破功率板天花板 */
-    if (!is_positive_finite(mech->peak_current_a) || mech->peak_current_a > abs_max_board_current_a)
+    /* 三重硬件安全硬钳位：Board 功率板红线 × Motor 电机峰值 × Load 减速机/结构上限 */
+    if (!is_positive_finite(th->peak_current_a) || th->peak_current_a > abs_max_board_current_a)
     {
-        mech->peak_current_a = abs_max_board_current_a;
+        th->peak_current_a = abs_max_board_current_a;
     }
-    if (!is_positive_finite(mech->rated_current_a) || mech->rated_current_a > mech->peak_current_a)
+    if (!is_positive_finite(th->rated_current_a) || th->rated_current_a > th->peak_current_a)
     {
-        mech->rated_current_a = mech->peak_current_a;
-    }
-    if (!is_positive_finite(lim->current_limit_a) || lim->current_limit_a > mech->peak_current_a)
-    {
-        lim->current_limit_a = mech->peak_current_a;
-    }
-    if (!is_positive_finite(mech->thermal_tau_s))
-    {
-        mech->thermal_tau_s = 20.0f;
+        th->rated_current_a = th->peak_current_a;
     }
 
-    if (lim->pos_limit_enabled && (!isfinite(lim->pos_min_rad) || !isfinite(lim->pos_max_rad) ||
-                                   lim->pos_min_rad >= lim->pos_max_rad))
+    float effective_ceiling_a = th->peak_current_a;
+    if (isfinite(max_load_motor_current_a) && max_load_motor_current_a > 0.0f &&
+        max_load_motor_current_a < effective_ceiling_a)
+    {
+        effective_ceiling_a = max_load_motor_current_a;
+    }
+    if (!is_positive_finite(lim->current_limit_a) || lim->current_limit_a > effective_ceiling_a)
+    {
+        lim->current_limit_a = effective_ceiling_a;
+    }
+
+    if (!is_positive_finite(th->thermal_tau_s))
+    {
+        th->thermal_tau_s = 20.0f;
+    }
+
+    if (lim->pos_limit_enabled &&
+        (!isfinite(lim->pos_min) || !isfinite(lim->pos_max) || lim->pos_min >= lim->pos_max))
     {
         return PLAT_ERR_OUT_OF_RANGE;
     }

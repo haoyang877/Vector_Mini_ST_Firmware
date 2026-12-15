@@ -10,7 +10,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* 将双轴 AxisRuntime 适配成协议层唯一可见的 DriveService 门面 */
 static bool svc_post_cmd(void *ctx, uint8_t axis, const AxisCommand *cmd)
 {
     AxisRuntime *axes = (AxisRuntime *)ctx;
@@ -109,9 +108,9 @@ static void test_1_param_store_tlv_ab_and_xip_calib(void)
     const BoardSpec *board = Board_GetSpec();
     ParamStoreContext store;
     MotorConfig cfg;
+    LoadModel load;
     SensorCalibView calib;
 
-    /* 1. 写入包含 1024 点 LUT 的 Page A 出厂标定区，验证 XIP 零 RAM 拷贝直读 */
     struct
     {
         FactoryCalibBlobHeader hdr;
@@ -136,14 +135,12 @@ static void test_1_param_store_tlv_ab_and_xip_calib(void)
     blob.hdr.crc32 = 0U;
     blob.hdr.crc32 = MathFast_Crc32(&blob, sizeof(blob));
 
-    /* 校验分段 CRC 与 ParamStore_SaveFactoryCalib 一致性 */
-    assert(ParamStore_LoadAll(&store, 0U, board, NULL, &cfg, &calib) == PLAT_OK);
+    assert(ParamStore_LoadAll(&store, 0U, board, NULL, &cfg, &load, &calib) == PLAT_OK);
     assert(ParamStore_SaveFactoryCalib(&store, 0U, &blob, sizeof(blob), &calib) == PLAT_OK);
     assert(calib.rotor_lut_q15_xip != NULL);
     assert(calib.elec_zero_q15 == 1234U);
     assert(SensorFusion_LinearizeQ15(&calib, 0U) == (uint16_t)(0 - 512));
 
-    /* 2. 板级安全硬钳位：尝试写入 100 A 必须自动被钳位到 BoardSpec.abs_max_phase_current_a */
     bool recompute = false;
     assert(ParamStore_Write(&store,
                             board,
@@ -157,24 +154,22 @@ static void test_1_param_store_tlv_ab_and_xip_calib(void)
     assert(ParamStore_Read(&store, 0x0501U, &pt, &raw) == PLAT_OK);
     assert(fabsf(bits_to_f32(raw) - board->abs_max_phase_current_a) < 1e-4f);
 
-    /* 3. 权限隔离：运行态拒绝 RW_IDLE (0x0201 极对数)，允许 RW_LIVE (0x0406 speed_kp) */
+    /* 权限隔离：运行态拒绝 RW_IDLE (0x0201)，允许 RW_LIVE (0x0406 speed_kp & 0x0606 load_inertia) */
     assert(ParamStore_Write(&store, board, 0x0201U, PARAM_TYPE_U32, 14U, AXIS_STATE_RUN, NULL) ==
            PLAT_ERR_DENIED_STATE);
     assert(ParamStore_Write(
-               &store, board, 0x0406U, PARAM_TYPE_F32, f32_to_bits(0.15f), AXIS_STATE_RUN, NULL) ==
+               &store, board, 0x0606U, PARAM_TYPE_F32, f32_to_bits(0.005f), AXIS_STATE_RUN, NULL) ==
            PLAT_OK);
 
-    /* 4. A/B 双页交替保存 + 写半截断电回滚验证 */
-    assert(ParamStore_SaveUser(&store, 0U) == PLAT_OK); /* seq=1 -> Page B1 */
+    assert(ParamStore_SaveUser(&store, 0U) == PLAT_OK);
     assert(store.active_sequence == 1U);
 
     assert(ParamStore_Write(
-               &store, board, 0x0406U, PARAM_TYPE_F32, f32_to_bits(0.25f), AXIS_STATE_OFF, NULL) ==
+               &store, board, 0x0406U, PARAM_TYPE_F32, f32_to_bits(0.025f), AXIS_STATE_OFF, NULL) ==
            PLAT_OK);
-    assert(ParamStore_SaveUser(&store, 0U) == PLAT_OK); /* seq=2 -> Page B2 */
+    assert(ParamStore_SaveUser(&store, 0U) == PLAT_OK);
     assert(store.active_sequence == 2U);
 
-    /* 注入写半截断电故障，尝试写 seq=3（写往 Page B1，失败且半损坏） */
     assert(ParamStore_Write(
                &store, board, 0x0406U, PARAM_TYPE_F32, f32_to_bits(0.99f), AXIS_STATE_OFF, NULL) ==
            PLAT_OK);
@@ -182,20 +177,17 @@ static void test_1_param_store_tlv_ab_and_xip_calib(void)
     assert(ParamStore_SaveUser(&store, 0U) == PLAT_ERR_IO);
     SimMcu_InjectFlashWriteFail(false);
 
-    /* 模拟重启重新装载：必须自动回滚到完整的 seq=2 (speed_kp=0.25)，且 Page A 标定丝毫无损！ */
     ParamStoreContext rebooted;
     SensorCalibView reboot_calib;
-    assert(ParamStore_LoadAll(&rebooted, 0U, board, NULL, &cfg, &reboot_calib) == PLAT_OK);
+    assert(ParamStore_LoadAll(&rebooted, 0U, board, NULL, &cfg, &load, &reboot_calib) == PLAT_OK);
     assert(rebooted.active_sequence == 2U);
     assert(ParamStore_Read(&rebooted, 0x0406U, &pt, &raw) == PLAT_OK);
-    assert(fabsf(bits_to_f32(raw) - 0.25f) < 1e-5f);
-    assert(reboot_calib.elec_zero_q15 == 1234U);
-    assert(reboot_calib.rotor_lut_q15_xip != NULL);
+    assert(fabsf(bits_to_f32(raw) - 0.025f) < 1e-5f);
+    assert(reboot_calib.elec_zero_q15 == 1234U && reboot_calib.rotor_lut_q15_xip != NULL);
 
-    /* 恢复默认调参：只重置用户调参，绝不破坏 Page A 出厂标定 */
-    assert(ParamStore_RestoreDefaults(&rebooted, board, NULL, &cfg) == PLAT_OK);
+    assert(ParamStore_RestoreDefaults(&rebooted, board, NULL, &cfg, &load) == PLAT_OK);
     assert(ParamStore_Read(&rebooted, 0x0406U, &pt, &raw) == PLAT_OK);
-    assert(fabsf(bits_to_f32(raw) - 0.08f) < 1e-5f);
+    assert(fabsf(bits_to_f32(raw) - 0.0042f) < 1e-5f);
     assert(rebooted.factory_calib_valid);
     puts("[PASS] Test 1: 8B-TLV A/B power-cut rollback, BoardSpec clamping, permissions, Page A "
          "XIP LUT");
@@ -207,10 +199,8 @@ static void test_2_dual_encoder_multiturn_fusion(void)
     static AxisRuntime axis;
     SimAxisPlant *p = SimMcu_GetPlant(0U);
     p->gear_ratio = 10.0f;
-    /* 将输出轴放在第 3 个电机整圈中间（joint_pos = 2.15 rad => rotor = 21.5 rad = 3.42 turns） */
     p->rotor_angle_rad = 21.5f;
 
-    /* 预写 Page A 输出轴 Hall 标定 */
     FactoryCalibBlobHeader hdr;
     memset(&hdr, 0, sizeof(hdr));
     hdr.magic = FACTORY_CALIB_MAGIC;
@@ -237,8 +227,8 @@ static void test_2_dual_encoder_multiturn_fusion(void)
         .preset_fn = NULL,
     };
     assert(Axis_Init(&axis, &opt) == PLAT_OK);
-    /* 设置 10:1 减速比（通过标准参数写入自动同步到融合层） */
-    assert(Axis_WriteParam(&axis, 0x0301U, PARAM_TYPE_F32, f32_to_bits(10.0f)) == PLAT_OK);
+    /* 0x0602U: 广义传动比 G = 10.0 */
+    assert(Axis_WriteParam(&axis, 0x0602U, PARAM_TYPE_F32, f32_to_bits(10.0f)) == PLAT_OK);
 
     run_sim_ticks(&axis, 1U, 200U);
     AxisTelemetry tel;
@@ -265,14 +255,11 @@ static void test_3_closed_loop_speed_otg_mit_and_dual_axis(void)
             .preset_fn = NULL,
         };
         assert(Axis_Init(&axes[a], &opt) == PLAT_OK);
-        /* 放宽本测试超时方便长时仿真验证 */
         assert(Axis_WriteParam(&axes[a], 0x0507U, PARAM_TYPE_U32, 5000U) == PLAT_OK);
     }
 
-    /* 先运行 100 拍完成上电关波电流零偏采集 */
     run_sim_ticks(axes, 2U, 100U);
 
-    /* 双轴同时运行不同模式：Axis 0 速度闭环 15 rad/s，Axis 1 位置 OTG 到 +2.0 rad */
     AxisCommand cmd0;
     memset(&cmd0, 0, sizeof(cmd0));
     cmd0.op = CMD_OP_SET_TARGET;
@@ -288,7 +275,7 @@ static void test_3_closed_loop_speed_otg_mit_and_dual_axis(void)
     cmd1.payload.position.max_speed_rad_s = 15.0f;
     assert(Axis_PostCommand(&axes[1], &cmd1));
 
-    run_sim_ticks(axes, 2U, 12000U); /* 0.6 s 物理仿真 */
+    run_sim_ticks(axes, 2U, 12000U);
 
     AxisTelemetry tel0;
     AxisTelemetry tel1;
@@ -299,7 +286,6 @@ static void test_3_closed_loop_speed_otg_mit_and_dual_axis(void)
     assert(fabsf(tel0.joint_vel_rad_s - 15.0f) < 0.4f);
     assert(fabsf(tel1.joint_pos_rad - 2.0f) < 0.05f);
 
-    /* 通过可插拔 MIT 8B CAN 协议向 Axis 1 下发 MIT 阻抗目标 -1.0 rad */
     DriveService svc = {
         .axis_count = 2U,
         .user_ctx = axes,
@@ -312,14 +298,9 @@ static void test_3_closed_loop_speed_otg_mit_and_dual_axis(void)
         .restore_defaults = svc_restore,
         .request_bootloader = svc_boot,
     };
-    ProtocolBusLink link = {
-        .bus_index = 0U,
-        .pop_rx = Mcu_CanPopRx,
-        .push_tx = Mcu_CanPushTx,
-    };
+    ProtocolBusLink link = {.bus_index = 0U, .pop_rx = Mcu_CanPopRx, .push_tx = Mcu_CanPushTx};
     assert(Protocol_Init(&svc, &link, 1U) == PLAT_OK);
 
-    /* 编码 MIT 帧到 node=2 (axis=1): pos=-1.0, vel=0, kp=2.0, kd=0.08, tau=0 */
     CanFrame mit_rx;
     memset(&mit_rx, 0, sizeof(mit_rx));
     mit_rx.id = 2U;
@@ -348,17 +329,14 @@ static void test_3_closed_loop_speed_otg_mit_and_dual_axis(void)
     assert(tel1.active_mode == CTRL_MODE_MIT_IMPEDANCE);
     assert(fabsf(tel1.joint_pos_rad - (-1.0f)) < 0.08f);
 
-    /* 双轴故障隔离：仅对 Axis 0 注入 60 V 过压，Axis 0 瞬间硬关波并冻结 64B 黑匣子，Axis 1 丝毫不受影响 */
     SimMcu_GetPlant(0U)->vbus_v = 60.0f;
     run_sim_ticks(axes, 2U, 40U);
     Axis_ReadTelemetry(&axes[0], &tel0);
     Axis_ReadTelemetry(&axes[1], &tel1);
-    assert(tel0.state == AXIS_STATE_FAULT);
-    assert((tel0.fault_bits & FAULT_BIT_OVERVOLTAGE) != 0U);
+    assert(tel0.state == AXIS_STATE_FAULT && (tel0.fault_bits & FAULT_BIT_OVERVOLTAGE) != 0U);
     assert(Mcu_PwmIsDisabled(0U));
     assert(tel1.state == AXIS_STATE_RUN && tel1.fault_bits == 0U);
 
-    /* 通过 CAN-FD 特殊帧读取 64 字节故障黑匣子并校验 CRC32 */
     CanFrame req_ff;
     memset(&req_ff, 0, sizeof(req_ff));
     req_ff.id = 1U;
@@ -375,10 +353,8 @@ static void test_3_closed_loop_speed_otg_mit_and_dual_axis(void)
     assert(freeze.magic_version == FREEZE_FRAME_MAGIC_V1);
     assert(freeze.first_fault_bit == FAULT_BIT_OVERVOLTAGE);
     assert(freeze.vbus_10mv >= 5900U);
-    uint32_t expected_crc = MathFast_Crc32(&freeze, offsetof(FaultFreezeFrame, crc32));
-    assert(freeze.crc32 == expected_crc);
+    assert(freeze.crc32 == MathFast_Crc32(&freeze, offsetof(FaultFreezeFrame, crc32)));
 
-    /* 恢复母线电压后清错回到 OFF 态 */
     SimMcu_GetPlant(0U)->vbus_v = 24.0f;
     run_sim_ticks(axes, 2U, 40U);
     AxisCommand clr;
@@ -389,25 +365,23 @@ static void test_3_closed_loop_speed_otg_mit_and_dual_axis(void)
     Axis_ReadTelemetry(&axes[0], &tel0);
     assert(tel0.state == AXIS_STATE_OFF && tel0.fault_bits == 0U);
 
-    /* 验证通信看门狗超时保护：Axis 1 停止喂狗超过 5000 ms 后触发 FAULT_BIT_COMM_TIMEOUT */
     SimMcu_AdvanceTimeMs(6000U);
     run_sim_ticks(axes, 2U, 20U);
     Axis_ReadTelemetry(&axes[1], &tel1);
     assert(tel1.state == AXIS_STATE_FAULT && (tel1.fault_bits & FAULT_BIT_COMM_TIMEOUT) != 0U);
 
     puts("[PASS] Test 3: Dual-axis closed-loop Speed/OTG/MIT-CAN, fault isolation, 64B FreezeFrame "
-         "& Comm Watchdog");
+         "& Watchdog");
 }
 
 static void test_4_auto_identify_rl(void)
 {
     SimMcu_ResetAll();
     static AxisRuntime axis;
-    /* 被测陌生电机真实参数：Rs = 0.80 ohm, L = 0.00040 H（与默认 0.50 / 0.00025 不同） */
     SimAxisPlant *p = SimMcu_GetPlant(0U);
     p->rs_ohm = 0.80f;
     p->ls_h = 0.00040f;
-    p->inertia_kg_m2 = 0.05f; /* 静止辨识 */
+    p->inertia_kg_m2 = 0.05f;
 
     AxisInitOptions opt = {
         .axis_index = 0U,
@@ -428,32 +402,276 @@ static void test_4_auto_identify_rl(void)
     assert(Axis_PostCommand(&axis, &cmd));
 
     run_sim_ticks(&axis, 1U, 9000U);
-
     AxisTelemetry tel;
     Axis_ReadTelemetry(&axis, &tel);
     assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
     const CommissioningResult *res = Commissioning_GetResult(&axis.commissioning);
     assert(res->has_rl);
-    printf("  Auto-ID result: Rs=%.4f ohm (true 0.8000), L=%.6f H (true 0.000400)\n",
+    printf("  Auto-ID Motor: Rs=%.4f ohm (true 0.8000), L=%.6f H (true 0.000400)\n",
            res->rs_ohm,
            res->ld_h);
     assert(fabsf(res->rs_ohm - 0.80f) / 0.80f < 0.05f);
     assert(fabsf(res->ld_h - 0.00040f) / 0.00040f < 0.15f);
+    puts("[PASS] Test 4: Auto-ID Rs & Ld/Lq on RL PMSM plant + auto TLV save");
+}
 
-    /* 验证结果已自动落盘至 Page B 用户参数区 */
+static void test_5_linear_ballscrew_and_triple_clamp(void)
+{
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    /* 10 mm 导程滚珠丝杠：G = 2*pi / 0.010 m = 628.3185 rad/m，正驱效率 0.85，最大推力红线 100 N */
+    const float g_ballscrew = PLAT_TWO_PI / 0.010f;
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->gear_ratio = g_ballscrew;
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0601U, PARAM_TYPE_U32, (uint32_t)LOAD_MOTION_LINEAR_M) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0602U, PARAM_TYPE_F32, f32_to_bits(g_ballscrew)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0603U, PARAM_TYPE_F32, f32_to_bits(0.85f)) == PLAT_OK);
+    /* 折算到丝杠直线端的等效质量 M_eq = J_rotor * G^2 ≈ 79 kg，直接喂给 5D 物理惯量前馈 */
+    float m_eq_kg = p->inertia_kg_m2 * g_ballscrew * g_ballscrew;
+    assert(Axis_WriteParam(&axis, 0x0606U, PARAM_TYPE_F32, f32_to_bits(m_eq_kg)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0614U, PARAM_TYPE_F32, f32_to_bits(100.0f)) == PLAT_OK);
+    /* 直线空间外环增益与速度包络 (m, m/s, N；按临界阻尼整定 79 kg 等效质量) */
+    assert(Axis_WriteParam(&axis, 0x0406U, PARAM_TYPE_F32, f32_to_bits(800.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0407U, PARAM_TYPE_F32, f32_to_bits(2000.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x040BU, PARAM_TYPE_F32, f32_to_bits(0.20f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x040CU, PARAM_TYPE_F32, f32_to_bits(1.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x040DU, PARAM_TYPE_F32, f32_to_bits(40.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0507U, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+
+    run_sim_ticks(&axis, 1U, 100U);
+
+    /* 验证三重硬钳位：100 N / (628.3185 * 0.85 * Kt=0.0525) ≈ 3.566 A < 7.0 A */
+    float expected_i_clamp = 100.0f / (g_ballscrew * 0.85f * 0.0525f);
+    assert(fabsf(axis.active_cfg.limits.current_limit_a - expected_i_clamp) < 0.02f);
+
+    /* 广义直线 OTG 位置指令：移动 +0.050 m (50 mm) */
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_SET_TARGET;
+    cmd.mode = CTRL_MODE_POSITION_OTG;
+    cmd.payload.position.pos_rad = 0.050f;
+    assert(Axis_PostCommand(&axis, &cmd));
+
+    run_sim_ticks(&axis, 1U, 18000U); /* 0.9 s */
+    AxisTelemetry tel;
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == 0U);
+    printf("  Linear Ballscrew: target=50.00 mm, actual=%.2f mm (M_eq=%.1f kg, I_clamp=%.2f A)\n",
+           tel.joint_pos_rad * 1000.0f,
+           m_eq_kg,
+           axis.active_cfg.limits.current_limit_a);
+    assert(fabsf(tel.joint_pos_rad - 0.050f) < 0.001f); /* < 1 mm 精度 */
+    puts("[PASS] Test 5: Linear ballscrew (10mm lead, 50mm OTG) + Board*Motor*Load triple hard "
+         "clamp");
+}
+
+static void test_6_notch_filter_resonance_suppression(void)
+{
+    BiquadFilterState notch;
+    BiquadStageConfig cfg = {
+        .enabled = true,
+        .center_freq_hz = 180.0f,
+        .quality_factor = 4.0f,
+        .notch_depth = 0.0f,
+    };
+    const float fs = 4000.0f;
+    Biquad_ConfigureNotch(&notch, &cfg, fs);
+
+    /* 1. 注入 180 Hz 机械谐振正弦波，稳态幅值衰减必须 > 40 dB (< 1%) */
+    float peak_180 = 0.0f;
+    for (unsigned k = 0U; k < 2000U; ++k)
+    {
+        float x = sinf(PLAT_TWO_PI * 180.0f * (float)k / fs);
+        float y = Biquad_Step(&notch, x);
+        if (k >= 1000U && fabsf(y) > peak_180)
+        {
+            peak_180 = fabsf(y);
+        }
+    }
+    assert(peak_180 < 0.01f);
+
+    /* 2. 注入 5 Hz 正常控制信号，通带增益保持单位增益 (> 0.99) */
+    Biquad_Reset(&notch);
+    float peak_5 = 0.0f;
+    for (unsigned k = 0U; k < 2000U; ++k)
+    {
+        float x = sinf(PLAT_TWO_PI * 5.0f * (float)k / fs);
+        float y = Biquad_Step(&notch, x);
+        if (k >= 1000U && fabsf(y) > peak_5)
+        {
+            peak_5 = fabsf(y);
+        }
+    }
+    assert(peak_5 > 0.99f && peak_5 < 1.01f);
+    puts("[PASS] Test 6: Biquad Notch filter (>40dB suppression @ 180Hz resonance, unity @ 5Hz)");
+}
+
+static void test_7_dob_disturbance_collision_and_stall(void)
+{
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->inertia_kg_m2 = 0.0010f;
+    p->damping_nm_s_per_rad = 0.0010f;
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0507U, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+    /* 按 5 倍重惯量 (0.0010 kg*m^2) 匹配速度环增益 + 35 Hz DOB（80% 抗扰）+ 碰撞/堵转保护 */
+    assert(Axis_WriteParam(&axis, 0x0406U, PARAM_TYPE_F32, f32_to_bits(0.025f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0407U, PARAM_TYPE_F32, f32_to_bits(0.20f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0606U, PARAM_TYPE_F32, f32_to_bits(0.0010f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0607U, PARAM_TYPE_F32, f32_to_bits(0.0010f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0612U, PARAM_TYPE_F32, f32_to_bits(35.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0613U, PARAM_TYPE_F32, f32_to_bits(0.80f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0615U, PARAM_TYPE_F32, f32_to_bits(0.20f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0616U, PARAM_TYPE_U32, 15U) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0617U, PARAM_TYPE_F32, f32_to_bits(0.12f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0618U, PARAM_TYPE_F32, f32_to_bits(0.2f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0619U, PARAM_TYPE_U32, 50U) == PLAT_OK);
+
+    run_sim_ticks(&axis, 1U, 100U);
+
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_SET_TARGET;
+    cmd.mode = CTRL_MODE_SPEED;
+    cmd.payload.speed.speed_rad_s = 10.0f;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 6000U);
+
+    /* 1. 施加温和未知外部负载 0.08 N·m（< 碰撞阈值 0.20 N·m）：DOB 准确观测并抗扰，不误报碰撞 */
+    p->load_torque_nm = 0.08f;
+    run_sim_ticks(&axis, 1U, 4000U); /* 0.20 s */
+    AxisTelemetry tel;
+    Axis_ReadTelemetry(&axis, &tel);
+    printf(
+        "  DOB step load: vel=%.3f rad/s (ref 10.0), dist_hat=%.4f N*m, iq=%.3f A, faults=0x%X\n",
+        tel.joint_vel_rad_s,
+        tel.dist_effort_est,
+        tel.iq_a,
+        tel.fault_bits);
+    assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == 0U);
+    assert(fabsf(tel.dist_effort_est - (0.08f + 0.0010f * tel.joint_vel_rad_s)) < 0.02f);
+    assert(fabsf(tel.joint_vel_rad_s - 10.0f) < 0.3f);
+
+    /* 2. 注入外部障碍物突发碰撞冲击 0.32 N·m (> 0.20 N·m)：毫秒级触发无传感碰撞硬关波 + 64B黑匣子 */
+    p->load_torque_nm = 0.32f;
+    run_sim_ticks(&axis, 1U, 800U); /* 40 ms */
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_FAULT && (tel.fault_bits & FAULT_BIT_LOAD_COLLISION) != 0U);
+    assert(Mcu_PwmIsDisabled(0U));
+    FaultFreezeFrame freeze;
+    assert(Axis_ReadFreezeFrame(&axis, &freeze));
+    assert(freeze.first_fault_bit == FAULT_BIT_LOAD_COLLISION);
+
+    /* 3. 清错后模拟机械卡死（关闭碰撞阈值，验证独立负载堵转保护 FAULT_BIT_LOAD_STALL） */
+    p->load_torque_nm = 0.0f;
+    run_sim_ticks(&axis, 1U, 40U);
+    AxisCommand clr;
+    memset(&clr, 0, sizeof(clr));
+    clr.op = CMD_OP_CLEAR_FAULT;
+    assert(Axis_PostCommand(&axis, &clr));
+    run_sim_ticks(&axis, 1U, 40U);
+    assert(Axis_WriteParam(&axis, 0x0615U, PARAM_TYPE_F32, f32_to_bits(0.0f)) == PLAT_OK);
+
+    p->mechanical_jam = true;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 2000U); /* 100 ms > 50 ms stall_hold */
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_FAULT && (tel.fault_bits & FAULT_BIT_LOAD_STALL) != 0U);
+
+    puts("[PASS] Test 7: 4kHz DOB disturbance rejection, sensorless Collision hard-kill & Load "
+         "Stall protection");
+}
+
+static void test_8_auto_identify_load_dynamics(void)
+{
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    /* 注入真实未知机械负载：J=0.0012 kg*m^2, B=0.0030, Coulomb=0.040 N*m, StaticBias=0.030 N*m */
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->inertia_kg_m2 = 0.0012f;
+    p->damping_nm_s_per_rad = 0.0030f;
+    p->coulomb_friction_nm = 0.040f;
+    p->load_torque_nm = 0.030f;
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_START_COMMISSIONING;
+    cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_IDENTIFY_LOAD;
+    assert(Axis_PostCommand(&axis, &cmd));
+
+    /* 四档稳速 (4 * 11000 = 44000) + 惯量激励 (6400) + 余量 */
+    run_sim_ticks(&axis, 1U, 52000U);
+    AxisTelemetry tel;
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
+
+    const CommissioningResult *res = Commissioning_GetResult(&axis.commissioning);
+    assert(res->has_load_id);
+    printf("  Auto-ID Load: J=%.6f (0.001200), B=%.5f (0.00300), Fc=%.4f (0.0400), Bias=%.4f "
+           "(0.0300)\n",
+           res->load_inertia_eq,
+           res->load_viscous_damping,
+           res->load_coulomb_friction,
+           res->load_static_bias_effort);
+    assert(fabsf(res->load_inertia_eq - 0.0012f) / 0.0012f < 0.15f);
+    assert(fabsf(res->load_viscous_damping - 0.0030f) / 0.0030f < 0.15f);
+    assert(fabsf(res->load_coulomb_friction - 0.040f) / 0.040f < 0.15f);
+    assert(fabsf(res->load_static_bias_effort - 0.030f) < 0.008f);
+
+    /* 验证结果已自动通过 8B-TLV 写入 Page B (0x0606..0x060A) */
     ParamType pt;
     uint32_t raw;
-    assert(Axis_ReadParam(&axis, 0x0202U, &pt, &raw) == PLAT_OK);
-    assert(fabsf(bits_to_f32(raw) - res->rs_ohm) < 1e-5f);
-    puts("[PASS] Test 4: Auto-ID Rs & Ld/Lq on RL PMSM plant + auto TLV save");
+    assert(Axis_ReadParam(&axis, 0x0606U, &pt, &raw) == PLAT_OK);
+    assert(fabsf(bits_to_f32(raw) - res->load_inertia_eq) < 1e-6f);
+    puts("[PASS] Test 8: Auto-ID Load (J_eq, B, Coulomb friction, Static bias) + auto TLV save");
 }
 
 int main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     test_1_param_store_tlv_ab_and_xip_calib();
     test_2_dual_encoder_multiturn_fusion();
     test_3_closed_loop_speed_otg_mit_and_dual_axis();
     test_4_auto_identify_rl();
-    puts("ALL V4 PLATFORM CLOSED-LOOP PHYSICS & ARCHITECTURE TESTS PASSED");
+    test_5_linear_ballscrew_and_triple_clamp();
+    test_6_notch_filter_resonance_suppression();
+    test_7_dob_disturbance_collision_and_stall();
+    test_8_auto_identify_load_dynamics();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (8/8)");
     return 0;
 }

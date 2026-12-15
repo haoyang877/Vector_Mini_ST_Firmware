@@ -12,6 +12,14 @@
 #define CFG_ENABLE_COMMISSIONING 1
 #endif
 
+#ifndef CFG_ENABLE_LOAD_NOTCH
+#define CFG_ENABLE_LOAD_NOTCH 1
+#endif
+
+#ifndef CFG_ENABLE_LOAD_DOB
+#define CFG_ENABLE_LOAD_DOB 1
+#endif
+
 static int16_t saturate_i16(float value)
 {
     if (!isfinite(value))
@@ -76,23 +84,33 @@ static FaultFreezeFrame build_freeze_frame(const AxisRuntime *axis,
     return frame;
 }
 
-static void sync_safety_limits(AxisRuntime *axis)
+static void sync_safety_and_filters(AxisRuntime *axis)
 {
     SafetyLimits lim;
     lim.max_phase_current_a =
-        fminf(axis->active_cfg.mechanics.peak_current_a, axis->board->abs_max_phase_current_a);
+        fminf(axis->active_cfg.thermal.peak_current_a, axis->board->abs_max_phase_current_a);
     lim.max_bus_current_a = axis->board->abs_max_bus_current_a;
     lim.max_bus_voltage_v = axis->board->abs_max_bus_voltage_v;
     lim.min_bus_voltage_v = axis->board->abs_min_bus_voltage_v;
     lim.mosfet_warn_c = axis->board->abs_max_mosfet_temp_c - 15.0f;
     lim.mosfet_fault_c = axis->board->abs_max_mosfet_temp_c;
-    lim.motor_warn_c = axis->active_cfg.mechanics.motor_temp_warn_c;
-    lim.motor_fault_c = axis->active_cfg.mechanics.motor_temp_fault_c;
-    lim.rated_current_a = axis->active_cfg.mechanics.rated_current_a;
-    lim.thermal_tau_s = axis->active_cfg.mechanics.thermal_tau_s;
+    lim.motor_warn_c = axis->active_cfg.thermal.motor_temp_warn_c;
+    lim.motor_fault_c = axis->active_cfg.thermal.motor_temp_fault_c;
+    lim.rated_current_a = axis->active_cfg.thermal.rated_current_a;
+    lim.thermal_tau_s = axis->active_cfg.thermal.thermal_tau_s;
     lim.comm_timeout_ms = axis->param_store.ram.comm_timeout_ms;
     lim.comm_timeout_action = (CommTimeoutAction)axis->param_store.ram.comm_timeout_action;
     axis->safety.limits = lim;
+
+    /* 同步广义传动比、方向及测速 PLL 到传感器融合层 */
+    axis->fusion.pole_pairs = axis->active_cfg.electrical.pole_pairs;
+    axis->fusion.gear_ratio = axis->active_load.transmission.trans_ratio_rad_per_unit;
+    axis->fusion.calib.output_direction = axis->active_load.transmission.output_direction;
+    axis->fusion.speed_pll_hz = axis->param_store.ram.speed_pll_hz;
+
+#if CFG_ENABLE_LOAD_NOTCH
+    LoadFilterBank_Configure(&axis->load_filters, &axis->active_load, 1.0f / axis->outer_dt_s);
+#endif
 }
 
 static void publish_fast_cmd(AxisRuntime *axis, const FastCommandSnap *cmd)
@@ -104,7 +122,6 @@ static void publish_fast_cmd(AxisRuntime *axis, const FastCommandSnap *cmd)
     axis->fast_cmd_idx = next_idx;
 }
 
-/* 状态退出/进入唯一收敛钩子（仅在 Control 域串行发生） */
 static void transition_state(AxisRuntime *axis, AxisState next_state, const AxisFeedback *fb)
 {
     if (axis->state == next_state)
@@ -112,7 +129,6 @@ static void transition_state(AxisRuntime *axis, AxisState next_state, const Axis
         return;
     }
 
-    /* on_exit */
     if (axis->state == AXIS_STATE_CALIBRATE)
     {
 #if CFG_ENABLE_COMMISSIONING
@@ -122,12 +138,17 @@ static void transition_state(AxisRuntime *axis, AxisState next_state, const Axis
 
     axis->state = next_state;
 
-    /* on_enter */
     if (next_state == AXIS_STATE_OFF || next_state == AXIS_STATE_FAULT ||
         next_state == AXIS_STATE_BOOTLOAD)
     {
         axis->active_mode = CTRL_MODE_NONE;
         MotionCtrl_Reset(&axis->motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
+#if CFG_ENABLE_LOAD_NOTCH
+        LoadFilterBank_Reset(&axis->load_filters);
+#endif
+#if CFG_ENABLE_LOAD_DOB
+        LoadDob_Reset(&axis->load_dob, fb->joint_vel_rad_s);
+#endif
         FastCommandSnap stop_cmd;
         memset(&stop_cmd, 0, sizeof(stop_cmd));
         stop_cmd.primitive = DRIVE_PRIM_FREEWHEEL;
@@ -138,6 +159,12 @@ static void transition_state(AxisRuntime *axis, AxisState next_state, const Axis
     else if (next_state == AXIS_STATE_RUN)
     {
         MotionCtrl_Reset(&axis->motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
+#if CFG_ENABLE_LOAD_NOTCH
+        LoadFilterBank_Reset(&axis->load_filters);
+#endif
+#if CFG_ENABLE_LOAD_DOB
+        LoadDob_Reset(&axis->load_dob, fb->joint_vel_rad_s);
+#endif
     }
 }
 
@@ -176,8 +203,10 @@ PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
                                                  axis->board,
                                                  opt->preset_fn,
                                                  &axis->active_cfg,
+                                                 &axis->active_load,
                                                  &calib);
     axis->staged_cfg = axis->active_cfg;
+    axis->staged_load = axis->active_load;
 
     Board_ResetOffsets(&axis->offsets);
     DriveFoc_Reset(&axis->foc);
@@ -188,14 +217,17 @@ PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
                       opt->rotor_sensor,
                       opt->output_sensor,
                       axis->active_cfg.electrical.pole_pairs,
-                      axis->active_cfg.mechanics.gear_ratio,
+                      axis->active_load.transmission.trans_ratio_rad_per_unit,
                       axis->param_store.ram.speed_pll_hz,
                       &calib);
 
     SafetyLimits lim;
     memset(&lim, 0, sizeof(lim));
     Safety_Init(&axis->safety, &lim);
-    sync_safety_limits(axis);
+    sync_safety_and_filters(axis);
+#if CFG_ENABLE_LOAD_DOB
+    LoadDob_Reset(&axis->load_dob, 0.0f);
+#endif
 
     if (param_st != PLAT_OK)
     {
@@ -217,10 +249,8 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
 {
     uint32_t start_cycles = Mcu_CyclesNow();
 
-    /* 1. 发起传感器异步传输（与 ADC 换算和观测器计算并行重叠） */
     SensorFusion_BeginFast(&axis->fusion, axis->axis_index);
 
-    /* 2. 读取 ADC 原始码并按 BoardSpec 换算 SI 物理量 */
     uint16_t raw_adc[MCU_ADC_CH_COUNT];
     Mcu_AdcReadFast(axis->axis_index, raw_adc);
 
@@ -233,7 +263,6 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     BoardElectricalSample elec;
     Board_ConvertElectrical(axis->axis_index, raw_adc, axis->foc.last_duty, &axis->offsets, &elec);
 
-    /* 3. 完成本拍转子角度采样 + Flash XIP LUT 线性化 + 电角度计算 */
     AxisFeedback fb;
     memset(&fb, 0, sizeof(fb));
     SensorFusion_StepFast(&axis->fusion,
@@ -245,14 +274,12 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
                           axis->foc.observer_elec_vel_rad_s,
                           &fb);
 
-    /* 4. 消费来自 Control 域的最新原子命令快照 */
     FastCommandSnap cmd = axis->fast_cmd_buf[axis->fast_cmd_idx];
     if (cmd.clear_hw_fault && pwm_off)
     {
         Mcu_PwmHwFaultClear(axis->axis_index);
     }
 
-    /* 5. 若处于 CALIBRATE 态，由 Commissioning 产生 3 原语驱动请求 */
     uint32_t comm_fault = FAULT_BIT_NONE;
 #if CFG_ENABLE_COMMISSIONING
     if (axis->state == AXIS_STATE_CALIBRATE && axis->commissioning.active_task != COMM_TASK_NONE &&
@@ -268,9 +295,11 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
                                                                  elec.ia_a,
                                                                  elec.ib_a,
                                                                  elec.ic_a,
+                                                                 axis->foc.iq_filtered_a,
                                                                  elec.vbus_v,
                                                                  &rotor_raw,
                                                                  &output_raw,
+                                                                 &fb,
                                                                  &req,
                                                                  &comm_fault);
         if (step_st == COMM_STEP_RUNNING)
@@ -302,7 +331,6 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     }
 #endif
 
-    /* 6. 单点快环硬保护（任一硬件/电气/传感故障当拍立刻关波 + 冻结首因黑匣子） */
     bool hw_bkin = Mcu_PwmHwFaultActive(axis->axis_index);
     bool need_rotor_sensor = (cmd.primitive == DRIVE_PRIM_CURRENT_DQ && !cmd.override_elec_angle);
     bool sensor_ok = (fb.health_flags & SENSOR_HEALTH_ROTOR_ONLINE) != 0U;
@@ -318,7 +346,6 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
                                            sensor_ok);
     fast_faults |= comm_fault;
 
-    /* 零偏未就绪或存在任何锁存/新发故障时强行高阻关波 */
     if (!axis->offsets.ready || fast_faults != FAULT_BIT_NONE ||
         axis->safety.latched_faults != FAULT_BIT_NONE)
     {
@@ -326,7 +353,6 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
         cmd.reset_integrators = true;
     }
 
-    /* 7. 执行唯一 3 原语 FOC 内核并驱动 PWM + 母线泄放电阻 */
     FocStepOutput foc_out;
     DriveFoc_StepFast(&axis->foc,
                       &axis->active_cfg,
@@ -370,7 +396,6 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
         Mcu_BrakeResistorSetDuty(axis->axis_index, Board_ComputeBrakeResistorDuty(elec.vbus_v));
     }
 
-    /* 8. 发布单写者 FastStatusSnap 给 Control 域 */
     uint8_t next_s = axis->fast_status_idx ^ 1U;
     FastStatusSnap *snap = &axis->fast_status_buf[next_s];
     snap->seq = axis->fast_status_buf[axis->fast_status_idx].seq + 1U;
@@ -394,7 +419,6 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     Mcu_MemoryBarrier();
     axis->fast_status_idx = next_s;
 
-    /* 9. 按分频软触发低优先级 Control 域外环 ISR */
     if (++axis->fast_tick_div >= axis->outer_divider)
     {
         axis->fast_tick_div = 0U;
@@ -406,23 +430,21 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
 {
     uint32_t now_ms = Mcu_TimeMs();
 
-    /* 1. 原子读取 Service 域提交的新参数配置 */
+    /* 1. 原子切换五维配置与滤波器系数 */
     if (axis->cfg_applied_seq != axis->cfg_publish_seq)
     {
         axis->active_cfg = axis->staged_cfg;
+        axis->active_load = axis->staged_load;
         axis->cfg_applied_seq = axis->cfg_publish_seq;
-        axis->fusion.pole_pairs = axis->active_cfg.electrical.pole_pairs;
-        axis->fusion.gear_ratio = axis->active_cfg.mechanics.gear_ratio;
-        axis->fusion.speed_pll_hz = axis->param_store.ram.speed_pll_hz;
-        sync_safety_limits(axis);
+        sync_safety_and_filters(axis);
     }
 
-    /* 2. 读取 Fast 域最新快照并完成外环传感器融合（双编辨圈/PLL 测速） */
+    /* 2. 消费 Fast 快照 + 外环多传感融合 */
     FastStatusSnap st = axis->fast_status_buf[axis->fast_status_idx];
     AxisFeedback fb = st.feedback;
     SensorFusion_StepOuter(&axis->fusion, axis->axis_index, axis->outer_dt_s, &fb);
 
-    /* 3. 低速温度采集与智能栅驱故障轮询 */
+    /* 3. 低速温度采集与智能栅驱故障 */
     if (axis->board->has_mosfet_temp)
     {
         uint16_t raw = Mcu_AdcReadSlow(axis->axis_index, MCU_ADC_TEMP_MOSFET);
@@ -435,7 +457,33 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
     }
     uint32_t gate_fault = Board_ReadGateDriverFault(axis->axis_index);
 
-    /* 4. 慢环正交保护（I^2*t 热积算 + 双温线性降额 + 通信看门狗） */
+    /* 4. 计算当前输出端实测出力，推进 4 kHz 负载扰动观测器（DOB）与碰撞/堵转保护 */
+    float applied_motor_tau = st.iq_a * axis->active_cfg.electrical.torque_constant_nm_per_a;
+    float applied_out_effort = LoadModel_MotorTorqueToOutputEffort(
+        &axis->active_load, applied_motor_tau, fb.joint_vel_rad_s);
+    float dob_comp_effort = 0.0f;
+    uint32_t load_faults = FAULT_BIT_NONE;
+
+#if CFG_ENABLE_LOAD_DOB
+    if (axis->state == AXIS_STATE_RUN)
+    {
+        float expected_drag = LoadModel_ComputeFeedforwardEffort(
+            &axis->active_load, fb.joint_pos_rad, fb.joint_vel_rad_s, 0.0f);
+        load_faults = LoadDob_Step(&axis->load_dob,
+                                   &axis->active_load,
+                                   fb.joint_vel_rad_s,
+                                   applied_out_effort,
+                                   expected_drag,
+                                   axis->outer_dt_s,
+                                   &dob_comp_effort);
+    }
+    else
+    {
+        LoadDob_Reset(&axis->load_dob, fb.joint_vel_rad_s);
+    }
+#endif
+
+    /* 5. 慢环正交保护（I^2*t + 双温降额 + 通信看门狗 + 栅驱 + 负载碰撞/堵转） */
     float derate_ratio = 1.0f;
     float i_rms_a = sqrtf(st.id_a * st.id_a + st.iq_a * st.iq_a);
     uint32_t slow_faults = Safety_EvalSlow(&axis->safety,
@@ -447,12 +495,17 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
                                            axis->state == AXIS_STATE_RUN,
                                            now_ms,
                                            &derate_ratio);
+    slow_faults |= load_faults;
     if (gate_fault != 0U)
     {
         slow_faults |= FAULT_BIT_GATE_DRIVER;
     }
     if (slow_faults != FAULT_BIT_NONE)
     {
+        if (Safety_GetSeverity(slow_faults) == FAULT_SEV_HARD_KILL)
+        {
+            Mcu_PwmDisable(axis->axis_index);
+        }
         BoardElectricalSample elec_snap = {st.ia_a, st.ib_a, st.ic_a, st.vbus_v, st.ibus_a, true};
         FocStepOutput foc_snap;
         memset(&foc_snap, 0, sizeof(foc_snap));
@@ -466,7 +519,7 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
         Safety_LatchAndFreeze(&axis->safety, slow_faults, &freeze);
     }
 
-    /* 5. 消费 Service 域投递的无锁单槽命令邮箱 */
+    /* 6. 消费 Service 域命令邮箱 */
     bool has_new_cmd = (axis->cmd_consumed_seq != axis->cmd_published_seq);
     AxisCommand cmd;
     memset(&cmd, 0, sizeof(cmd));
@@ -481,7 +534,7 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
         }
     }
 
-    /* 6. 唯一 5 态状态机决策（全部迁移只在 Control 域串行执行） */
+    /* 7. 唯一 5 态状态机决策 */
     if (axis->safety.latched_faults != FAULT_BIT_NONE)
     {
         if (axis->state != AXIS_STATE_FAULT)
@@ -538,7 +591,8 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
                 if (Commissioning_Start(&axis->commissioning,
                                         (CommissioningTaskId)cmd.payload.commissioning.task_id,
                                         &axis->scratch,
-                                        &axis->active_cfg) == PLAT_OK)
+                                        &axis->active_cfg,
+                                        &axis->active_load) == PLAT_OK)
                 {
                     axis->pending_comm_save = 0U;
                     transition_state(axis, AXIS_STATE_CALIBRATE, &fb);
@@ -568,14 +622,17 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
         }
     }
 
-    /* 7. 执行当前活动状态的输出计算，并发布下一拍 FastCommandSnap */
+    /* 8. 执行活动状态控制并发布 FastCommandSnap */
     if (axis->state == AXIS_STATE_RUN)
     {
         float eff_limit_a = axis->active_cfg.limits.current_limit_a * derate_ratio;
         float iq_ref_a = MotionCtrl_StepOuter(&axis->motion,
+                                              &axis->load_filters,
                                               &axis->active_cfg,
+                                              &axis->active_load,
                                               &axis->active_target,
                                               &fb,
+                                              dob_comp_effort,
                                               axis->outer_dt_s,
                                               eff_limit_a);
 
@@ -607,7 +664,7 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
         publish_fast_cmd(axis, &brake_cmd);
     }
 
-    /* 8. 发布单写者 AxisTelemetry 快照给 Service 域 */
+    /* 9. 发布遥测快照（含实测广义出力与 DOB 外部扰动估计） */
     uint8_t next_t = axis->telemetry_idx ^ 1U;
     AxisTelemetry *tel = &axis->telemetry_buf[next_t];
     tel->seq = axis->telemetry_buf[axis->telemetry_idx].seq + 1U;
@@ -619,9 +676,8 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
     tel->joint_vel_rad_s = fb.joint_vel_rad_s;
     tel->iq_a = st.iq_a;
     tel->id_a = st.id_a;
-    tel->torque_est_nm = st.iq_a * axis->active_cfg.electrical.torque_constant_nm_per_a *
-                         axis->active_cfg.mechanics.gear_ratio *
-                         (float)axis->active_cfg.mechanics.output_direction;
+    tel->torque_est_nm = applied_out_effort;
+    tel->dist_effort_est = axis->load_dob.dist_effort_hat;
     tel->vbus_v = st.vbus_v;
     tel->mosfet_temp_c = axis->mosfet_temp_c;
     tel->motor_temp_c = axis->motor_temp_c;
@@ -636,7 +692,6 @@ void Axis_ServicePoll(AxisRuntime *axis)
 {
     Mcu_WatchdogKick();
 
-    /* 1. 关波确认后后台提交自辨识/标定结果至 Page A 或 Page B */
 #if CFG_ENABLE_COMMISSIONING
     if (axis->pending_comm_save != 0U && Axis_IsSafeForFlash(axis))
     {
@@ -644,22 +699,34 @@ void Axis_ServicePoll(AxisRuntime *axis)
         uint8_t save_kind = axis->pending_comm_save;
         axis->pending_comm_save = 0U;
 
-        if (save_kind == 1U && res->has_rl)
+        if (save_kind == 1U)
         {
-            uint32_t rs_bits;
-            uint32_t ld_bits;
-            uint32_t lq_bits;
-            memcpy(&rs_bits, &res->rs_ohm, 4U);
-            memcpy(&ld_bits, &res->ld_h, 4U);
-            memcpy(&lq_bits, &res->lq_h, 4U);
-            (void)Axis_WriteParam(axis, 0x0202U, PARAM_TYPE_F32, rs_bits);
-            (void)Axis_WriteParam(axis, 0x0203U, PARAM_TYPE_F32, ld_bits);
-            (void)Axis_WriteParam(axis, 0x0204U, PARAM_TYPE_F32, lq_bits);
+            if (res->has_rl)
+            {
+                uint32_t rs_bits, ld_bits, lq_bits;
+                memcpy(&rs_bits, &res->rs_ohm, 4U);
+                memcpy(&ld_bits, &res->ld_h, 4U);
+                memcpy(&lq_bits, &res->lq_h, 4U);
+                (void)Axis_WriteParam(axis, 0x0202U, PARAM_TYPE_F32, rs_bits);
+                (void)Axis_WriteParam(axis, 0x0203U, PARAM_TYPE_F32, ld_bits);
+                (void)Axis_WriteParam(axis, 0x0204U, PARAM_TYPE_F32, lq_bits);
+            }
+            if (res->has_load_id)
+            {
+                uint32_t j_bits, b_bits, c_bits, bias_bits;
+                memcpy(&j_bits, &res->load_inertia_eq, 4U);
+                memcpy(&b_bits, &res->load_viscous_damping, 4U);
+                memcpy(&c_bits, &res->load_coulomb_friction, 4U);
+                memcpy(&bias_bits, &res->load_static_bias_effort, 4U);
+                (void)Axis_WriteParam(axis, 0x0606U, PARAM_TYPE_F32, j_bits);
+                (void)Axis_WriteParam(axis, 0x0607U, PARAM_TYPE_F32, b_bits);
+                (void)Axis_WriteParam(axis, 0x0608U, PARAM_TYPE_F32, c_bits);
+                (void)Axis_WriteParam(axis, 0x060AU, PARAM_TYPE_F32, bias_bits);
+            }
             (void)Axis_SaveUserParams(axis);
         }
         else if (save_kind == 2U && res->has_elec_zero)
         {
-            /* 打包 Page A 出厂标定块（不覆盖用户调参页 Page B） */
             FactoryCalibBlobHeader hdr;
             memset(&hdr, 0, sizeof(hdr));
             hdr.magic = FACTORY_CALIB_MAGIC;
@@ -682,7 +749,6 @@ void Axis_ServicePoll(AxisRuntime *axis)
     }
 #endif
 
-    /* 2. 安全关波后执行 Bootloader OTA 交接 */
     if (axis->bootload_requested && Axis_IsSafeForFlash(axis))
     {
         axis->bootload_requested = false;
@@ -753,13 +819,15 @@ Axis_WriteParam(AxisRuntime *axis, uint16_t param_id, ParamType type, uint32_t r
     {
         return st;
     }
-    MotorConfig candidate;
-    st = ParamStore_ExportMotorConfig(&axis->param_store, axis->board, &candidate);
+    MotorConfig cand_cfg;
+    LoadModel cand_load;
+    st = ParamStore_ExportModels(&axis->param_store, axis->board, &cand_cfg, &cand_load);
     if (st != PLAT_OK)
     {
         return st;
     }
-    axis->staged_cfg = candidate;
+    axis->staged_cfg = cand_cfg;
+    axis->staged_load = cand_load;
     Mcu_MemoryBarrier();
     axis->cfg_publish_seq = axis->cfg_publish_seq + 1U;
     (void)needs_recompute;
@@ -789,14 +857,16 @@ PlatformStatus Axis_RestoreUserDefaults(AxisRuntime *axis)
     {
         return PLAT_ERR_DENIED_STATE;
     }
-    MotorConfig candidate;
-    PlatformStatus st =
-        ParamStore_RestoreDefaults(&axis->param_store, axis->board, axis->preset_fn, &candidate);
+    MotorConfig cand_cfg;
+    LoadModel cand_load;
+    PlatformStatus st = ParamStore_RestoreDefaults(
+        &axis->param_store, axis->board, axis->preset_fn, &cand_cfg, &cand_load);
     if (st != PLAT_OK)
     {
         return st;
     }
-    axis->staged_cfg = candidate;
+    axis->staged_cfg = cand_cfg;
+    axis->staged_load = cand_load;
     Mcu_MemoryBarrier();
     axis->cfg_publish_seq = axis->cfg_publish_seq + 1U;
     return PLAT_OK;

@@ -28,6 +28,7 @@ INCLUDE_DIRS = [
     "platform/boards",
     "platform/sensors",
     "platform/motors",
+    "platform/load",
     "platform/kernel",
     "platform/runtime",
     "platform/commissioning",
@@ -47,8 +48,8 @@ def run(cmd: list[str], cwd: pathlib.Path = ROOT) -> str:
 
 def gate_architecture_boundaries() -> None:
     print("=== Gate 1: Architecture & Dependency Boundaries ===")
-    # 1. 核心与运行时禁止出现 MCU / BOARD 条件编译
-    for sub in ("platform/kernel", "platform/runtime"):
+    # 1. 核心、负载与运行时禁止出现 MCU / BOARD 条件编译
+    for sub in ("platform/kernel", "platform/runtime", "platform/load"):
         for path in (ROOT / sub).rglob("*.[ch]"):
             text = path.read_text(encoding="utf-8")
             if re.search(r"#\s*if.*\b(?:MCU_|BOARD_|AT32|STM32)", text):
@@ -68,6 +69,7 @@ def gate_architecture_boundaries() -> None:
         "platform/boards/board_spec.h",
         "platform/sensors/sensor_port.h",
         "platform/motors/motor_model.h",
+        "platform/load/load_model.h",
         "platform/kernel/safety_guard.h",
         "platform/runtime/param_store.h",
         "platform/commissioning/commissioning_port.h",
@@ -95,7 +97,7 @@ def gate_architecture_boundaries() -> None:
                 *inc_flags,
             ]
         )
-    print(f"  PASS: {len(headers)}/10 standalone header DAG checks + zero core #if leakage")
+    print(f"  PASS: {len(headers)}/11 standalone header DAG checks + zero core #if leakage")
 
 
 def gate_generate_and_sim() -> None:

@@ -5,42 +5,41 @@
 #include "board_spec.h"
 #include "sensor_port.h"
 #include "motor_model.h"
+#include "load_model.h"
 #include "safety_guard.h"
 #include "commissioning_port.h"
 #include "param_store.h"
 
 /*
- * [维5] 单写者三域运行时契约：
- * - Fast 域 (20 kHz ISR)：只做采样、单点快保护与 3 原语 FOC 执行器；不碰状态机和 Flash。
- * - Control 域 (2~4 kHz ISR)：唯一 5 态状态机所有者，消费 CmdMailbox，发布 FastCommandSnap。
- * - Service 域 (主循环)：协议、参数、标定落盘与 OTA；只读遥测快照，不碰实时控制状态。
- * - 零全局单例：AxisRuntime g_axes[N] 天然支持一板单轴或双轴。
+ * [维6/运行时] 五维正交单写者三域运行时契约：
+ * - Fast 域 (20 kHz ISR)：采编/采样、单点硬保护与唯一 3 原语 FOC 执行器；
+ * - Control 域 (2~4 kHz ISR)：唯一 5 态机、传感器融合、广义运动控制、负载前馈、DOB 扰动观测、
+ *   Notch/LPF 滤波链与慢保护（I^2*t / 温度 / 通信看门狗 / 无传感碰撞 / 堵转）；
+ * - Service 域 (主循环)：协议、分仓参数、标定与辨识落盘、OTA 交接。
  */
 
 typedef enum
 {
-    DRIVE_PRIM_FREEWHEEL = 0,     /* 高阻关波 */
-    DRIVE_PRIM_BRAKE_LOWSIDE = 1, /* 三下桥主动阻尼 */
-    DRIVE_PRIM_OPEN_VOLTAGE = 2,  /* 给定 vd/vq 与电角度（或单相选通） */
-    DRIVE_PRIM_CURRENT_DQ = 3,    /* 唯一电流闭环（正常控制与标定共用） */
+    DRIVE_PRIM_FREEWHEEL = 0,
+    DRIVE_PRIM_BRAKE_LOWSIDE = 1,
+    DRIVE_PRIM_OPEN_VOLTAGE = 2,
+    DRIVE_PRIM_CURRENT_DQ = 3,
 } DrivePrimitiveKind;
 
-/* Control 域 → Fast 域（单写者快照，双缓冲防撕裂） */
 typedef struct
 {
     uint32_t seq;
     DrivePrimitiveKind primitive;
-    uint8_t phase_mask_abc; /* 默认 0x7 */
+    uint8_t phase_mask_abc;
     bool override_elec_angle;
     uint16_t elec_angle_q15;
-    float d_ref; /* id_ref (A) 或 vd_ref (V) */
-    float q_ref; /* iq_ref (A) 或 vq_ref (V) */
+    float d_ref;
+    float q_ref;
     float current_limit_a;
     bool reset_integrators;
     bool clear_hw_fault;
 } FastCommandSnap;
 
-/* Fast 域 → Control 域（单写者快照，双缓冲防撕裂） */
 typedef struct
 {
     uint32_t seq;
@@ -56,7 +55,6 @@ typedef struct
     uint16_t isr_cycles;
 } FastStatusSnap;
 
-/* FOC 电流环内部状态（仅 Fast 域独占写） */
 typedef struct
 {
     float id_integral_v;
@@ -72,20 +70,18 @@ typedef struct
     bool observer_valid;
 } FocKernelState;
 
-/* 外环运动控制状态（仅 Control 域独占写） */
 typedef struct
 {
-    float speed_integral_a;
-    float speed_ramped_rad_s;
-    float prev_speed_ref_rad_s;
-    float otg_pos_rad;
-    float otg_vel_rad_s;
-    float otg_acc_rad_s2;
-    float otg_target_rad;
+    float speed_integral_effort; /* 输出端广义出力积分器（N·m 或 N） */
+    float speed_ramped;
+    float prev_speed_ref;
+    float otg_pos;
+    float otg_vel;
+    float otg_acc;
+    float otg_target;
     bool otg_initialized;
 } MotionKernelState;
 
-/* 单轴完整运行时实例（纯静态分配，无堆分配，无全局单例） */
 typedef struct AxisRuntime
 {
     uint8_t axis_index;
@@ -94,20 +90,24 @@ typedef struct AxisRuntime
     uint8_t outer_divider;
     uint8_t fast_tick_div;
 
-    /* 硬件规格、活动参数与控制配置 */
+    /* 五维配置对象（Control 域原子切换） */
     const BoardSpec *board;
     MotorPresetApplyFn preset_fn;
     ParamStoreContext param_store;
     MotorConfig active_cfg;
     MotorConfig staged_cfg;
+    LoadModel active_load;
+    LoadModel staged_load;
     volatile uint32_t cfg_publish_seq;
     uint32_t cfg_applied_seq;
 
-    /* 子系统状态 */
+    /* 核心控制、负载滤波/DOB 与安全子系统 */
     BoardOffsetState offsets;
     SensorFusionContext fusion;
     FocKernelState foc;
     MotionKernelState motion;
+    LoadFilterBank load_filters;
+    LoadDobState load_dob;
     SafetyGuard safety;
     CommissioningRunner commissioning;
     ServiceScratch scratch;
@@ -116,6 +116,7 @@ typedef struct AxisRuntime
     AxisState state;
     ControlMode active_mode;
     AxisCommand active_target;
+    float last_expected_effort;
     uint8_t pending_comm_save; /* 0=无 1=写PageB 2=写PageA */
     bool bootload_requested;
     uint32_t bootload_arg;
@@ -134,7 +135,7 @@ typedef struct AxisRuntime
     AxisTelemetry telemetry_buf[2];
     volatile uint8_t telemetry_idx;
 
-    /* 温度缓存（Control 域更新） */
+    /* 温度缓存 */
     float mosfet_temp_c;
     float motor_temp_c;
     bool motor_temp_valid;

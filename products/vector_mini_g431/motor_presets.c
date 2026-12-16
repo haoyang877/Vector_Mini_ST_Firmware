@@ -49,6 +49,10 @@ bool VectorMiniG431_ApplyPreset(uint32_t preset_id, UserParamRam *ram)
         ram->current_limit_a = 7.0f;
         ram->rated_current_a = 5.0f;
         ram->peak_current_a = 12.0f;
+        /* STM32G431 + HT8115-4 实机 ID_LOAD 标定空载直驱动力学基线 */
+        ram->load_inertia_eq = 0.000485f;
+        ram->load_viscous_damping = 0.0001f;
+        ram->load_coulomb_friction = 0.031f;
         ram->speed_kp = 0.05f * MINI_HT8115_KT_NM_PER_A;
         ram->speed_ki = 0.50f * MINI_HT8115_KT_NM_PER_A;
         ram->pos_kp = 10.0f;

@@ -48,7 +48,8 @@ flowchart TD
   - 6 关节产品预设集中在 [joint_presets.c](../../products/yg_robot_v1_at32/joint_presets.c)：`0x03/0x04` 左右轮（HT8115-4 直驱）、`0x05` Roll（HT8115-4 直驱）、`0x06/0x07` Pitch/Yaw（YQ-5708 40:1 双编，已校准空载动力学基线 `J_eq=0.018 / B=0.30 / Fc=0.25`）、`0x08` Lift（YQ-5708 40:1 ±30° 行程软限位）。
 - **STM32G431 `vector_mini_g431` 构建与资源约束**（纯 CMSIS 寄存器驱动，零 HAL `.c` 链接开销，依靠硬件 ART 加速保留 32 KiB 连续 SRAM 给运行状态与栈）：
   - 时钟 170 MHz（8 MHz HSE），`TIM1` 20 kHz 中心对齐互补 PWM，`ADC2` 4x 硬件过采样右移 2 位直出 12-bit 均值，`SPI2` 支持 TLE5012B 15-bit 3 线半双工重叠采样与通用 4 线磁编，`FDCAN1` 支持 `500K/2M`（G431 Loader 默认）与 `1M/5M`；
-  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，兼容 `vector_mini_st_g431` Bootloader，邮箱 `0x20007FE0`）门禁 `< 48,000 B`、总 SRAM `<= 24,576 B`、静态最大栈 `<= 2,048 B`（双目标实测 `44,120 / 44,232 B`、SRAM `13,024 B`、最大栈 `1,496 B`）；
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，兼容 `vector_mini_st_g431` Bootloader，邮箱 `0x20007FE0`）门禁 `< 48,000 B`、总 SRAM `<= 24,576 B`、静态最大栈 `<= 2,048 B`（双目标实测 `44,276 / 44,384 B`、SRAM `13,024 B`、最大栈 `1,496 B`）；
+  - 硬件触发与持久化关键契约：`TIM1->CR2.MMS = 111`（`OC4REF -> TIM1_TRGO`）不依赖 `BDTR.MOE` 在关波与运行态稳定 20 kHz 触发 `ADC2`（`JQDIS = 1` 静态注入序列），`Mcu_FlashErasePage` 按 `Page A = 6 KiB` 三页完整擦除并刷新 `FLASH_ACR_DCRST` 数据缓存；
   - 产品预设见 [motor_presets.c](../../products/vector_mini_g431/motor_presets.c)，板级模拟链路（`6 mΩ × 10x`，Vbus `10k/1k`，相电流 12 A 硬红线）见 [board_mini_g431_v1.c](../../platform/boards/mini_g431_v1/board_mini_g431_v1.c)。
 
 ## 参数分仓、四级覆盖链与 Flash 布局
@@ -115,8 +116,10 @@ AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套
   - 离线门禁（[verify.py](../../tools/verify.py)）：9 项门禁全部通过，包含架构边界与 11 头 DAG、3 产品生成、12 项全平台闭环仿真（含 FOC 电压圆无分支 Back-Calculation 防饱和回归）+ Mini G431 TLE5012B 15-bit + YG 扩展 CAN-FD 协议（含 `CMD 129/130`）与自检仿真、ARMClang 体积审计、AT32F456/STM32G431 双目标全量链接与官方 Bootloader OTA 打包复检、12 项单元测试、Ruff 静态检查及文档链接与仓库卫生校验；
   - Keil MDK 双芯片工程（[ESC-V5-AT32F456.uvprojx](../../products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) 与 [ESC-V5-STM32G431.uvprojx](../../products/vector_mini_g431/ESC-V5-STM32G431.uvprojx)）挂载于顶层工作区 [YG-ESC-V5.uvmpw](../../YG-ESC-V5.uvmpw)，四目标全部通过 `UV4.exe` `0 Error(s), 0 Warning(s)` 编译；
   - AT32F456 `yg_robot_v1_at32` 实机验证（空载 40:1 关节样机）：官方 `UpgradeClient` CAN-FD OTA 升级与确认、多停角 8/8 首板安全自检（`task_id=8`）、分段 DWT 耗时审计与 SRAM vs Flash 对照验证（`-O2 + ER_FAST` 实测 20 kHz 快环 IDLE `14.23 us` / LIVE RUN `18.47 us` avg `18.81 us` max，其中传感 `9.16 us` + 控制 `9.55 us`；4 kHz 外环 `20.61 us` avg、`overrun=0`）、20 kHz 片上高速示波器实测阶跃上升 `0.55 ms`、4 kHz Biquad Notch 实测双音 75 Hz 相电流抑制 `-31.5 dB`（15 Hz 通带偏差 `-0.31 dB`）与 24 槽物理谐波 `-9.4 dB`、全套角度/双编/持久化零位/2 圈齿槽标定与 3-LUT 断电 XIP 复载、`ID_LOAD` 负载自辨识，以及正式 CLI `verify-motion` 全链路闭环验收（OTG 超调 `0.00%` / 静差 `0.0000 rad`、MIT 正弦 RMS `0.0065 rad` / `kp=45` `0.0050 rad`、DOB 抗扰静差 `-81.6%`、无传感碰撞 `37.7 ms` 急停 + 64 B 黑匣子解码恢复）；
+  - STM32G431 `vector_mini_g431` 实机验证（空载 HT8115-4 21 极对直驱 + 板载 TLE5012B 15-bit 3 线半双工，CAN-FD `500K/2M` 通道 1，J-Link 烧录 `Standalone`）：8/8 首板安全自检（`mask=0x00FF`, `Vbus=26.82 V`, `noise=16 mA`, `TLE5012B=100.0%/0.044°`, `Iabc=[561,578,657] mA`, `KCL=56 mA`）、全套 6 项 5D 标定（`Rs=1.989 Ω / L=0.727 mH`、`1024` 点 `0.698°` 转子 LUT、`512` 点齿槽表命中 42/36/72 阶、`J_eq=0.000485 kg·m² / Fc=0.031 N·m`）与冷复位 Page A/B XIP 复载、20 kHz 阶跃录波（`0.30 ms` 上升、`id_rms=8.7 mA`）、4 kHz Notch 双音 75 Hz 相电流抑制 `-40.0 dB`（15 Hz 通带 `-0.92 dB`）、42 阶齿槽闭环抑制 `12.2 dB (-75.4%) / RMS -20.6%`、OTG +2.0 rad（`0.00%` 超调 / `0.0076 rad` 静差）、MIT（正弦 RMS `0.0079 rad` / 锁定 `0.0030 rad`）、DOB 抗扰静差 `-79.6%` 与无传感碰撞 `31.7 ms` 急停 + 64 B 黑匣子恢复；DWT 实测 20 kHz 快环 IDLE `19.36 µs` / RUN `24.26 µs`（`sensor 11.24 µs + ctrl 12.95 µs`）、4 kHz 外环 `15.5~16.5 µs`（`overrun=0`）；
   - 产线一键 CLI 工具见[5D 产线标定与验收 CLI 指南](../guides/commission_cli.md)。
-- **尚未覆盖实机验证（明确标识）**：
-  - STM32G431 `vector_mini_g431` 实物上板通电验证（TIM1/ADC2 采样极性、SPI2 TLE5012B 实测角度、FDCAN1 500K/2M OTA 与闭环电机实跑，待硬件就位后按台架流程补齐）；
+- **尚未覆盖实机验证与后续深度提速路线（明确标识）**：
+  - STM32G431 搭配现役 `vector_mini_st_g431` Bootloader 的实机 CAN-FD OTA 升级（当前样板原装旧 Bootloader 非 `0xA55A` 协议，已完整备份原片并通过 J-Link 验证 `Standalone`）；
   - AT32F456 / STM32G431 带载大电流工况下的热保护、I²t 降额与长期温升实机验收；
-  - 双轴或多轴产品（`axes > 1`）的真机并发调度验证。
+  - 双轴或多轴产品（`axes > 1`）的真机并发调度验证；
+  - 面向 40 kHz 内环或同核双轴的后续深度提速备选：① LTO 跨文件内联与消除快环临时拷贝；② 定时器提前触发 SPI DMA 隐藏磁编通信延时；③ 预计算 `inv_vbus` 与 STM32G431 `CCM-SRAM (0x10000000)` 挂载快环热代码。

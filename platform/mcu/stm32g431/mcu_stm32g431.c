@@ -169,6 +169,8 @@ static G431_COLD void pwm_init(uint32_t freq_hz, uint16_t deadtime_ns)
 
     uint32_t period = G431_CORE_HZ / (2U * freq_hz);
     TIM1->CR1 = TIM_CR1_ARPE | TIM_CR1_CMS_0; /* 中心对齐模式 1 */
+    /* MMS = 111 (OC4REF -> TRGO)：不依赖 BDTR.MOE，关波态也能稳定 20 kHz 触发 ADC2 注入采样 */
+    TIM1->CR2 = TIM_CR2_MMS_2 | TIM_CR2_MMS_1 | TIM_CR2_MMS_0;
     TIM1->PSC = 0U;
     TIM1->ARR = period;
     TIM1->RCR = 0U;
@@ -245,19 +247,19 @@ static G431_COLD void adc_init(void)
     /* ADC12 公共时钟：同步 HCLK/4 = 42.5 MHz，使能内部 VREFINT */
     ADC12_COMMON->CCR = (ADC_CCR_CKMODE_1 | ADC_CCR_CKMODE_0) | ADC_CCR_VREFEN;
 
-    /* ADC2：注入 4 通道 Ia(CH13)/Ib(CH3)/Ic(CH5)/Vbus(CH17)，TIM1_CH4 下降沿触发，4x 过采样右移 2 位 */
-    ADC2->CFGR = 0U;
+    /* ADC2：注入 4 通道 Ia(CH13)/Ib(CH3)/Ic(CH5)/Vbus(CH17)，禁用上下文队列 (JQDIS)，TIM1_TRGO(OC4REF) 下降沿触发，4x 过采样右移 2 位 */
+    ADC2->CFGR = ADC_CFGR_JQDIS;
     ADC2->CFGR2 = ADC_CFGR2_JOVSE | ADC_CFGR2_OVSR_0 | ADC_CFGR2_OVSS_1;
     ADC2->SMPR1 = (1UL << ADC_SMPR1_SMP3_Pos) | (1UL << ADC_SMPR1_SMP5_Pos); /* 6.5 cycles */
     ADC2->SMPR2 =
         (1UL << ADC_SMPR2_SMP13_Pos) | (2UL << ADC_SMPR2_SMP17_Pos); /* 6.5 / 12.5 cycles */
-    ADC2->JSQR = (3UL << ADC_JSQR_JL_Pos) | ADC_JSQR_JEXTSEL_0 | (2UL << ADC_JSQR_JEXTEN_Pos) |
+    ADC2->JSQR = (3UL << ADC_JSQR_JL_Pos) | (2UL << ADC_JSQR_JEXTEN_Pos) |
                  (13UL << ADC_JSQR_JSQ1_Pos) | (3UL << ADC_JSQR_JSQ2_Pos) |
                  (5UL << ADC_JSQR_JSQ3_Pos) | (17UL << ADC_JSQR_JSQ4_Pos);
     adc_calibrate_and_enable(ADC2);
 
-    /* ADC1：注入单通道内部 VREFINT (CH18)，软件触发 */
-    ADC1->CFGR = 0U;
+    /* ADC1：注入单通道内部 VREFINT (CH18)，禁用上下文队列 (JQDIS)，软件触发 */
+    ADC1->CFGR = ADC_CFGR_JQDIS;
     ADC1->CFGR2 = 0U;
     ADC1->SMPR2 = (7UL << ADC_SMPR2_SMP18_Pos); /* 640.5 cycles */
     ADC1->JSQR = (18UL << ADC_JSQR_JSQ1_Pos);
@@ -463,6 +465,13 @@ void Mcu_MemoryBarrier(void)
 
 void Mcu_WatchdogKick(void)
 {
+    /* 调试器断开可能清除 DEMCR.TRCENA，主循环零开销自恢复 DWT 周期计数 */
+    if ((CoreDebug->DEMCR & CoreDebug_DEMCR_TRCENA_Msk) == 0U ||
+        (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0U)
+    {
+        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    }
     /* 继承看门狗仅在已确认或 5 s 试运行窗口内喂狗，试运行异常时允许看门狗复位回退 Loader */
     if (!s_loader_present || McuG4_GetBootState() == 1U ||
         (uint32_t)(s_time_ms - s_trial_started_ms) < 5000U)
@@ -912,10 +921,22 @@ const void *Mcu_FlashXipPtr(uint32_t addr)
 
 G431_COLD PlatformStatus Mcu_FlashErasePage(uint32_t page_addr)
 {
-    if (s_flash_blocked || page_addr < G431_FLASH_FACTORY_ADDR ||
-        page_addr >= G431_FLASH_END_ADDR || (page_addr % G431_FLASH_PAGE_BYTES) != 0U)
+    uint32_t erase_bytes = 0U;
+    if (page_addr == G431_FLASH_FACTORY_ADDR)
+    {
+        erase_bytes = G431_FLASH_FACTORY_BYTES;
+    }
+    else if (page_addr == G431_FLASH_USER_A_ADDR || page_addr == G431_FLASH_USER_B_ADDR)
+    {
+        erase_bytes = G431_FLASH_USER_BYTES;
+    }
+    else
     {
         return PLAT_ERR_INVALID_ARG;
+    }
+    if (s_flash_blocked)
+    {
+        return PLAT_ERR_IO;
     }
     if (__get_IPSR() != 0U)
     {
@@ -927,13 +948,25 @@ G431_COLD PlatformStatus Mcu_FlashErasePage(uint32_t page_addr)
     if (ok)
     {
         adc_stop_triggers();
-        uint32_t page_idx = (page_addr - G431_FLASH_BASE_ADDR) / G431_FLASH_PAGE_BYTES;
-        FLASH->CR = (FLASH->CR & ~FLASH_CR_PNB_Msk) | FLASH_CR_PER | (page_idx << FLASH_CR_PNB_Pos);
-        FLASH->CR |= FLASH_CR_STRT;
-        ok = flash_wait_ready();
+        uint32_t acr = FLASH->ACR;
+        FLASH->ACR = acr & ~FLASH_ACR_DCEN;
+        __DSB();
+        for (uint32_t off = 0U; ok && off < erase_bytes; off += G431_FLASH_PAGE_BYTES)
+        {
+            uint32_t page_idx =
+                (page_addr + off - G431_FLASH_BASE_ADDR) / G431_FLASH_PAGE_BYTES;
+            FLASH->CR =
+                (FLASH->CR & ~FLASH_CR_PNB_Msk) | FLASH_CR_PER | (page_idx << FLASH_CR_PNB_Pos);
+            FLASH->CR |= FLASH_CR_STRT;
+            ok = flash_wait_ready();
+        }
         if (!s_flash_blocked)
         {
             FLASH->CR &= ~FLASH_CR_PER;
+            FLASH->ACR = (acr & ~FLASH_ACR_DCEN) | FLASH_ACR_DCRST;
+            __DSB();
+            FLASH->ACR = acr;
+            __DSB();
             flash_lock();
             adc_start_triggers();
         }

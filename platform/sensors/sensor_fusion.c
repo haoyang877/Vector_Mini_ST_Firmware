@@ -122,10 +122,13 @@ static bool compute_linear_hall_angle(const SensorCalibView *calib,
     }
     float s = ((float)sin_raw - calib->hall_sin_offset) / calib->hall_sin_amp;
     float c = ((float)cos_raw - calib->hall_cos_offset) / calib->hall_cos_amp;
-    if ((s * s + c * c) < 0.04f)
+    /* 兼容实机关节磁环偏心/气隙幅值衰减（r>=0.05 仍远高于 ADC 噪底），仅拒绝无磁/短路中心死区 */
+    if ((s * s + c * c) < 0.0025f)
     {
         return false;
     }
+    s = MathFast_Clamp(s, -1.0f, 1.0f);
+    c = MathFast_Clamp(c, -1.0f, 1.0f);
     float raw_rad = atan2f(s, c);
     if ((calib->calib_flags & SENSOR_CALIB_FLAG_HALL_INVERTED) != 0U)
     {
@@ -134,9 +137,16 @@ static bool compute_linear_hall_angle(const SensorCalibView *calib,
     float angle = MathFast_Wrap2Pi(raw_rad);
     if (calib->output_lut_q15_xip != NULL && calib->output_lut_size >= 64U)
     {
+        uint32_t lut_n = calib->output_lut_size;
         uint16_t q15 = (uint16_t)(angle * PLAT_RAD_TO_Q15);
-        uint32_t idx = ((uint32_t)q15 * (uint32_t)calib->output_lut_size) >> 16U;
-        q15 = (uint16_t)((int32_t)q15 + (int32_t)calib->output_lut_q15_xip[idx]);
+        uint32_t scaled = (uint32_t)q15 * lut_n;
+        uint32_t idx0 = scaled >> 16U;
+        uint32_t frac = scaled & 0xFFFFU;
+        uint32_t idx1 = (idx0 + 1U) % lut_n;
+        int32_t c0 = calib->output_lut_q15_xip[idx0];
+        int32_t c1 = calib->output_lut_q15_xip[idx1];
+        int32_t corr = c0 + (((c1 - c0) * (int32_t)frac) >> 16U);
+        q15 = (uint16_t)((int32_t)q15 + corr);
         angle = (float)q15 * PLAT_Q15_TO_RAD;
     }
     *out_angle_rad = angle;
@@ -393,7 +403,12 @@ void SensorFusion_StepOuter(SensorFusionContext *ctx,
     /* 首次上电用输出轴绝对角 + 减速比解算电机多圈整圈数，之后由高分辨率电机编连续追踪 */
     if (!ctx->multiturn_locked)
     {
-        float motor_rad = (float)ctx->prev_rotor_q15 * PLAT_Q15_TO_RAD;
+        uint32_t primask = Mcu_CriticalEnter();
+        uint16_t snap_rotor_q15 = ctx->prev_rotor_q15;
+        int64_t snap_accum_q15 = ctx->rotor_accum_q15;
+        Mcu_CriticalExit(primask);
+
+        float motor_rad = (float)snap_rotor_q15 * PLAT_Q15_TO_RAD;
         float dir = (float)ctx->calib.output_direction;
         float est_turns = (dir * ctx->gear_ratio * hall_angle_rad +
                            ctx->calib.dual_phase_offset_rad - motor_rad) /
@@ -403,9 +418,11 @@ void SensorFusion_StepOuter(SensorFusionContext *ctx,
             dir * (motor_rad + rounded_turns * PLAT_TWO_PI - ctx->calib.dual_phase_offset_rad) /
                 ctx->gear_ratio -
             ctx->calib.joint_zero_rad);
+        primask = Mcu_CriticalEnter();
         ctx->joint_anchor_rad = abs_joint_rad;
-        ctx->joint_anchor_rotor_q15 = ctx->rotor_accum_q15;
+        ctx->joint_anchor_rotor_q15 = snap_accum_q15;
         ctx->multiturn_locked = true;
+        Mcu_CriticalExit(primask);
         inout_fb->joint_pos_rad = abs_joint_rad;
         inout_fb->health_flags |= SENSOR_HEALTH_MULTITURN_READY;
     }

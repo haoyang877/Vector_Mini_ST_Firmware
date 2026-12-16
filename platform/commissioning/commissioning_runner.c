@@ -47,7 +47,7 @@ static CommissioningStepStatus step_identify_rl(CommissioningRunner *runner,
      */
     const uint32_t rs_settle_ticks = 3000U;
     const uint32_t rs_sample_ticks = 2000U;
-    const uint32_t l_half_period_ticks = 10U;
+    const uint32_t l_half_period_ticks = 6U;
     const uint32_t l_total_ticks = 4000U;
 
     out_drive->primitive = DRIVE_PRIM_OPEN_VOLTAGE;
@@ -118,13 +118,14 @@ static CommissioningStepStatus step_identify_rl(CommissioningRunner *runner,
 
     uint32_t phase_in_half = runner->stage_ticks % l_half_period_ticks;
     bool pos_half = ((runner->stage_ticks / l_half_period_ticks) & 1U) == 0U;
-    float dv_span = fmaxf(0.4f, runner->test_voltage_v - runner->v_low_v);
-    float v_ac = fminf(3.0f, fmaxf(0.8f, 0.65f * dv_span));
+    /* 严格约束方波谷值高于 v_low，确保高低阻/高低感电机全程单极性电流不过零 */
+    float dv_span = fmaxf(0.15f, runner->test_voltage_v - runner->v_low_v);
+    float v_ac = fminf(3.0f, 0.85f * dv_span);
     float v_applied = runner->test_voltage_v + (pos_half ? v_ac : -v_ac);
     out_drive->d_ref = v_applied;
 
-    /* 避开前 200 拍瞬态与每半周前 3 拍 PWM/ADC 流水延迟，采用梯形积分消除微分噪声与残余偏置 */
-    if (runner->stage_ticks >= 200U && phase_in_half >= 3U && phase_in_half < l_half_period_ticks)
+    /* 避开前 200 拍瞬态与每半周前 2 拍 PWM/ADC 流水延迟，采用梯形积分消除微分噪声与残余偏置 */
+    if (runner->stage_ticks >= 200U && phase_in_half >= 2U && phase_in_half < l_half_period_ticks)
     {
         float i_mid = 0.5f * (ia_a + runner->prev_i_a);
         float v_ind = v_applied - runner->v_dead_v - runner->result.rs_ohm * i_mid;

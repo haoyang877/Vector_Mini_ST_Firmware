@@ -58,7 +58,15 @@ python tools/commission_cli.py verify-cogging `
   --dll <ControlCANFD.dll> --node 7 --speed 0.25 --cogging-order 24 `
   --confirm-motion-safe --out outputs/cogging_verify_node7.json
 
-# 5. 通过现役 Bootloader 协议执行 CAN-FD OTA 升级并核对 CRC32 与 boot_state=1
+# 5. 首板安全自检（母线/噪声/编码器/三相 3ms 微脉冲极性与 KCL 平衡，不写 Flash）
+python tools/commission_cli.py self-test `
+  --dll <ControlCANFD.dll> --node 7 --out outputs/self_test_node7.json
+
+# 6. 读取 20 kHz / 4 kHz DWT 实时耗时审计（可加 --reset-peaks 开启新统计窗口）
+python tools/commission_cli.py diag `
+  --dll <ControlCANFD.dll> --node 7 --reset-peaks --out outputs/diag_node7.json
+
+# 7. 通过现役 Bootloader 协议执行 CAN-FD OTA 升级并核对 CRC32 与 boot_state=1
 python tools/commission_cli.py ota `
   --dll <ControlCANFD.dll> --node 7 --package <upgrade_package_dir> `
   --out outputs/ota_node7.json
@@ -73,7 +81,7 @@ python tools/commission_cli.py ota `
 | `cogging-only` | `cogging` | 已完成角度标定的轴单独更新 512 点齿槽表 |
 | `full` | `id-rl -> elec-zero -> rotor-lut -> dual-output -> cogging -> id-load` | 完整电机 + 传感 + 齿槽 + 负载参数辨识 |
 
-也可通过 `--tasks id-rl,elec-zero,cogging` 自定义顺序，全部可用任务名与固件 `CommissioningTaskId` 一一对应：`id-rl (1)`、`id-flux (2)`、`id-load (3)`、`rotor-lut (4)`、`elec-zero (5)`、`dual-output (6)`、`set-zero (7)`、`cogging (9)`。
+也可通过 `--tasks id-rl,elec-zero,cogging` 自定义顺序，全部可用任务名与固件 `CommissioningTaskId` 一一对应：`id-rl (1)`、`id-flux (2)`、`id-load (3)`、`rotor-lut (4)`、`elec-zero (5)`、`dual-output (6)`、`set-zero (7)`、`self-test (8)`、`cogging (9)`。
 
 ## JSON 证据报告契约
 

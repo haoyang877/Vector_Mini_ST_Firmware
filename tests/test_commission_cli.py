@@ -196,6 +196,28 @@ class TestCommissionCliOffline(unittest.TestCase):
         self.assertIsNone(snap.vbus_v)
         self.assertIsNone(snap.iq_a)
 
+    def test_diagnostics_and_self_test(self) -> None:
+        """Type 129 DWT 耗时审计（含峰值重置）与 task_id=8 首板安全自检须完整闭环。"""
+        d0 = self.client.get_diagnostics(reset_peaks=False)
+        self.assertEqual(d0["dwt"]["cpu_mhz"], 180)
+        self.assertEqual(d0["dwt"]["fast_max_cycles"], 2650)
+        self.assertFalse(d0["hw_check"]["completed"])
+
+        step = self.client.run_commissioning_task("self-test", poll_interval_s=0.0)
+        self.assertTrue(step["passed"])
+        self.assertEqual(step["task_id"], 8)
+
+        d1 = self.client.get_diagnostics(reset_peaks=True)
+        self.assertTrue(d1["hw_check"]["completed"])
+        self.assertTrue(d1["hw_check"]["passed"])
+        self.assertEqual(d1["hw_check"]["pass_mask"], "0x00FF")
+
+        d2 = self.client.get_diagnostics(reset_peaks=False)
+        self.assertEqual(d2["dwt"]["fast_max_cycles"], 2150)
+
+        # 确认 UpgradeClient 升级入口方法契约与 _cmd_ota 调用保持一致
+        self.assertTrue(callable(getattr(cli.UpgradeClient, "run", None)))
+
 
 if __name__ == "__main__":
     unittest.main()

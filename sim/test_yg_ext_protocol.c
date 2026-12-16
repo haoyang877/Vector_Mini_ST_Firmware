@@ -30,6 +30,11 @@ static bool svc_read_freeze(void *ctx, uint8_t axis, FaultFreezeFrame *out)
     return Axis_ReadFreezeFrame(&((AxisRuntime *)ctx)[axis], out);
 }
 
+static void svc_read_diag(void *ctx, uint8_t axis, bool reset_peaks, AxisDiagnostics *out)
+{
+    Axis_ReadDiagnostics(&((AxisRuntime *)ctx)[axis], reset_peaks, out);
+}
+
 static PlatformStatus
 svc_read_param(void *ctx, uint8_t axis, uint16_t id, ParamType *type, uint32_t *raw)
 {
@@ -178,6 +183,7 @@ int main(void)
         .request_bootloader = svc_boot,
         .read_identity = svc_read_id,
         .confirm_boot_image = svc_confirm_boot,
+        .read_diagnostics = svc_read_diag,
     };
     ProtocolBusLink link = {.bus_index = 0U, .pop_rx = Mcu_CanPopRx, .push_tx = Mcu_CanPushTx};
     assert(Protocol_Init(&svc, &link, 6U) == PLAT_OK);
@@ -232,6 +238,39 @@ int main(void)
     Protocol_Poll(&svc, &link, Mcu_TimeMs());
     rep = expect_yg_reply(&tx, 0x0003U);
     assert(rep.payload_length == 16U && rep.payload[4] == 1U && rep.payload[5] == 1U);
+
+    /* 1.5. 首板安全自检 (Type 160 task=8) + DWT 与硬件体检诊断查询 (Type 129) */
+    uint8_t hwc_pl[2] = {1U, (uint8_t)COMM_TASK_FACTORY_HW_CHECK};
+    send_yg_req(6U, 160U, 21U, hwc_pl, 2U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 160U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 0U);
+    for (unsigned t = 0U; t < 3200U; ++t)
+    {
+        SimMcu_StepPhysics(0U, axis.fast_dt_s);
+        Axis_FastTick20kHz(&axis);
+        if (SimMcu_ConsumeOuterIrq(0U))
+        {
+            Axis_ControlTickOuter(&axis);
+        }
+        if ((t % 20U) == 19U)
+        {
+            SimMcu_AdvanceTimeMs(1U);
+            Axis_ServicePoll(&axis);
+        }
+    }
+    uint8_t diag_reset = 1U;
+    send_yg_req(6U, 129U, 22U, &diag_reset, 1U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 129U);
+    assert(rep.payload_length == 44U && YgProtocol_ReadU16Le(rep.payload) == 0U);
+    assert(YgProtocol_ReadU32Le(rep.payload + 16U) >= 3200U);
+    assert(YgProtocol_ReadU16Le(rep.payload + 22U) == HW_CHECK_ALL_MASK);
+    assert((int16_t)YgProtocol_ReadU16Le(rep.payload + 32U) > 300);
+    assert((int16_t)YgProtocol_ReadU16Le(rep.payload + 34U) > 300);
+    assert((int16_t)YgProtocol_ReadU16Le(rep.payload + 36U) > 300);
+    assert(YgProtocol_ReadU16Le(rep.payload + 38U) < 100U);
+    assert(rep.payload[40] == 1U && rep.payload[41] == 1U);
 
     /* 2. Type 116 CONTROL 下发速度 12.0 rad/s 并校验 44B 反馈与闭环收敛 */
     uint8_t ctrl_pl[16];

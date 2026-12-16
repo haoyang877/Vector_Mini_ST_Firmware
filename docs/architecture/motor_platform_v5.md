@@ -86,6 +86,7 @@ AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套
 | `5` | `CALIB_ELEC_ZERO` | d 轴对齐平均电角度零位与编码器旋向，写入 `Page A` |
 | `6` | `CALIB_DUAL_OUTPUT` | 1.05 圈分桶采集输出轴线性霍尔正余弦幅值/偏置、多圈相位对齐与 1024 点首尾平滑输出 LUT，写入 `Page A` |
 | `7` | `SET_JOINT_ZERO` | 将当前机械位置写入持久化 `joint_zero_offset_rad`（`0x0306`）并更新 `Page B` |
+| `8` | `FACTORY_HW_CHECK` | 首板安全自检（100 ms 关波 Vbus/ADC 零偏噪声/编码器有效率与静止抖动 + 3 ms 低压 0°/120°/240° 三相微脉冲极性与 KCL 平衡），不写 Flash |
 | `9` | `CALIB_COGGING` | `0.25 rev/s` 正反各 2 圈闭环扫圈双向均值抵消库仑/粘性摩擦，生成 512 点零均值齿槽前馈表（`int16_t mA`），写入 `Page A` |
 
 20 kHz 齿槽前馈补偿在 [axis_runtime.c](../../platform/runtime/axis_runtime.c) 与 [sensor_fusion.c](../../platform/sensors/sensor_fusion.c) 中执行：
@@ -104,14 +105,15 @@ AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套
 | `116` | `CONTROL` | 16 B 控制帧：`mode=1` 力矩、`2` 速度、`3` 位置 OTG、`4` MIT 阻抗（`pos/vel/kp/kd/tff`），回复 44 B 遥测 |
 | `120 / 121 / 122 / 125` | `READ / WRITE / SAVE / RESTORE_PARAM` | 支持 2 B 原生 5D 参数 ID（2 B 读 / 7 B 写，兼顾 6 项 1 B 旧快捷号）、Page B 保存与保留 Page A 恢复默认 |
 | `128` | `READ_FREEZE_FRAME` | 有故障快照时直出裸 64 B `FaultFreezeFrame`（魔数 `"FF01"`）；无快照回 4 B 失败码 |
+| `129` | `GET_DIAGNOSTICS` | 0 B 只读或 1 B `op=1` 读并重置 DWT 峰值，返回 44 B DWT 20 kHz/4 kHz 耗时审计与最近一次 `self-test` 8 项测量报告 |
 | `160` | `CALIBRATION` | 2 B 请求 `[op, task_id]`（`op=0` 查询、`1` 启动、`2` 取消），6 B 回复含状态码、活跃任务与百分比进度 |
 
 ## 当前已验证范围与待实现边界
 
 - **已实现并验证**：
-  - 离线门禁（[verify.py](../../tools/verify.py)）：9 项门禁全部通过，包含架构边界与 11 头 DAG、3 产品生成、11 项全平台 + Mini G431 TLE5012B 15-bit + YG 扩展 CAN-FD 闭环物理仿真、ARMClang 体积审计、AT32F456/STM32G431 双目标全量链接与官方 Bootloader OTA 打包复检、单元测试、Ruff 静态检查及文档链接与仓库卫生校验；
+  - 离线门禁（[verify.py](../../tools/verify.py)）：9 项门禁全部通过，包含架构边界与 11 头 DAG、3 产品生成、12 项全平台闭环仿真（含 FOC 电压圆无分支 Back-Calculation 防饱和回归）+ Mini G431 TLE5012B 15-bit + YG 扩展 CAN-FD 协议与自检仿真、ARMClang 体积审计、AT32F456/STM32G431 双目标全量链接与官方 Bootloader OTA 打包复检、10 项单元测试、Ruff 静态检查及文档链接与仓库卫生校验；
   - Keil MDK 双芯片工程（[ESC-V5-AT32F456.uvprojx](../../products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) 与 [ESC-V5-STM32G431.uvprojx](../../products/vector_mini_g431/ESC-V5-STM32G431.uvprojx)）挂载于顶层工作区 [YG-ESC-V5.uvmpw](../../YG-ESC-V5.uvmpw)，四目标全部通过 `UV4.exe` `0 Error(s), 0 Warning(s)` 编译；
-  - AT32F456 `yg_robot_v1_at32` 实机验证（空载关节样机）：官方 `UpgradeClient` CAN-FD OTA 升级与确认、全套角度/双编/持久化零位/2 圈齿槽标定、断电冷重启 3-LUT XIP 复载、0.25/0.50/0.10/0.05 rad/s 齿槽抑制与库仑摩擦前馈联开；
+  - AT32F456 `yg_robot_v1_at32` 实机验证（空载 40:1 关节样机）：官方 `UpgradeClient` CAN-FD OTA 升级与确认、多停角 8/8 首板安全自检（`task_id=8`）、全工况 DWT 耗时审计（SPI2 11.25 MHz + 全热路径进 `ER_FAST`，20 kHz 快环均值 `20.5~21.9 us`、4 kHz OTG 外环 `overrun=0`）、全套角度/双编/持久化零位/2 圈齿槽标定与 3-LUT 断电 XIP 复载、`ID_LOAD` 负载自辨识、OTG 无冲击位置伺服（`0.10%` 超调 / `0.0004 rad` 静差）、MIT 阻抗控制（正弦跟踪 RMS `0.0067 rad`、`kp=45` 阶跃 `0.0060 rad`）、4 kHz DOB 抗扰补偿（未知摩擦静差降 `-81.8%`）与无传感碰撞硬急停 + 64 B 黑匣子解码恢复；
   - 产线一键 CLI 工具见[5D 产线标定与验收 CLI 指南](../guides/commission_cli.md)。
 - **尚未覆盖实机验证（明确标识）**：
   - STM32G431 `vector_mini_g431` 实物上板通电验证（TIM1/ADC2 采样极性、SPI2 TLE5012B 实测角度、FDCAN1 500K/2M OTA 与闭环电机实跑，待硬件就位后按台架流程补齐）；

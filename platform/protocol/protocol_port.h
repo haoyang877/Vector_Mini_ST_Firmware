@@ -42,9 +42,10 @@ typedef struct
     PlatformStatus (*save_user_params)(void *ctx, uint8_t axis);
     PlatformStatus (*restore_defaults)(void *ctx, uint8_t axis);
     PlatformStatus (*request_bootloader)(void *ctx, uint8_t axis, uint32_t arg);
-    /* 可选 OTA/身份回调（NULL 时自动回退为 Standalone 占位） */
+    /* 可选 OTA/身份/诊断回调（NULL 时自动回退为占位或 UNSUPPORTED） */
     void (*read_identity)(void *ctx, DeviceIdentityInfo *out);
     bool (*confirm_boot_image)(void *ctx, uint32_t version, uint32_t crc32);
+    void (*read_diagnostics)(void *ctx, uint8_t axis, bool reset_peaks, AxisDiagnostics *out);
 } DriveService;
 
 /* 协议收发接口（注入自板级/MCU CAN，便于纯离线协议单测） */

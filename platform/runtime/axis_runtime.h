@@ -145,6 +145,18 @@ typedef struct AxisRuntime
     float mosfet_temp_c;
     float motor_temp_c;
     bool motor_temp_valid;
+
+    /* DWT 实时周期统计与最近一次首板自检报告 */
+    uint32_t fast_tick_count;
+    uint32_t outer_budget_cycles;
+    uint32_t fast_cycles_avg_q4;
+    uint16_t fast_cycles_last;
+    uint16_t fast_cycles_max;
+    uint32_t outer_cycles_avg_q4;
+    uint16_t outer_cycles_last;
+    uint16_t outer_cycles_max;
+    uint16_t outer_overrun_count;
+    HwSelfTestReport last_hw_check;
 } AxisRuntime;
 
 typedef struct
@@ -167,6 +179,9 @@ void Axis_ServicePoll(AxisRuntime *axis);                                /* [SER
 bool Axis_PostCommand(AxisRuntime *axis, const AxisCommand *cmd);          /* [SERVICE] */
 void Axis_ReadTelemetry(const AxisRuntime *axis, AxisTelemetry *out);      /* [ATOMIC] */
 bool Axis_ReadFreezeFrame(const AxisRuntime *axis, FaultFreezeFrame *out); /* [ATOMIC] */
+void Axis_ReadDiagnostics(AxisRuntime *axis,
+                          bool reset_peaks,
+                          AxisDiagnostics *out); /* [SERVICE] */
 bool Axis_IsSafeForFlash(const AxisRuntime *axis);                         /* [SERVICE] */
 
 PlatformStatus Axis_ReadParam(const AxisRuntime *axis,

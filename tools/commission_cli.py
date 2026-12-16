@@ -54,6 +54,7 @@ MSG_WRITE_PARAM = 121
 MSG_SAVE_PARAM = 122
 MSG_RESTORE_DEFAULTS = 125
 MSG_FREEZE_FRAME = 128
+MSG_DIAGNOSTICS = 129
 MSG_CALIBRATION = 160
 
 RESULT_NAMES: dict[int, str] = {
@@ -99,8 +100,20 @@ TASK_SPECS: dict[str, tuple[int, bool, float, str]] = {
     "elec-zero": (5, True, 15.0, "d 轴对齐电角度零位标定"),
     "dual-output": (6, True, 60.0, "输出轴双编联合标定与 1024 点 LUT"),
     "set-zero": (7, False, 5.0, "置当前关节角为持久化机械零位"),
+    "self-test": (8, False, 5.0, "首板安全自检（母线/噪声/编码器/三相微脉冲极性）"),
     "cogging": (9, True, 35.0, "正反双圈 512 点齿槽转矩前馈表标定"),
 }
+
+HW_CHECK_BITS: tuple[tuple[int, str], ...] = (
+    (1 << 0, "VBUS_WINDOW"),
+    (1 << 1, "CURRENT_NOISE"),
+    (1 << 2, "ROTOR_VALID"),
+    (1 << 3, "ROTOR_STABLE"),
+    (1 << 4, "PHASE_A_PULSE"),
+    (1 << 5, "PHASE_B_PULSE"),
+    (1 << 6, "PHASE_C_PULSE"),
+    (1 << 7, "KCL_BALANCE"),
+)
 
 CALIB_SUITES: dict[str, tuple[str, ...]] = {
     "quick-angle": ("elec-zero", "rotor-lut"),
@@ -314,6 +327,80 @@ def decode_feedback_44b(payload: bytes) -> AxisStateSnapshot:
         mode=mode,
         sensor_health=health,
     )
+
+
+def decode_diagnostics_44b(payload: bytes) -> dict[str, Any]:
+    """解码 Type 129 返回的 44 字节 DWT 耗时审计与首板安全自检报告。"""
+    if len(payload) != 44:
+        raise ValueError(f"期望 44 字节诊断载荷，实收 {len(payload)} 字节")
+    (
+        code,
+        cpu_mhz,
+        fast_last,
+        fast_avg,
+        fast_max,
+        outer_last,
+        outer_avg,
+        outer_max,
+        fast_ticks,
+        outer_overrun,
+        pass_mask,
+        rotor_valid_pm,
+        rotor_span_q15,
+        vbus_10mv,
+        noise_peak_ma,
+        ia_ma,
+        ib_ma,
+        ic_ma,
+        kcl_err_ma,
+        completed,
+        passed,
+        _,
+    ) = struct.unpack("<8HI6H3hHBBH", payload)
+    if code != 0:
+        raise RuntimeError(f"读取诊断失败: {RESULT_NAMES.get(code, code)}")
+    mhz = float(cpu_mhz) if cpu_mhz > 0 else 1.0
+    fast_avg_us = fast_avg / mhz
+    fast_max_us = fast_max / mhz
+    outer_avg_us = outer_avg / mhz
+    outer_max_us = outer_max / mhz
+    passed_checks = [name for bit, name in HW_CHECK_BITS if (pass_mask & bit) != 0]
+    failed_checks = [name for bit, name in HW_CHECK_BITS if (pass_mask & bit) == 0]
+    return {
+        "dwt": {
+            "cpu_mhz": cpu_mhz,
+            "fast_tick_count": fast_ticks,
+            "fast_last_cycles": fast_last,
+            "fast_avg_cycles": fast_avg,
+            "fast_max_cycles": fast_max,
+            "fast_avg_us": round(fast_avg_us, 3),
+            "fast_max_us": round(fast_max_us, 3),
+            "fast_avg_pct": round(fast_avg_us / 50.0 * 100.0, 2),
+            "fast_max_pct": round(fast_max_us / 50.0 * 100.0, 2),
+            "outer_last_cycles": outer_last,
+            "outer_avg_cycles": outer_avg,
+            "outer_max_cycles": outer_max,
+            "outer_avg_us": round(outer_avg_us, 3),
+            "outer_max_us": round(outer_max_us, 3),
+            "outer_avg_pct": round(outer_avg_us / 250.0 * 100.0, 2),
+            "outer_max_pct": round(outer_max_us / 250.0 * 100.0, 2),
+            "outer_overrun_count": outer_overrun,
+        },
+        "hw_check": {
+            "completed": bool(completed),
+            "passed": bool(passed),
+            "pass_mask": f"0x{pass_mask:04X}",
+            "passed_checks": passed_checks,
+            "failed_checks": failed_checks if completed else [],
+            "vbus_v": round(vbus_10mv * 0.01, 2),
+            "noise_peak_ma": noise_peak_ma,
+            "rotor_valid_pct": round(rotor_valid_pm * 0.1, 1),
+            "rotor_span_q15": rotor_span_q15,
+            "rotor_span_deg": round(rotor_span_q15 * 360.0 / 65536.0, 4),
+            "phase_resp_ma": [ia_ma, ib_ma, ic_ma],
+            "kcl_err_ma": kcl_err_ma,
+        },
+    }
 
 
 def decode_freeze_frame(raw: bytes) -> dict[str, Any]:
@@ -584,6 +671,12 @@ class Platform5dClient:
             except ValueError:
                 continue
         raise TimeoutError(f"节点 {self.node} Type 128 冻结帧查询超时")
+
+    def get_diagnostics(self, *, reset_peaks: bool = False) -> dict[str, Any]:
+        """读取 Type 129 44 字节 DWT 实时耗时审计与最近一次首板自检报告。"""
+        payload = b"\x01" if reset_peaks else b""
+        rep = self.request(MSG_DIAGNOSTICS, payload)
+        return decode_diagnostics_44b(rep)
 
     def calibration_rpc(self, op: int, task_id: int) -> tuple[int, int, int]:
         """调用 Type 160 标定控制/进度查询，返回 (result_code, active_task, progress_pct)。"""
@@ -871,6 +964,10 @@ class Mock5dAxisTransport:
         self.cancel_count = 0
         self.freeze_frame: bytes | None = None
         self.fail_task_id: int | None = None
+        self.fast_max_cycles = 2650
+        self.outer_max_cycles = 4200
+        self.hw_check_completed = False
+        self.hw_check_mask = 0
         self.params_raw: dict[int, int] = {}
         self._init_default_params(gear_ratio)
 
@@ -986,6 +1083,37 @@ class Mock5dAxisTransport:
                 self.rx_queue.append((rx_id, self.freeze_frame))
             else:
                 self._reply(msg_type, seq, struct.pack("<HH", 8, 0))
+        elif msg_type == MSG_DIAGNOSTICS:
+            reset_peaks = len(payload) == 1 and payload[0] == 1
+            rep = struct.pack(
+                "<8HI6H3hHBBH",
+                0,
+                180,
+                2150,
+                2200,
+                self.fast_max_cycles,
+                3100,
+                3250,
+                self.outer_max_cycles,
+                120000,
+                0,
+                self.hw_check_mask,
+                1000,
+                12,
+                2800,
+                45,
+                920,
+                910,
+                915,
+                18,
+                1 if self.hw_check_completed else 0,
+                1 if (self.hw_check_completed and self.hw_check_mask == 0xFF) else 0,
+                0,
+            )
+            if reset_peaks:
+                self.fast_max_cycles = 2150
+                self.outer_max_cycles = 3100
+            self._reply(msg_type, seq, rep)
         elif msg_type == MSG_CALIBRATION:
             self._handle_calibration(seq, payload[0], payload[1])
 
@@ -1061,6 +1189,9 @@ class Mock5dAxisTransport:
                 return
             pct = min(100, self.task_polls * 50)
             if self.task_polls >= 2:
+                if self.active_task == 8:
+                    self.hw_check_completed = True
+                    self.hw_check_mask = 0xFF
                 self.active_task = 0
                 self.state = 5
             self._reply(MSG_CALIBRATION, seq, struct.pack("<HHBB", 0, 0, self.active_task, pct))
@@ -1124,8 +1255,17 @@ def _cmd_check_offline(args: argparse.Namespace) -> int:
     state = client.get_state()
     steps = [
         client.run_commissioning_task(name, poll_interval_s=0.0)
-        for name in ("id-rl", "elec-zero", "rotor-lut", "dual-output", "cogging", "set-zero")
+        for name in (
+            "self-test",
+            "id-rl",
+            "elec-zero",
+            "rotor-lut",
+            "dual-output",
+            "cogging",
+            "set-zero",
+        )
     ]
+    diag = client.get_diagnostics(reset_peaks=True)
     client.save_params()
     cog_eval = run_cogging_verification(
         client,
@@ -1146,8 +1286,11 @@ def _cmd_check_offline(args: argparse.Namespace) -> int:
         "caps": caps,
         "initial_state": state.to_dict(),
         "commissioning_steps": steps,
+        "diagnostics": diag,
         "cogging_verification": cog_eval,
-        "passed": all(s["passed"] for s in steps) and cog_eval["passed"],
+        "passed": all(s["passed"] for s in steps)
+        and diag["hw_check"]["passed"]
+        and cog_eval["passed"],
     }
     _write_report(args.out, report)
     print(
@@ -1333,6 +1476,67 @@ def _cmd_verify_cogging(args: argparse.Namespace) -> int:
         return 0 if eval_res["passed"] else 1
 
 
+def _cmd_diag(args: argparse.Namespace) -> int:
+    catalog = ParamCatalog()
+    with _open_hardware_bus(args) as bus:
+        client = Platform5dClient(bus, args.node, catalog=catalog)
+        info = client.identify(expected_uid=_parse_uid_hex(args.expected_uid))
+        diag = client.get_diagnostics(reset_peaks=args.reset_peaks)
+        report = {
+            "mode": "diag",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "node": args.node,
+            "uid_hex": info["uid_hex"],
+            "reset_peaks": bool(args.reset_peaks),
+            "diagnostics": diag,
+            "passed": diag["dwt"]["outer_overrun_count"] == 0,
+        }
+        _write_report(args.out, report)
+        d = diag["dwt"]
+        print(
+            f"[diag] node={args.node} CPU={d['cpu_mhz']} MHz | "
+            f"Fast20k avg={d['fast_avg_us']:.2f}us ({d['fast_avg_pct']:.1f}%) "
+            f"max={d['fast_max_us']:.2f}us ({d['fast_max_pct']:.1f}%) | "
+            f"Outer4k avg={d['outer_avg_us']:.2f}us ({d['outer_avg_pct']:.1f}%) "
+            f"max={d['outer_max_us']:.2f}us ({d['outer_max_pct']:.1f}%) | "
+            f"overrun={d['outer_overrun_count']}"
+        )
+        return 0 if report["passed"] else 1
+
+
+def _cmd_self_test(args: argparse.Namespace) -> int:
+    catalog = ParamCatalog()
+    with _open_hardware_bus(args) as bus:
+        client = Platform5dClient(bus, args.node, catalog=catalog)
+        info = client.identify(expected_uid=_parse_uid_hex(args.expected_uid))
+        if args.clear_fault:
+            client.clear_fault()
+        client.stop()
+        step = client.run_commissioning_task("self-test", poll_interval_s=0.05)
+        diag = client.get_diagnostics(reset_peaks=False)
+        hw = diag["hw_check"]
+        report = {
+            "mode": "self-test",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "node": args.node,
+            "uid_hex": info["uid_hex"],
+            "step": step,
+            "diagnostics": diag,
+            "passed": bool(step["passed"] and hw["completed"] and hw["passed"]),
+        }
+        _write_report(args.out, report)
+        verdict = "PASS" if report["passed"] else "FAIL"
+        print(
+            f"[self-test] {verdict} | mask={hw['pass_mask']} | "
+            f"Vbus={hw['vbus_v']:.2f}V | noise={hw['noise_peak_ma']}mA | "
+            f"rotor={hw['rotor_valid_pct']:.1f}% span={hw['rotor_span_deg']:.3f}deg | "
+            f"Iabc={hw['phase_resp_ma']}mA KCL={hw['kcl_err_ma']}mA"
+        )
+        if hw["failed_checks"]:
+            print(f"  FAILED CHECKS: {', '.join(hw['failed_checks'])}")
+        return 0 if report["passed"] else 1
+
+
 def _cmd_ota(args: argparse.Namespace) -> int:
     pkg_dir = Path(args.package).resolve()
     pkg = UpgradePackage.load(pkg_dir, target_selection=args.target)
@@ -1345,7 +1549,7 @@ def _cmd_ota(args: argparse.Namespace) -> int:
             before["uid_bytes"],
             on_stage=lambda text: print(f"[ota] {text}", flush=True),
         )
-        summary = up.upgrade(pkg)
+        summary = up.run(pkg)
         after = client.identify(expected_uid=before["uid_bytes"])
         report = {
             "mode": "ota",
@@ -1428,6 +1632,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_cog.add_argument("--min-rms-reduction-pct", type=float, default=30.0, help="RMS 降幅门槛 %%")
     p_cog.add_argument("--confirm-motion-safe", action="store_true", help="明确确认电机可安全旋转")
 
+    p_diag = sub.add_parser("diag", help="读取 20 kHz / 4 kHz DWT 实时耗时审计与最近自检状态")
+    _add_bus_args(p_diag)
+    p_diag.add_argument("--reset-peaks", action="store_true", help="读取后清零历史峰值计数")
+
+    p_st = sub.add_parser("self-test", help="执行首板安全自检（母线/噪声/编码器/三相微脉冲极性）")
+    _add_bus_args(p_st)
+    p_st.add_argument("--clear-fault", action="store_true", help="自检前先尝试清故障")
+
     p_ota = sub.add_parser("ota", help="通过现役 Bootloader 协议执行 CAN-FD OTA 升级并确认镜像")
     _add_bus_args(p_ota)
     p_ota.add_argument("--package", required=True, help="package_image.py 生成的升级包目录")
@@ -1446,6 +1658,8 @@ def main(argv: list[str] | None = None) -> int:
         "params": _cmd_params,
         "calibrate": _cmd_calibrate,
         "verify-cogging": _cmd_verify_cogging,
+        "diag": _cmd_diag,
+        "self-test": _cmd_self_test,
         "ota": _cmd_ota,
     }
     return handlers[args.command](args)

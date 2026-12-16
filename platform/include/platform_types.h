@@ -169,4 +169,47 @@ typedef struct
     uint8_t commissioning_progress_pct;
 } AxisTelemetry;
 
+/* 首板安全自检（Bring-up Self-Test）分项通过掩码 */
+typedef enum
+{
+    HW_CHECK_BIT_VBUS = (1U << 0),          /* 母线电压处于安全窗口 */
+    HW_CHECK_BIT_CURRENT_NOISE = (1U << 1), /* 关波三相零偏噪声达标 */
+    HW_CHECK_BIT_ROTOR_VALID = (1U << 2),   /* 转子编码器有效帧率达标 */
+    HW_CHECK_BIT_ROTOR_STABLE = (1U << 3),  /* 转子静止角抖动达标 */
+    HW_CHECK_BIT_PHASE_A = (1U << 4),       /* A 相微脉冲导通与采样极性正确 */
+    HW_CHECK_BIT_PHASE_B = (1U << 5),       /* B 相微脉冲导通与采样极性正确 */
+    HW_CHECK_BIT_PHASE_C = (1U << 6),       /* C 相微脉冲导通与采样极性正确 */
+    HW_CHECK_BIT_KCL_BALANCE = (1U << 7),   /* 三相 KCL (Ia+Ib+Ic) 残差达标 */
+    HW_CHECK_ALL_MASK = 0x00FFU,
+} HwSelfTestPassMask;
+
+/* 首板安全自检测量报告（20 B，AT32/STM32 双芯片共用） */
+typedef struct
+{
+    uint16_t pass_mask;
+    uint16_t rotor_valid_permille; /* 0..1000 (0.1%) */
+    uint16_t rotor_span_q15;       /* 关波静止编码器峰峰值抖动 (Q15) */
+    uint16_t vbus_10mv;            /* 母线电压均值 (0.01 V) */
+    uint16_t noise_peak_ma;        /* 关波三相最大相电流噪声峰值 (mA) */
+    int16_t phase_resp_ma[3];      /* 0°/120°/240° 激励对应主相稳态电流 (mA) */
+    uint16_t kcl_err_ma;           /* 三相脉冲窗口最大 |Ia+Ib+Ic| 残差 (mA) */
+    uint8_t completed;             /* 0=未运行 1=已完成 */
+    uint8_t passed;                /* 1=全部 8 项通过 */
+} HwSelfTestReport;
+
+/* DWT 实时耗时审计与最近一次首板自检诊断快照 */
+typedef struct
+{
+    uint16_t cycles_per_us;
+    uint16_t fast_last_cycles;
+    uint16_t fast_avg_cycles;
+    uint16_t fast_max_cycles;
+    uint16_t outer_last_cycles;
+    uint16_t outer_avg_cycles;
+    uint16_t outer_max_cycles;
+    uint16_t outer_overrun_count;
+    uint32_t fast_tick_count;
+    HwSelfTestReport hw_check;
+} AxisDiagnostics;
+
 #endif /* PLATFORM_TYPES_H */

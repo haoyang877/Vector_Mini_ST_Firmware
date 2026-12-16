@@ -41,6 +41,15 @@ static bool svc_read_freeze_frame(void *ctx, uint8_t axis, FaultFreezeFrame *out
     return axis < PRODUCT_AXIS_COUNT && Axis_ReadFreezeFrame(&axes[axis], out);
 }
 
+static void svc_read_diagnostics(void *ctx, uint8_t axis, bool reset_peaks, AxisDiagnostics *out)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis < PRODUCT_AXIS_COUNT)
+    {
+        Axis_ReadDiagnostics(&axes[axis], reset_peaks, out);
+    }
+}
+
 static PlatformStatus svc_read_param(
     void *ctx, uint8_t axis, uint16_t param_id, ParamType *out_type, uint32_t *out_raw_bits)
 {
@@ -125,14 +134,17 @@ static void svc_read_identity(void *ctx, DeviceIdentityInfo *out)
         out->sn_valid = true;
     }
 
-    out->target_layout[0] = TARGET_MCU;
-    out->target_layout[1] = TARGET_LAYOUT;
-    out->target_layout[2] = TARGET_PARAM_ABI;
-    out->target_layout[3] = TARGET_SCHEMA;
-    out->target_layout[4] = TARGET_APP_BASE;
-    out->target_layout[5] = TARGET_APP_BYTES;
-    out->target_layout[6] = TARGET_LOADER_BYTES;
-    out->target_layout[7] = TARGET_IDENTITY_BASE;
+    static const uint32_t s_layout[8] = {
+        TARGET_MCU,
+        TARGET_LAYOUT,
+        TARGET_PARAM_ABI,
+        TARGET_SCHEMA,
+        TARGET_APP_BASE,
+        TARGET_APP_BYTES,
+        TARGET_LOADER_BYTES,
+        TARGET_IDENTITY_BASE,
+    };
+    memcpy(out->target_layout, s_layout, sizeof(s_layout));
 }
 
 static bool svc_confirm_boot_image(void *ctx, uint32_t version, uint32_t crc32)
@@ -259,6 +271,7 @@ int main(void)
         .request_bootloader = svc_request_bootloader,
         .read_identity = svc_read_identity,
         .confirm_boot_image = svc_confirm_boot_image,
+        .read_diagnostics = svc_read_diagnostics,
     };
     const ProtocolBusLink link = {
         .bus_index = 0U,

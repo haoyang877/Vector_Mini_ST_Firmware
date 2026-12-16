@@ -343,7 +343,7 @@ static AT32_COLD void spi_encoder_init(void)
     spi_default_para_init(&spi);
     spi.transmission_mode = SPI_TRANSMIT_FULL_DUPLEX;
     spi.master_slave_mode = SPI_MODE_MASTER;
-    spi.mclk_freq_division = SPI_MCLK_DIV_32; /* 180 MHz / 32 = 5.625 MHz */
+    spi.mclk_freq_division = SPI_MCLK_DIV_16; /* 180 MHz / 16 = 11.25 MHz (MT6835 上限 16 MHz) */
     spi.first_bit_transmission = SPI_FIRST_BIT_MSB;
     spi.frame_bit_num = SPI_FRAME_16BIT;
     spi.clock_polarity = SPI_CLOCK_POLARITY_HIGH;
@@ -708,7 +708,7 @@ uint16_t Mcu_AdcReadSlow(uint8_t axis, McuAdcChannel channel)
 
 static void spi_cs_delay(void)
 {
-    for (unsigned i = 0U; i < 36U; ++i)
+    for (unsigned i = 0U; i < 16U; ++i)
     {
         __NOP();
     }
@@ -749,7 +749,7 @@ bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
     {
         return false;
     }
-    uint32_t timeout = 2U * (uint32_t)s_spi_active_words * 16U * 32U;
+    uint32_t timeout = 4U * (uint32_t)s_spi_active_words * 16U * 16U;
     bool timed_out = false;
     while (DMA2_CHANNEL1->dtcnt != 0U || (SPI2->sts & SPI_I2S_BF_FLAG) != 0U)
     {

@@ -112,13 +112,7 @@ def run_cmd(cmd: list[str], cwd: pathlib.Path = ROOT) -> str:
     return proc.stdout + proc.stderr
 
 
-HOT_O2_STEMS = {
-    "drive_foc",
-    "math_fast",
-    "safety_guard",
-    "sensor_fusion",
-    "board_yg_esc_v1",
-}
+HOT_O2_STEMS: set[str] = set()
 
 
 def compile_c(

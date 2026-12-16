@@ -35,6 +35,7 @@
 #define YG_EXT_MSG_SAVE_PARAM 122U
 #define YG_EXT_MSG_RESTORE_DEF 125U
 #define YG_EXT_MSG_FREEZE_FRAME 128U
+#define YG_EXT_MSG_DIAGNOSTICS 129U
 #define YG_EXT_MSG_CALIBRATION 160U
 
 #define YG_RES_OK 0U
@@ -176,22 +177,18 @@ encode_feedback_44b(const DriveService *svc, uint16_t code, uint16_t seq, uint8_
     YgProtocol_WriteU16Le(out + 2U, seq);
     YgProtocol_WriteU32Le(out + 4U, map_5d_faults_to_wire(tel.fault_bits));
 
-    YgProtocol_WriteU32Le(out + 8U,
-                          (uint32_t)scale_clamp(NAN, 1000.0f, INT32_MAX, 1U << 0U, &valid));
+    YgProtocol_WriteU32Le(out + 8U, 0x80000000U);
     YgProtocol_WriteU32Le(
         out + 12U, (uint32_t)scale_clamp(tel.joint_pos_rad, 1000.0f, INT32_MAX, 1U << 1U, &valid));
-    YgProtocol_WriteU32Le(out + 16U,
-                          (uint32_t)scale_clamp(NAN, 1000.0f, INT32_MAX, 1U << 2U, &valid));
+    YgProtocol_WriteU32Le(out + 16U, 0x80000000U);
     YgProtocol_WriteU32Le(
         out + 20U,
         (uint32_t)scale_clamp(tel.joint_vel_rad_s, 1000.0f, INT32_MAX, 1U << 3U, &valid));
 
     YgProtocol_WriteU16Le(out + 26U,
                           (uint16_t)scale_clamp(tel.vbus_v, 100.0f, INT16_MAX, 1U << 4U, &valid));
-    YgProtocol_WriteU16Le(out + 28U,
-                          (uint16_t)scale_clamp(NAN, 1000.0f, INT16_MAX, 1U << 5U, &valid));
-    YgProtocol_WriteU16Le(out + 30U,
-                          (uint16_t)scale_clamp(NAN, 1000.0f, INT16_MAX, 1U << 6U, &valid));
+    YgProtocol_WriteU16Le(out + 28U, 0x8000U);
+    YgProtocol_WriteU16Le(out + 30U, 0x8000U);
     YgProtocol_WriteU16Le(out + 32U,
                           (uint16_t)scale_clamp(tel.iq_a, 1000.0f, INT16_MAX, 1U << 7U, &valid));
     YgProtocol_WriteU16Le(
@@ -672,6 +669,46 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
                 continue;
             }
             YgProtocol_WriteU16Le(rep, YG_RES_FAILED);
+            break;
+        }
+
+        case YG_EXT_MSG_DIAGNOSTICS:
+        {
+            if (req.payload_length > 1U)
+            {
+                YgProtocol_WriteU16Le(rep, YG_RES_BAD_LENGTH);
+                break;
+            }
+            if (service->read_diagnostics == NULL)
+            {
+                YgProtocol_WriteU16Le(rep, YG_RES_UNSUPPORTED);
+                break;
+            }
+            bool reset_peaks = (req.payload_length == 1U && req.payload[0] == 1U);
+            AxisDiagnostics d;
+            service->read_diagnostics(service->user_ctx, 0U, reset_peaks, &d);
+            YgProtocol_WriteU16Le(rep + 0U, YG_RES_OK);
+            YgProtocol_WriteU16Le(rep + 2U, d.cycles_per_us);
+            YgProtocol_WriteU16Le(rep + 4U, d.fast_last_cycles);
+            YgProtocol_WriteU16Le(rep + 6U, d.fast_avg_cycles);
+            YgProtocol_WriteU16Le(rep + 8U, d.fast_max_cycles);
+            YgProtocol_WriteU16Le(rep + 10U, d.outer_last_cycles);
+            YgProtocol_WriteU16Le(rep + 12U, d.outer_avg_cycles);
+            YgProtocol_WriteU16Le(rep + 14U, d.outer_max_cycles);
+            YgProtocol_WriteU32Le(rep + 16U, d.fast_tick_count);
+            YgProtocol_WriteU16Le(rep + 20U, d.outer_overrun_count);
+            YgProtocol_WriteU16Le(rep + 22U, d.hw_check.pass_mask);
+            YgProtocol_WriteU16Le(rep + 24U, d.hw_check.rotor_valid_permille);
+            YgProtocol_WriteU16Le(rep + 26U, d.hw_check.rotor_span_q15);
+            YgProtocol_WriteU16Le(rep + 28U, d.hw_check.vbus_10mv);
+            YgProtocol_WriteU16Le(rep + 30U, d.hw_check.noise_peak_ma);
+            YgProtocol_WriteU16Le(rep + 32U, (uint16_t)d.hw_check.phase_resp_ma[0]);
+            YgProtocol_WriteU16Le(rep + 34U, (uint16_t)d.hw_check.phase_resp_ma[1]);
+            YgProtocol_WriteU16Le(rep + 36U, (uint16_t)d.hw_check.phase_resp_ma[2]);
+            YgProtocol_WriteU16Le(rep + 38U, d.hw_check.kcl_err_ma);
+            rep[40] = d.hw_check.completed;
+            rep[41] = d.hw_check.passed;
+            rep_len = 44U;
             break;
         }
 

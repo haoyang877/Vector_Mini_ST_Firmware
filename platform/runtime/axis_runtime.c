@@ -20,6 +20,25 @@
 #define CFG_ENABLE_LOAD_DOB 1
 #endif
 
+static uint16_t record_cycle_stat(uint32_t elapsed, uint16_t *last, uint32_t *avg_q4, uint16_t *max_cyc)
+{
+    uint16_t cyc = (elapsed > 65535U) ? 65535U : (uint16_t)elapsed;
+    *last = cyc;
+    if (*avg_q4 == 0U)
+    {
+        *avg_q4 = (uint32_t)cyc << 4U;
+    }
+    else
+    {
+        *avg_q4 += (uint32_t)cyc - (*avg_q4 >> 4U);
+    }
+    if (cyc > *max_cyc)
+    {
+        *max_cyc = cyc;
+    }
+    return cyc;
+}
+
 static int16_t saturate_i16(float value)
 {
     if (!isfinite(value))
@@ -195,6 +214,7 @@ PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
     axis->fast_dt_s = 1.0f / (float)opt->pwm_freq_hz;
     axis->outer_dt_s = 1.0f / (float)opt->outer_freq_hz;
     axis->outer_divider = (uint8_t)(opt->pwm_freq_hz / opt->outer_freq_hz);
+    axis->outer_budget_cycles = (Mcu_CyclesPerUs() * 1000000U) / opt->outer_freq_hz;
     axis->state = AXIS_STATE_OFF;
 
     Mcu_PwmDisable(axis->axis_index);
@@ -345,6 +365,11 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
             {
                 axis->pending_comm_save = 2U;
             }
+            else if (step_st == COMM_STEP_DONE_NO_SAVE &&
+                     axis->commissioning.completed_task == COMM_TASK_FACTORY_HW_CHECK)
+            {
+                axis->last_hw_check = axis->commissioning.result.hw_check;
+            }
             else if (step_st == COMM_STEP_FAILED && comm_fault == FAULT_BIT_NONE)
             {
                 comm_fault = FAULT_BIT_CALIBRATION_FAIL;
@@ -466,7 +491,11 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     snap->fast_fault_bits = fast_faults;
     snap->pwm_actually_off = Mcu_PwmIsDisabled(axis->axis_index);
     snap->offsets_ready = axis->offsets.ready;
-    snap->isr_cycles = (uint16_t)(Mcu_CyclesNow() - start_cycles);
+    snap->isr_cycles = record_cycle_stat(Mcu_CyclesNow() - start_cycles,
+                                         &axis->fast_cycles_last,
+                                         &axis->fast_cycles_avg_q4,
+                                         &axis->fast_cycles_max);
+    axis->fast_tick_count++;
     Mcu_MemoryBarrier();
     axis->fast_status_idx = next_s;
 
@@ -479,6 +508,7 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
 
 void Axis_ControlTickOuter(AxisRuntime *axis)
 {
+    uint32_t outer_start = Mcu_CyclesNow();
     uint32_t now_ms = Mcu_TimeMs();
 
     /* 1. 原子切换五维配置与滤波器系数 */
@@ -761,6 +791,17 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
     tel->commissioning_progress_pct = axis->commissioning.progress_pct;
     Mcu_MemoryBarrier();
     axis->telemetry_idx = next_t;
+
+    uint32_t outer_elapsed = Mcu_CyclesNow() - outer_start;
+    (void)record_cycle_stat(outer_elapsed,
+                            &axis->outer_cycles_last,
+                            &axis->outer_cycles_avg_q4,
+                            &axis->outer_cycles_max);
+    if (axis->outer_budget_cycles > 0U && outer_elapsed > axis->outer_budget_cycles &&
+        axis->outer_overrun_count < 65535U)
+    {
+        axis->outer_overrun_count++;
+    }
 }
 
 #if CFG_ENABLE_COMMISSIONING
@@ -915,6 +956,13 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
 }
 #endif
 
+static void write_f32_param(AxisRuntime *axis, uint16_t param_id, float value)
+{
+    uint32_t bits = 0U;
+    memcpy(&bits, &value, 4U);
+    (void)Axis_WriteParam(axis, param_id, PARAM_TYPE_F32, bits);
+}
+
 void Axis_ServicePoll(AxisRuntime *axis)
 {
     Mcu_WatchdogKick();
@@ -930,25 +978,16 @@ void Axis_ServicePoll(AxisRuntime *axis)
         {
             if (res->has_rl)
             {
-                uint32_t rs_bits, ld_bits, lq_bits;
-                memcpy(&rs_bits, &res->rs_ohm, 4U);
-                memcpy(&ld_bits, &res->ld_h, 4U);
-                memcpy(&lq_bits, &res->lq_h, 4U);
-                (void)Axis_WriteParam(axis, 0x0202U, PARAM_TYPE_F32, rs_bits);
-                (void)Axis_WriteParam(axis, 0x0203U, PARAM_TYPE_F32, ld_bits);
-                (void)Axis_WriteParam(axis, 0x0204U, PARAM_TYPE_F32, lq_bits);
+                write_f32_param(axis, 0x0202U, res->rs_ohm);
+                write_f32_param(axis, 0x0203U, res->ld_h);
+                write_f32_param(axis, 0x0204U, res->lq_h);
             }
             if (res->has_load_id)
             {
-                uint32_t j_bits, b_bits, c_bits, bias_bits;
-                memcpy(&j_bits, &res->load_inertia_eq, 4U);
-                memcpy(&b_bits, &res->load_viscous_damping, 4U);
-                memcpy(&c_bits, &res->load_coulomb_friction, 4U);
-                memcpy(&bias_bits, &res->load_static_bias_effort, 4U);
-                (void)Axis_WriteParam(axis, 0x0606U, PARAM_TYPE_F32, j_bits);
-                (void)Axis_WriteParam(axis, 0x0607U, PARAM_TYPE_F32, b_bits);
-                (void)Axis_WriteParam(axis, 0x0608U, PARAM_TYPE_F32, c_bits);
-                (void)Axis_WriteParam(axis, 0x060AU, PARAM_TYPE_F32, bias_bits);
+                write_f32_param(axis, 0x0606U, res->load_inertia_eq);
+                write_f32_param(axis, 0x0607U, res->load_viscous_damping);
+                write_f32_param(axis, 0x0608U, res->load_coulomb_friction);
+                write_f32_param(axis, 0x060AU, res->load_static_bias_effort);
             }
             (void)Axis_SaveUserParams(axis);
         }
@@ -1000,6 +1039,33 @@ void Axis_ReadTelemetry(const AxisRuntime *axis, AxisTelemetry *out)
 bool Axis_ReadFreezeFrame(const AxisRuntime *axis, FaultFreezeFrame *out)
 {
     return axis != NULL && Safety_ReadFreezeFrame(&axis->safety, out);
+}
+
+void Axis_ReadDiagnostics(AxisRuntime *axis, bool reset_peaks, AxisDiagnostics *out)
+{
+    if (axis == NULL || out == NULL)
+    {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    uint32_t primask = Mcu_CriticalEnter();
+    out->cycles_per_us = (uint16_t)Mcu_CyclesPerUs();
+    out->fast_last_cycles = axis->fast_cycles_last;
+    out->fast_avg_cycles = (uint16_t)(axis->fast_cycles_avg_q4 >> 4U);
+    out->fast_max_cycles = axis->fast_cycles_max;
+    out->outer_last_cycles = axis->outer_cycles_last;
+    out->outer_avg_cycles = (uint16_t)(axis->outer_cycles_avg_q4 >> 4U);
+    out->outer_max_cycles = axis->outer_cycles_max;
+    out->outer_overrun_count = axis->outer_overrun_count;
+    out->fast_tick_count = axis->fast_tick_count;
+    out->hw_check = axis->last_hw_check;
+    if (reset_peaks)
+    {
+        axis->fast_cycles_max = axis->fast_cycles_last;
+        axis->outer_cycles_max = axis->outer_cycles_last;
+        axis->outer_overrun_count = 0U;
+    }
+    Mcu_CriticalExit(primask);
 }
 
 bool Axis_IsSafeForFlash(const AxisRuntime *axis)

@@ -41,6 +41,15 @@ static bool svc_read_freeze_frame(void *ctx, uint8_t axis, FaultFreezeFrame *out
     return axis < PRODUCT_AXIS_COUNT && Axis_ReadFreezeFrame(&axes[axis], out);
 }
 
+static void svc_read_diagnostics(void *ctx, uint8_t axis, bool reset_peaks, AxisDiagnostics *out)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis < PRODUCT_AXIS_COUNT)
+    {
+        Axis_ReadDiagnostics(&axes[axis], reset_peaks, out);
+    }
+}
+
 static PlatformStatus svc_read_param(
     void *ctx, uint8_t axis, uint16_t param_id, ParamType *out_type, uint32_t *out_raw_bits)
 {
@@ -237,6 +246,7 @@ int main(void)
         .request_bootloader = svc_request_bootloader,
         .read_identity = svc_read_identity,
         .confirm_boot_image = svc_confirm_boot_image,
+        .read_diagnostics = svc_read_diagnostics,
     };
     const ProtocolBusLink link = {
         .bus_index = 0U,

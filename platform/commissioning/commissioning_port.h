@@ -123,6 +123,7 @@ typedef struct
     bool has_cogging_lut;
     const int16_t *cogging_lut_ptr;
     uint16_t cogging_lut_count;
+    HwSelfTestReport hw_check;
 } CommissioningResult;
 
 typedef struct
@@ -168,6 +169,11 @@ typedef struct
     /* 齿槽标定极点配置增益（启动时算一次，避免 20 kHz ISR 内调用 sqrtf） */
     float cog_kp_i;
     float cog_kd_i;
+
+    /* 首板安全自检暂存（复用主运行器，零额外常驻缓冲） */
+    int16_t hw_rotor_min_rel;
+    int16_t hw_rotor_max_rel;
+    float hw_accum_abc[3];
 
     MotorConfig cfg_copy;
     LoadModel load_copy;

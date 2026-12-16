@@ -183,23 +183,19 @@ void DriveFoc_StepFast(FocKernelState *foc,
         float raw_vd_v = cfg->tuning.id_kp * err_d_a + foc->id_integral_v + ff_d_v;
         float raw_vq_v = cfg->tuning.iq_kp * err_q_a + foc->iq_integral_v + ff_q_v;
 
-        /* 电压圆限幅 + 抗积分饱和（仅未饱和时继续积分） */
+        /* 电压圆限幅 + 无分支 Back-Calculation 防饱和（杜绝高反电势积分锁死） */
         float v_norm_v = sqrtf(raw_vd_v * raw_vd_v + raw_vq_v * raw_vq_v);
-        if (v_norm_v > v_max_v && v_norm_v > 1e-6f)
-        {
-            float scale = v_max_v / v_norm_v;
-            vd_v = raw_vd_v * scale;
-            vq_v = raw_vq_v * scale;
-        }
-        else
-        {
-            vd_v = raw_vd_v;
-            vq_v = raw_vq_v;
-            foc->id_integral_v = MathFast_Clamp(
-                foc->id_integral_v + cfg->tuning.id_ki * err_d_a * dt_s, -v_max_v, v_max_v);
-            foc->iq_integral_v = MathFast_Clamp(
-                foc->iq_integral_v + cfg->tuning.iq_ki * err_q_a * dt_s, -v_max_v, v_max_v);
-        }
+        float scale = (v_norm_v > v_max_v && v_norm_v > 1e-6f) ? (v_max_v / v_norm_v) : 1.0f;
+        vd_v = raw_vd_v * scale;
+        vq_v = raw_vq_v * scale;
+        foc->id_integral_v = MathFast_Clamp(
+            foc->id_integral_v + cfg->tuning.id_ki * err_d_a * dt_s + 0.5f * (vd_v - raw_vd_v),
+            -v_max_v,
+            v_max_v);
+        foc->iq_integral_v = MathFast_Clamp(
+            foc->iq_integral_v + cfg->tuning.iq_ki * err_q_a * dt_s + 0.5f * (vq_v - raw_vq_v),
+            -v_max_v,
+            v_max_v);
     }
 
     /* 反 Park 变换：(d, q) → (alpha, beta) */

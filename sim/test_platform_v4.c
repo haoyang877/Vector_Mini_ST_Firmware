@@ -1,4 +1,5 @@
 #include "axis_runtime.h"
+#include "drive_foc.h"
 #include "joint_presets.h"
 #include "protocol_port.h"
 #include "math_fast.h"
@@ -1098,6 +1099,46 @@ static void test_11_cogging_calibration_and_compensation(void)
     puts("[PASS] Test 11: Cogging Torque Calibration (512-pt XIP) + 20kHz Feedforward Compensation");
 }
 
+static void test_12_foc_voltage_circle_anti_windup_recovery(void)
+{
+    /* 回归实机 MIT 高刚度阶跃：高反电势(-14.3V) + 负向饱和积分(-12V) 时反向制动指令须迅速退饱和 */
+    FocKernelState foc;
+    DriveFoc_Reset(&foc);
+    foc.vbus_filtered_v = 29.4f;
+    foc.iq_integral_v = -12.0f;
+
+    MotorConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.electrical.rs_ohm = 0.55f;
+    cfg.electrical.ld_h = 0.0001425f;
+    cfg.electrical.lq_h = 0.0001425f;
+    cfg.electrical.flux_wb = 0.003814f;
+    cfg.tuning.id_kp = 0.61f;
+    cfg.tuning.id_ki = 3226.0f;
+    cfg.tuning.iq_kp = 0.61f;
+    cfg.tuning.iq_ki = 3226.0f;
+
+    const BoardSpec *board = Board_GetSpec();
+    FastCommandSnap cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.primitive = DRIVE_PRIM_CURRENT_DQ;
+    cmd.phase_mask_abc = 0x7U;
+    cmd.d_ref = 0.0f;
+    cmd.q_ref = 6.9f; /* 正向全力制动 */
+    cmd.current_limit_a = 7.0f;
+
+    BoardElectricalSample elec = {0.0f, -0.57f, 0.57f, 29.4f, 0.5f, true};
+    FocStepOutput out;
+    for (unsigned k = 0U; k < 40U; ++k)
+    {
+        DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, -3750.0f, 5e-5f, &out);
+    }
+    /* 2 ms (40 拍) 内积分器必须彻底脱离负饱和锁死，输出正向制动电压 */
+    assert(foc.iq_integral_v > 5.0f);
+    assert(out.vq_v > 0.0f);
+    puts("[PASS] Test 12: FOC Voltage-Circle Anti-Windup Recovery under High Back-EMF Saturation");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1112,6 +1153,7 @@ int main(void)
     test_9_legacy_schema14_oen3_xip_compat();
     test_10_full_angle_calibration_and_zero_persistence();
     test_11_cogging_calibration_and_compensation();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (11/11)");
+    test_12_foc_voltage_circle_anti_windup_recovery();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (12/12)");
     return 0;
 }

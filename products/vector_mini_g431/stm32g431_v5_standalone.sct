@@ -1,0 +1,16 @@
+; STM32G431 5D 通用平台 Standalone 固件链接脚本（基址 0x08000000，上限 112 KiB，绝不触碰 0x0801C000 5D 参数区）
+; STM32G431 拥有硬件 ART Accelerator (Prefetch + ICache + DCache)，热代码留 Flash 以保全 32 KiB 连续 SRAM 与邮箱边界。
+LR_APP 0x08000000 0x0001C000 {
+  ER_VECTORS 0x08000000 0x200 { *.o (RESET, +First) }
+  ER_APP 0x08000200 FIXED 0x1BE00 {
+    *(InRoot$$Sections)
+    .ANY (+RO)
+  }
+  RW_IRAM1 0x20000000 0x7FE0 {
+    .ANY (+RW)
+  }
+  ZI_IRAM1 +0 0x7FE0 {
+    .ANY (+ZI)
+  }
+  ScatterAssert(ImageLimit(ZI_IRAM1) <= 0x20007FE0)
+}

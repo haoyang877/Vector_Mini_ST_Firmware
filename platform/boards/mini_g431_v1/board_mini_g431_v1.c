@@ -4,7 +4,12 @@
 #include <math.h>
 #include <stddef.h>
 
-/* [维1] Mini G431 紧凑功率板（无母线采样/无电机NTC/无泄放电阻/12A硬红线） */
+/*
+ * [维1] Vector Mini ST (STM32G431) 功率板物理描述：
+ * - 对齐现役板卡模拟链路：6 mΩ 低侧分流 × 10x 运放，Vbus 10 kΩ / 1 kΩ 分压 (36.3 V 满量程)。
+ * - 硬件 ADC2 注入组开启 4x 过采样并右移 2 位，直接输出 12-bit 均值 (0..4095)。
+ * - 无母线电流采样、无独立功率管/电机 NTC、无泄放电阻；相电流硬红线 12 A。
+ */
 static const BoardSpec s_board_spec = {
     .board_id = 0x0102U,
     .hw_revision = 1U,
@@ -15,8 +20,8 @@ static const BoardSpec s_board_spec = {
     .current_topology = CURRENT_TOPO_3SHUNT_LOWSIDE,
     .adc_vref_v = 3.3f,
     .adc_full_scale = 4095U,
-    .phase_shunt_ohm = 0.005f,
-    .phase_amp_gain = 16.0f,
+    .phase_shunt_ohm = 0.006f,
+    .phase_amp_gain = 10.0f,
     .phase_sign = {1, 1, 1},
     .phase_adc_map = {MCU_ADC_IA, MCU_ADC_IB, MCU_ADC_IC},
     .offset_min_counts = 1800U,
@@ -26,11 +31,11 @@ static const BoardSpec s_board_spec = {
     .max_duty = 0.95f,
     .max_3shunt_duty = 0.86f,
 
-    .vbus_scale_v_per_lsb = 36.0f / 4095.0f,
+    .vbus_scale_v_per_lsb = (3.3f / 4095.0f) * 11.0f,
     .vbus_offset_v = 0.0f,
     .has_ibus_sense = false,
     .ibus_scale_a_per_lsb = 0.0f,
-    .has_mosfet_temp = true,
+    .has_mosfet_temp = false,
     .has_motor_temp = false,
     .has_brake_resistor = false,
     .has_smart_gate_driver = false,
@@ -38,7 +43,7 @@ static const BoardSpec s_board_spec = {
 
     .abs_max_phase_current_a = 12.0f, /* 小功率板硬红线：强行钳位任何大电机参数 */
     .abs_max_bus_current_a = 12.0f,
-    .abs_max_bus_voltage_v = 32.0f,
+    .abs_max_bus_voltage_v = 34.5f,
     .abs_min_bus_voltage_v = 9.0f,
     .abs_max_mosfet_temp_c = 95.0f,
     .brake_turn_on_v = 0.0f,
@@ -134,6 +139,27 @@ void Board_ConvertElectrical(uint8_t axis,
         i_abc[ch] = ((float)raw - offsets->phase_offset_counts[ch]) * a_per_lsb *
                     (float)s_board_spec.phase_sign[ch];
     }
+
+    /* 三下桥高占空比两相重构：舍弃下桥采样窗不足的最高占空比相 */
+    if (s_board_spec.current_topology == CURRENT_TOPO_3SHUNT_LOWSIDE && last_duty != NULL)
+    {
+        unsigned high_idx = 0U;
+        if (last_duty[1] > last_duty[high_idx])
+        {
+            high_idx = 1U;
+        }
+        if (last_duty[2] > last_duty[high_idx])
+        {
+            high_idx = 2U;
+        }
+        if (last_duty[high_idx] > s_board_spec.max_3shunt_duty)
+        {
+            unsigned other1 = (high_idx + 1U) % 3U;
+            unsigned other2 = (high_idx + 2U) % 3U;
+            i_abc[high_idx] = -(i_abc[other1] + i_abc[other2]);
+        }
+    }
+
     out->ia_a = i_abc[0];
     out->ib_a = i_abc[1];
     out->ic_a = i_abc[2];
@@ -148,12 +174,9 @@ float Board_ComputeBrakeResistorDuty(float vbus_v)
 
 bool Board_ConvertMosfetTemp(uint16_t raw_adc, float *out_c)
 {
-    if (out_c == NULL || raw_adc < 50U || raw_adc > 4045U)
-    {
-        return false;
-    }
-    *out_c = 25.0f + ((float)raw_adc - 2048.0f) * 0.05f;
-    return true;
+    (void)raw_adc;
+    (void)out_c;
+    return false; /* Vector Mini ST 未装配独立功率管 NTC */
 }
 
 bool Board_ConvertMotorTemp(uint16_t raw_adc, float *out_c)

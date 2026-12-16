@@ -15,6 +15,7 @@ Vector Mini 是面向永磁同步电机的单轴 FOC 驱动固件。独立 APP �
 | AT32F456 | LoaderApp | [ESC-APP-AT32F456](projects/at32f456/application/ESC-APP-AT32F456.uvprojx) | `0x08004000` | 56 停机交接、57 镜像确认 |
 | AT32F456 | Loader | [ESC-LOADER-AT32F456](loader/targets/yg_esc_v1_at32f456/ESC-LOADER-AT32F456.uvprojx) | `0x08000000` | 接收升级命令 50–55 |
 | AT32F456（5D v5） | Standalone / LoaderApp | [ESC-V5-AT32F456](products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) | `0x08000000` / `0x08004000` | 56/57 OTA、5D 参数与标定 |
+| STM32G431（5D v5） | Standalone / LoaderApp | [ESC-V5-STM32G431](products/vector_mini_g431/ESC-V5-STM32G431.uvprojx) | `0x08000000` / `0x08004000` | 56/57 OTA、5D 参数与标定 |
 
 配套 APP 使用带连字符的工作区，默认选中 AT32F456 LoaderApp。独立 APP 使用带下划线的工作区。Loader 工程从表中单独打开。[配套工作区 YG-ESC](YG-ESC.uvmpw) · [独立工作区 YG_ESC](YG_ESC.uvmpw) · [Keil 使用说明](README.md#选择板卡与固件工程)
 

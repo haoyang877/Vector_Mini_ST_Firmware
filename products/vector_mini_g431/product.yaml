@@ -1,4 +1,4 @@
-# 产品装配清单：STM32G431 紧凑型单轴驱动（单 SPI 磁编 + MIT 8 字节实时协议，极简裁剪 0 字节 Notch/DOB/辨识）
+# 产品装配清单：STM32G431 Vector Mini ST 单轴 5D 全功能伺服（TLE5012B 磁编 + Notch/DOB + 自辨识 + YG 扩展 CAN-FD OTA）
 name: vector_mini_g431
 mcu: stm32g431
 board: mini_g431_v1
@@ -6,7 +6,7 @@ axes: 1
 
 timing:
   pwm_freq_hz: 20000
-  outer_freq_hz: 2000
+  outer_freq_hz: 4000
 
 sensors:
   rotor: spi_abs
@@ -14,13 +14,13 @@ sensors:
   fusion: single_rotor
 
 features:
-  observer: false
+  observer: true
   mit_mode: true
   field_weakening: false
-  deadtime_comp: false
-  load_notch: false
-  load_dob: false
-  commissioning: false
+  deadtime_comp: true
+  load_notch: true
+  load_dob: true
+  commissioning: true
   factory_test_in_app: false
 
-protocol: mit_can
+protocol: yg_ext

@@ -33,6 +33,7 @@ static uint32_t s_time_ms = 0U;
 static uint32_t s_cycles = 0U;
 static bool s_flash_fail_inject = false;
 static uint32_t s_boot_magic = 0U;
+static uint16_t s_spi_last_cmd[PLAT_MAX_AXES];
 
 /* 简单 CAN 环形队列（测试协议闭环） */
 #define SIM_CAN_Q_SIZE 16U
@@ -197,8 +198,8 @@ void SimMcu_StepPhysics(uint8_t axis, float dt_s)
         float cog_tau = (p->cogging_torque_nm != 0.0f)
                             ? (p->cogging_torque_nm * sinf(24.0f * p->rotor_angle_rad))
                             : 0.0f;
-        float acc = (torque_em - p->damping_nm_s_per_rad * p->rotor_vel_rad_s - fric_tau -
-                     cog_tau - p->load_torque_nm) /
+        float acc = (torque_em - p->damping_nm_s_per_rad * p->rotor_vel_rad_s - fric_tau - cog_tau -
+                     p->load_torque_nm) /
                     p->inertia_kg_m2;
         p->rotor_vel_rad_s += acc * sub_dt;
         p->rotor_angle_rad += p->rotor_vel_rad_s * sub_dt;
@@ -461,9 +462,10 @@ uint16_t Mcu_AdcReadSlow(uint8_t axis, McuAdcChannel channel)
 
 void Mcu_SpiBeginXfer(uint8_t bus, const uint8_t *tx, uint8_t len)
 {
-    (void)bus;
-    (void)tx;
-    (void)len;
+    if (bus < PLAT_MAX_AXES && tx != NULL && len >= 2U)
+    {
+        s_spi_last_cmd[bus] = (uint16_t)(((uint16_t)tx[0] << 8U) | tx[1]);
+    }
 }
 
 bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
@@ -500,6 +502,15 @@ bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
         rx[3] = (uint8_t)((payload >> 16U) & 0xFFU);
         rx[4] = (uint8_t)((payload >> 8U) & 0xFFU);
         rx[5] = crc;
+        return true;
+    }
+    if (bus < PLAT_MAX_AXES && s_spi_last_cmd[bus] == 0x8021U)
+    {
+        /* 合成真实 TLE5012B 15-bit 角度帧（bit15=更新标志置1，bit14:0=15位绝对角） */
+        uint16_t code15 = (uint16_t)((uint32_t)(mech_rad * (32768.0f / PLAT_TWO_PI)) & 0x7FFFU);
+        uint16_t word = (uint16_t)(0x8000U | code15);
+        rx[0] = (uint8_t)(word >> 8U);
+        rx[1] = (uint8_t)(word & 0xFFU);
         return true;
     }
     /* 将真实转子角 + 电零位偏置编码成 14-bit SPI 磁编字（高 14 位有效） */

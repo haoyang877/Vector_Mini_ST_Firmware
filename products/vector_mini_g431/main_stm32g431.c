@@ -1,0 +1,258 @@
+#include "axis_runtime.h"
+#include "device_identity.h"
+#include "image_format.h"
+#include "mcu_hal.h"
+#include "motor_presets.h"
+#include "protocol_port.h"
+#include "stm32g431_pins.h"
+#include "vector_mini_st_g431.h"
+
+#include <stddef.h>
+#include <string.h>
+
+/*
+ * STM32G431 Vector Mini ST 通用电机平台产品入口：
+ * - 仅负责静态装配单轴运行时、绑定 TLE5012B 传感描述与产品预设、连接 DriveService 与中断向量。
+ * - 零控制算法、零寄存器细节、零参数校验逻辑（全部复用 platform/ 正交积木）。
+ */
+
+static AxisRuntime g_axes[PRODUCT_AXIS_COUNT];
+
+/* ─────────────────────────── DriveService 协议门面桥接 ─────────────────────────── */
+
+static bool svc_post_command(void *ctx, uint8_t axis, const AxisCommand *cmd)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    return axis < PRODUCT_AXIS_COUNT && Axis_PostCommand(&axes[axis], cmd);
+}
+
+static void svc_read_telemetry(void *ctx, uint8_t axis, AxisTelemetry *out)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis < PRODUCT_AXIS_COUNT)
+    {
+        Axis_ReadTelemetry(&axes[axis], out);
+    }
+}
+
+static bool svc_read_freeze_frame(void *ctx, uint8_t axis, FaultFreezeFrame *out)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    return axis < PRODUCT_AXIS_COUNT && Axis_ReadFreezeFrame(&axes[axis], out);
+}
+
+static PlatformStatus svc_read_param(
+    void *ctx, uint8_t axis, uint16_t param_id, ParamType *out_type, uint32_t *out_raw_bits)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis >= PRODUCT_AXIS_COUNT)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    return Axis_ReadParam(&axes[axis], param_id, out_type, out_raw_bits);
+}
+
+static PlatformStatus
+svc_write_param(void *ctx, uint8_t axis, uint16_t param_id, ParamType type, uint32_t raw_bits)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis >= PRODUCT_AXIS_COUNT)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    return Axis_WriteParam(&axes[axis], param_id, type, raw_bits);
+}
+
+static PlatformStatus svc_save_user_params(void *ctx, uint8_t axis)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis >= PRODUCT_AXIS_COUNT)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    return Axis_SaveUserParams(&axes[axis]);
+}
+
+static PlatformStatus svc_restore_defaults(void *ctx, uint8_t axis)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis >= PRODUCT_AXIS_COUNT)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    return Axis_RestoreUserDefaults(&axes[axis]);
+}
+
+static PlatformStatus svc_request_bootloader(void *ctx, uint8_t axis, uint32_t arg)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis >= PRODUCT_AXIS_COUNT)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_ENTER_BOOTLOAD;
+    cmd.payload.commissioning.task_arg = arg;
+    return Axis_PostCommand(&axes[axis], &cmd) ? PLAT_OK : PLAT_ERR_BUSY;
+}
+
+static void svc_read_identity(void *ctx, DeviceIdentityInfo *out)
+{
+    (void)ctx;
+    if (out == NULL)
+    {
+        return;
+    }
+    memset(out, 0, sizeof(*out));
+    McuG4_ReadUid(out->uid);
+    out->product_id = TARGET_PRODUCT;
+    out->hardware_revision = (uint16_t)TARGET_HARDWARE;
+    out->boot_api = (uint16_t)TARGET_BOOT_API;
+    out->app_version = TARGET_APP_VERSION;
+    out->boot_version = TARGET_LOADER_VERSION;
+    out->image_crc32 = McuG4_ReadImageCrc32();
+    out->boot_state = McuG4_GetBootState();
+    out->profile_magic = YGI_PROFILE;
+
+    uint8_t id_raw[DEVICE_IDENTITY_RECORD_BYTES];
+    memcpy(id_raw, (const void *)(uintptr_t)TARGET_IDENTITY_BASE, sizeof(id_raw));
+    DeviceIdentity prod_id;
+    if (DeviceIdentity_Decode(id_raw, &prod_id))
+    {
+        memcpy(out->sn, prod_id.sn, sizeof(out->sn));
+        out->motor_type = prod_id.motor_type;
+        out->sn_valid = true;
+    }
+
+    out->target_layout[0] = TARGET_MCU;
+    out->target_layout[1] = TARGET_LAYOUT;
+    out->target_layout[2] = TARGET_PARAM_ABI;
+    out->target_layout[3] = TARGET_SCHEMA;
+    out->target_layout[4] = TARGET_APP_BASE;
+    out->target_layout[5] = TARGET_APP_BYTES;
+    out->target_layout[6] = TARGET_LOADER_BYTES;
+    out->target_layout[7] = TARGET_IDENTITY_BASE;
+}
+
+static bool svc_confirm_boot_image(void *ctx, uint32_t version, uint32_t crc32)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (!Axis_IsSafeForFlash(&axes[0]))
+    {
+        return false;
+    }
+    return McuG4_ConfirmAppImage(version, crc32);
+}
+
+/* ─────────────────────────── Cortex-M4F 实机中断向量桥接 ─────────────────────────── */
+
+void ADC1_2_IRQHandler(void)
+{
+    if (McuG4_AdcCompleteFast())
+    {
+        Axis_FastTick20kHz(&g_axes[0]);
+    }
+}
+
+void PendSV_Handler(void)
+{
+    Axis_ControlTickOuter(&g_axes[0]);
+}
+
+void TIM7_IRQHandler(void)
+{
+    McuG4_OnTim7Irq();
+}
+
+void SysTick_Handler(void)
+{
+    McuG4_OnSysTick();
+}
+
+void FDCAN1_IT0_IRQHandler(void)
+{
+    McuG4_OnCanRxIrq();
+}
+
+void NMI_Handler(void)
+{
+    McuG4_EmergencyHalt();
+}
+
+void HardFault_Handler(void)
+{
+    McuG4_EmergencyHalt();
+}
+
+void MemManage_Handler(void)
+{
+    McuG4_EmergencyHalt();
+}
+
+void BusFault_Handler(void)
+{
+    McuG4_EmergencyHalt();
+}
+
+void UsageFault_Handler(void)
+{
+    McuG4_EmergencyHalt();
+}
+
+/* ─────────────────────────── 产品主入口（Service 域） ─────────────────────────── */
+
+int main(void)
+{
+    if (Mcu_Init() != PLAT_OK)
+    {
+        McuG4_EmergencyHalt();
+    }
+
+    const AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = PRODUCT_PWM_FREQ_HZ,
+        .outer_freq_hz = PRODUCT_OUTER_FREQ_HZ,
+        .rotor_sensor = PRODUCT_ROTOR_SENSOR,
+        .output_sensor = PRODUCT_OUTPUT_SENSOR,
+        .default_fusion_mode = PRODUCT_FUSION_MODE,
+        .preset_fn = VectorMiniG431_ApplyPreset,
+        .spi_profile = SensorFusion_GetTle5012Profile(),
+    };
+    (void)Axis_Init(&g_axes[0], &opt);
+
+    (void)Mcu_CanConfigure(
+        0U, g_axes[0].param_store.ram.can_nominal_bps, g_axes[0].param_store.ram.can_data_bps);
+
+    const DriveService service = {
+        .axis_count = PRODUCT_AXIS_COUNT,
+        .user_ctx = g_axes,
+        .post_command = svc_post_command,
+        .read_telemetry = svc_read_telemetry,
+        .read_freeze_frame = svc_read_freeze_frame,
+        .read_param = svc_read_param,
+        .write_param = svc_write_param,
+        .save_user_params = svc_save_user_params,
+        .restore_defaults = svc_restore_defaults,
+        .request_bootloader = svc_request_bootloader,
+        .read_identity = svc_read_identity,
+        .confirm_boot_image = svc_confirm_boot_image,
+    };
+    const ProtocolBusLink link = {
+        .bus_index = 0U,
+        .pop_rx = Mcu_CanPopRx,
+        .push_tx = Mcu_CanPushTx,
+    };
+    (void)Protocol_Init(&service, &link, (uint8_t)g_axes[0].param_store.ram.can_node_id);
+
+    Mcu_StartIrqs();
+
+    for (;;)
+    {
+        uint32_t now_ms = Mcu_TimeMs();
+        Mcu_WatchdogKick();
+        Axis_ServicePoll(&g_axes[0]);
+        Protocol_Poll(&service, &link, now_ms);
+        Mcu_CanPollRecovery(0U);
+    }
+}

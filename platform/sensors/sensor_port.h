@@ -99,9 +99,9 @@ typedef struct
 /* 融合层唯一出口（控制内核、安全护栏、协议层只认此结构） */
 typedef struct
 {
-    uint16_t elec_angle_q15; /* [FAST] 20 kHz FOC 唯一电角度 */
-    uint16_t rotor_mech_q15; /* [FAST] 线性化转子单圈机械角（齿槽前馈与标定共用） */
-    float elec_vel_rad_s;    /* [FAST] 反电势前馈解耦用电角速度 */
+    uint16_t elec_angle_q15;  /* [FAST] 20 kHz FOC 唯一电角度 */
+    uint16_t rotor_mech_q15;  /* [FAST] 线性化转子单圈机械角（齿槽前馈与标定共用） */
+    float elec_vel_rad_s;     /* [FAST] 反电势前馈解耦用电角速度 */
     float rotor_pos_rad;      /* 连续电机轴机械角 */
     float rotor_vel_rad_s;    /* 电机轴机械角速度 */
     float joint_pos_rad;      /* 关节输出轴连续角（已融合减速比与零位） */
@@ -141,7 +141,8 @@ typedef struct
     SensorRaw last_output_raw;
 } SensorFusionContext;
 
-const SpiAbsChipProfile *SensorFusion_GetMt6835Profile(void); /* [ATOMIC] MT6835 21b CRC8 */
+const SpiAbsChipProfile *SensorFusion_GetMt6835Profile(void);  /* [ATOMIC] MT6835 21b CRC8 */
+const SpiAbsChipProfile *SensorFusion_GetTle5012Profile(void); /* [ATOMIC] TLE5012B 15b SSC */
 void SensorFusion_SetSpiProfile(SensorFusionContext *ctx,
                                 const SpiAbsChipProfile *profile); /* [INIT] */
 

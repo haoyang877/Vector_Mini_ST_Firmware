@@ -182,15 +182,20 @@ def gate_generate_and_sim() -> None:
     for line in sim_out.strip().splitlines():
         print(f"  {line}")
 
-    # 验证替换第 2 块功率板（mini_g431_v1）+ 第 2 个协议（proto_yg_v2）跑通闭环物理仿真与 12A 硬钳位
+    # 验证替换第 2 块功率板（mini_g431_v1）+ TLE5012B 15-bit + 第 2 个协议（proto_yg_v2）跑通闭环物理仿真与 12A 硬钳位
     gen_mini = ROOT / "outputs/v4_check/gen/vector_mini_g431"
     mini_src = json.loads((gen_mini / "sources.json").read_text(encoding="utf-8"))
     # 将协议切换为 proto_yg_v2，直接验证"换板+换协议"零改核心
     mini_yg_sources = [
-        ("platform/protocol/proto_yg_v2.c" if "proto_" in s else s) for s in mini_src["sources"]
-    ]
+        s for s in mini_src["sources"] if "proto_" not in s and not s.startswith("shared/protocol/")
+    ] + ["platform/protocol/proto_yg_v2.c", "products/vector_mini_g431/motor_presets.c"]
     exe_mini = ROOT / "outputs/v4_check/test_yg_and_mini_board.exe"
-    mini_inc = [f"-I{gen_mini}", f"-I{ROOT / 'sim'}", *[f"-I{ROOT / d}" for d in INCLUDE_DIRS]]
+    mini_inc = [
+        f"-I{gen_mini}",
+        f"-I{ROOT / 'sim'}",
+        f"-I{ROOT / 'products/vector_mini_g431'}",
+        *[f"-I{ROOT / d}" for d in INCLUDE_DIRS],
+    ]
     run(
         [
             str(ZIG),
@@ -345,12 +350,54 @@ def gate_at32f456_full_link() -> None:
         )
 
 
+def gate_stm32g431_full_link() -> None:
+    if not ARMCLANG.exists() or not FROMELF.exists():
+        print("=== Gate 6: SKIPPED (Keil ARMClang not found) ===")
+        return
+    print(
+        "=== Gate 6: Real STM32G431 Full Link (Standalone + LoaderApp) & Official OTA Package ==="
+    )
+    import build_stm32g431  # noqa: PLC0415
+
+    report = build_stm32g431.build_all()
+    gen_hdr = (ROOT / "outputs/v5_g431/gen/generated_product_config.h").read_text(encoding="utf-8")
+    checked_in = (ROOT / "products/vector_mini_g431/generated_product_config.h").read_text(
+        encoding="utf-8"
+    )
+    if gen_hdr != checked_in:
+        raise AssertionError("products/vector_mini_g431/generated_product_config.h is out of sync!")
+    for name, m in report["targets"].items():
+        if m["bin_bytes"] > 48000:
+            raise AssertionError(f"G431 {name} .bin exceeded 48 KiB budget: {m['bin_bytes']} B")
+        if m.get("total_sram_used_bytes", 99999) > 24576:
+            raise AssertionError(
+                f"G431 {name} total SRAM exceeded 24 KiB safety budget: "
+                f"{m.get('total_sram_used_bytes')} B"
+            )
+        if m.get("max_stack_bytes", 99999) > 2048:
+            raise AssertionError(
+                f"G431 {name} static max stack exceeded 2 KiB: {m.get('max_stack_bytes')} B"
+            )
+        print(
+            f"  [STM32G431 {name:10s}] .bin={m['bin_bytes']:5d} B | "
+            f"SRAM={m['total_sram_used_bytes']:5d} B | "
+            f"MaxStack={m.get('max_stack_bytes', -1):4d} B | "
+            f"SHA256={m['bin_sha256'][:12]}"
+        )
+    ota = report["ota_package_verify"]
+    print(
+        f"  [STM32G431 OTA Verify] target={ota['target']} | size={ota['image_bytes']} B | "
+        f"CRC32={ota['image_crc32']} | ver={ota['version']} | CAN={ota['default_can_bps']}"
+    )
+
+
 def main() -> None:
     gate_architecture_boundaries()
     gate_generate_and_sim()
     gate_armclang_cortex_m4()
     gate_at32f456_full_link()
-    print("VERIFY V4/V5 PLATFORM: ALL 5 GATES PASSED")
+    gate_stm32g431_full_link()
+    print("VERIFY V4/V5 PLATFORM: ALL 6 GATES PASSED")
 
 
 if __name__ == "__main__":

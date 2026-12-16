@@ -1,8 +1,9 @@
 #include "axis_runtime.h"
-#include "protocol_port.h"
 #include "math_fast.h"
 #include "mcu_hal.h"
+#include "motor_presets.h"
 #include "plant_pmsm.h"
+#include "protocol_port.h"
 
 #undef NDEBUG
 #include <assert.h>
@@ -69,13 +70,17 @@ int main(void)
     AxisInitOptions opt = {
         .axis_index = 0U,
         .pwm_freq_hz = 20000U,
-        .outer_freq_hz = 2000U,
+        .outer_freq_hz = 4000U,
         .rotor_sensor = SENSOR_KIND_SPI_ABS,
         .output_sensor = SENSOR_KIND_NONE,
         .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
-        .preset_fn = NULL,
+        .preset_fn = VectorMiniG431_ApplyPreset,
+        .spi_profile = SensorFusion_GetTle5012Profile(),
     };
     assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    /* 验证 Vector Mini G431 默认 CAN 位时序对齐现役 500K/2M Loader 契约 */
+    assert(axis.param_store.ram.can_nominal_bps == 500000U);
+    assert(axis.param_store.ram.can_data_bps == 2000000U);
 
     /* 验证小功率板自动把大电流请求 (50 A) 硬钳位到 12 A，防止误参数炸板 */
     float big_i = 50.0f;
@@ -162,6 +167,8 @@ int main(void)
     assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == 0U);
     assert(fabsf(tel.joint_vel_rad_s - 10.0f) < 0.4f);
 
-    puts("[PASS] Mini G431 board (12A hard clamp) + YG v2 protocol closed-loop test");
+    puts(
+        "[PASS] Mini G431 board (12A hard clamp, TLE5012B 15b, 500K/2M preset) + YG v2 closed-loop "
+        "test");
     return 0;
 }

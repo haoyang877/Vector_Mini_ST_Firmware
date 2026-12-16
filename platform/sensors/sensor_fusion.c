@@ -26,6 +26,16 @@ static const SpiAbsChipProfile s_mt6835_spi_profile = {
     .mag_warn_mask = 0x02U,
 };
 
+/* TLE5012B 15-bit 磁编半双工读帧描述：TX=0x8021（读角度寄存器），RX=16-bit 低 15 位有效 */
+static const SpiAbsChipProfile s_tle5012_spi_profile = {
+    .tx_bytes = {0x80U, 0x21U, 0x00U, 0x00U, 0x00U, 0x00U},
+    .xfer_len = 2U,
+    .angle_shift = 0U,
+    .angle_bits = 15U,
+    .parity_mode = 0U,
+    .mag_warn_mask = 0U,
+};
+
 static uint8_t mt6835_crc8_frame(uint32_t frame)
 {
     static const uint8_t s_crc_nibble[16] = {
@@ -42,6 +52,11 @@ static uint8_t mt6835_crc8_frame(uint32_t frame)
 const SpiAbsChipProfile *SensorFusion_GetMt6835Profile(void)
 {
     return &s_mt6835_spi_profile;
+}
+
+const SpiAbsChipProfile *SensorFusion_GetTle5012Profile(void)
+{
+    return &s_tle5012_spi_profile;
 }
 
 void SensorFusion_SetSpiProfile(SensorFusionContext *ctx, const SpiAbsChipProfile *profile)
@@ -117,8 +132,8 @@ static int32_t lut_interp_i16(const int16_t *lut, uint32_t lut_n, uint16_t angle
     uint32_t scaled = (uint32_t)angle_q15 * lut_n;
     uint32_t idx0 = scaled >> 16U;
     uint32_t frac = scaled & 0xFFFFU;
-    uint32_t idx1 = ((lut_n & (lut_n - 1U)) == 0U) ? ((idx0 + 1U) & (lut_n - 1U))
-                                                   : ((idx0 + 1U) % lut_n);
+    uint32_t idx1 =
+        ((lut_n & (lut_n - 1U)) == 0U) ? ((idx0 + 1U) & (lut_n - 1U)) : ((idx0 + 1U) % lut_n);
     int32_t c0 = lut[idx0];
     int32_t c1 = lut[idx1];
     return c0 + (((c1 - c0) * (int32_t)frac) >> 16U);

@@ -8,7 +8,8 @@
 | --- | --- | --- |
 | [gen_product.py](../../tools/v4/gen_product.py) | 读取 `products/<name>/product.yaml` 与 `params.def`，生成产品配置头、编译清单与参数字典 JSON | 否 |
 | [build_at32f456.py](../../tools/v4/build_at32f456.py) | 使用 Keil AC6 构建 AT32F456 `Standalone` 与 `LoaderApp` 双目标并统计体积/栈深/SHA-256 | 否 |
-| [verify_v4.py](../../tools/v4/verify_v4.py) | 执行 5 项离线门禁（依赖边界、11 头 DAG、生成器、11 项 PC 闭环仿真、ARMClang 与 AT32 全量链接） | 否 |
+| [build_stm32g431.py](../../tools/v4/build_stm32g431.py) | 使用 Keil AC6 构建 STM32G431 双目标并执行官方 `vector_mini_st_g431` OTA 离线打包校验 | 否 |
+| [verify_v4.py](../../tools/v4/verify_v4.py) | 执行 6 项离线门禁（依赖边界、11 头 DAG、生成器、PC 闭环仿真、ARMClang 与双 MCU 全量链接/OTA 复检） | 否 |
 | [commission_cli.py](../../tools/v4/commission_cli.py) | 5D 产线一键巡检、参数管理、标定编排、齿槽闭环对比验收与 CAN-FD OTA 升级 | 仅显式传入 `--dll` 的实机子命令 |
 
 ## 离线构建与自检
@@ -16,7 +17,7 @@
 在配置好锁定的 Python 环境（含 `ziglang` 与 `ruff`）后，以下命令全程离线执行，不触碰任何硬件：
 
 ```powershell
-# 1. 运行 5D 平台 5 项离线门禁与 AT32F456 双目标构建校验
+# 1. 运行 5D 平台 6 项离线门禁与 AT32F456 / STM32G431 双芯片构建校验
 uv run python tools/v4/verify_v4.py
 
 # 2. 离线列出全部 5D 参数字典（直接解析 platform/runtime/params.def）
@@ -28,7 +29,7 @@ uv run python tools/v4/commission_cli.py check-offline --out outputs/v5_at32/com
 
 ## 实机命令与安全前置条件
 
-所有在线命令共享统一 CAN-FD 总线参数（默认仲裁 1 Mbps / 数据 5 Mbps、通道 0），不硬编码任何工作站绝对路径或设备序号：
+所有在线命令共享统一 CAN-FD 总线参数（默认仲裁 1 Mbps / 数据 5 Mbps、通道 0；连接 STM32G431 原板时显式传入 `--arb-bps 500000 --data-bps 2000000`，OTA 升级传入 `--target vector_mini_st_g431`），不硬编码任何工作站绝对路径或设备序号：
 
 - 必须显式传入 `--dll <ControlCANFD.dll 路径>` 与 `--node <1..127>`；
 - 推荐传入 `--expected-uid <24 位十六进制 12B UID>` 防止总线误操作邻近节点；

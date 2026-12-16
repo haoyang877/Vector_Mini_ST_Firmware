@@ -27,7 +27,7 @@ flowchart TD
 | 维度 / 目录 | 所有者与职责 | 不拥有的职责 |
 | --- | --- | --- |
 | 维 1 `platform/boards/` | 功率板物理极限（电流/电压/温度硬顶）、采样换算与热保护映射（`yg_esc_v1`、`mini_g431_v1`） | 控制律、状态机、协议与 MCU 寄存器细节 |
-| 维 2 `platform/mcu/` | 芯片时钟、互补 PWM、同步 ADC、SPI/DMA、CAN-FD 与 Flash 擦写（`at32f456` 已实机实现） | 物理单位换算、控制算法与业务状态 |
+| 维 2 `platform/mcu/` | 芯片时钟、互补 PWM、同步 ADC、SPI/DMA、CAN-FD 与 Flash 擦写（`at32f456` 与 `stm32g431` 均已实现真实芯片 HAL） | 物理单位换算、控制算法与业务状态 |
 | 维 3 `platform/motors/` | 电机电磁本体（极对数、Rs/Ld/Lq、磁链、反电势常数与自动整定 PI） | 减速机/负载参数与功率板硬件细节 |
 | 维 4 `platform/sensors/` | 多传感原始适配与统一融合（SPI 绝对编、线性霍尔、观测器、双编多圈、XIP 三表插值） | 功率输出、协议解包与 Flash 擦写 |
 | 维 5 `platform/load/` | 广义传动（旋转 `rad/N·m` 或直线 `m/N`）、等效惯量/阻尼/库仑摩擦/重力前馈、双二阶陷波与 4 kHz DOB 碰撞/堵转 | 电流环与硬件采样 |
@@ -46,6 +46,10 @@ flowchart TD
 - **AT32F456 `yg_robot_v1_at32` 构建与资源约束**（Keil AC6 `-Oz` + MicroLIB，仅 5 个 20 kHz 热路径文件 `-O2`）：
   - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，含 `+0x200` OTA 描述符与 8 B 对齐尾段）镜像门禁 `< 48,000 B`（`ER_FAST <= 12,288 B`，总 SRAM `<= 32,768 B`）；
   - 6 关节产品预设集中在 [joint_presets.c](../../products/yg_robot_v1_at32/joint_presets.c)：`0x03/0x04` 左右轮（HT8115-4 直驱）、`0x05` Roll（HT8115-4 直驱）、`0x06/0x07` Pitch/Yaw（YQ-5708 40:1 双编）、`0x08` Lift（YQ-5708 40:1 ±30° 行程软限位）。
+- **STM32G431 `vector_mini_g431` 构建与资源约束**（纯 CMSIS 寄存器驱动，零 HAL `.c` 链接开销，依靠硬件 ART 加速保留 32 KiB 连续 SRAM 给运行状态与栈）：
+  - 时钟 170 MHz（8 MHz HSE），`TIM1` 20 kHz 中心对齐互补 PWM，`ADC2` 4x 硬件过采样右移 2 位直出 12-bit 均值，`SPI2` 支持 TLE5012B 15-bit 3 线半双工重叠采样与通用 4 线磁编，`FDCAN1` 支持 `500K/2M`（G431 Loader 默认）与 `1M/5M`；
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，兼容 `vector_mini_st_g431` Bootloader，邮箱 `0x20007FE0`）门禁 `< 48,000 B`、总 SRAM `<= 24,576 B`、静态最大栈 `<= 2,048 B`（双目标实测约 `41.1 / 41.2 KiB`、SRAM `12,920 B`、最大栈 `1,488 B`）；
+  - 产品预设见 [motor_presets.c](../../products/vector_mini_g431/motor_presets.c)，板级模拟链路（`6 mΩ × 10x`，Vbus `10k/1k`，相电流 12 A 硬红线）见 [board_mini_g431_v1.c](../../platform/boards/mini_g431_v1/board_mini_g431_v1.c)。
 
 ## 参数分仓、四级覆盖链与 Flash 布局
 
@@ -62,7 +66,7 @@ flowchart TD
 
 启动装载严格遵守四级覆盖链：**平台通用默认 → 产品关节预设 → Flash Page B 用户 TLV → 三重硬钳位**（`min(用户参数, 电机额定/峰值, 功率板物理极限)`）。
 
-AT32F456 片上 Flash 分仓严格限定在 `0x0801C000..0x0801E7FF`，绝不触碰 `0x0801F800` 生产身份页（定义见 [at32f456_pins.h](../../platform/mcu/at32f456/at32f456_pins.h)）：
+AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套片上 Flash 5D 分仓地址，严格限定在 `0x0801C000..0x0801E7FF`，绝不触碰 `0x0801F800` 生产身份页（分别定义于 [at32f456_pins.h](../../platform/mcu/at32f456/at32f456_pins.h) 与 [stm32g431_pins.h](../../platform/mcu/stm32g431/stm32g431_pins.h)）：
 
 | 分区 | 起始地址 | 容量 | 格式与不变量 |
 | --- | --- | --- | --- |
@@ -105,10 +109,11 @@ AT32F456 片上 Flash 分仓严格限定在 `0x0801C000..0x0801E7FF`，绝不触
 ## 当前已验证范围与待实现边界
 
 - **已实现并验证**：
-  - 离线门禁（[verify_v4.py](../../tools/v4/verify_v4.py)）：5 项架构/头文件 DAG/生成器/PC 11 项闭环物理仿真/ARMClang 体积与 AT32F456 双目标全量链接门禁全部通过；
+  - 离线门禁（[verify_v4.py](../../tools/v4/verify_v4.py)）：6 项门禁全部通过，包含架构边界与 11 头 DAG、3 产品生成、11 项全平台 + Mini G431 TLE5012B 15-bit + YG 扩展 CAN-FD 闭环物理仿真、ARMClang 体积审计、AT32F456 双目标全量链接、STM32G431 双目标全量链接与官方 `vector_mini_st_g431` Loader OTA 打包复检；
+  - Keil MDK 双芯片工程（[ESC-V5-AT32F456.uvprojx](../../products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) 与 [ESC-V5-STM32G431.uvprojx](../../products/vector_mini_g431/ESC-V5-STM32G431.uvprojx)）四目标全部通过 `UV4.exe` `0 Error(s), 0 Warning(s)` 编译；
   - AT32F456 `yg_robot_v1_at32` 实机验证（空载关节样机）：官方 `UpgradeClient` CAN-FD OTA 升级与确认、全套角度/双编/持久化零位/2 圈齿槽标定、断电冷重启 3-LUT XIP 复载、0.25/0.50/0.10/0.05 rad/s 齿槽抑制与库仑摩擦前馈联开；
   - 产线一键 CLI 工具见[5D 产线标定与验收 CLI 指南](../guides/v5_commission_cli.md)。
-- **尚未实现或未覆盖实机验证（明确标识）**：
-  - `platform/mcu/stm32g431/` 真实芯片 HAL 与 `products/vector_mini_g431/` 实机链接与上板验证（当前仅验证了板级模型、生成器与 PC 仿真）；
-  - AT32F456 带载大电流工况下的热保护、I²t 降额与长期温升实机验收；
+- **尚未覆盖实机验证（明确标识）**：
+  - STM32G431 `vector_mini_g431` 实物上板通电验证（TIM1/ADC2 采样极性、SPI2 TLE5012B 实测角度、FDCAN1 500K/2M OTA 与闭环电机实跑，待硬件就位后按台架流程补齐）；
+  - AT32F456 / STM32G431 带载大电流工况下的热保护、I²t 降额与长期温升实机验收；
   - 双轴或多轴产品（`axes > 1`）的真机并发调度验证。

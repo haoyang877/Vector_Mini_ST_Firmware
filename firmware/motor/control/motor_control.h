@@ -6,6 +6,9 @@
 #include "position_control.h"
 #include "position_otg.h"
 #include "speed_feedforward.h"
+#if WHEEL_DOB_PERCENT
+#include "wheel_speed_control.h"
+#endif
 #include "encoder_feedback.h"
 #include "foc.h"
 #include "flux_observer.h"
@@ -71,7 +74,11 @@ typedef struct
     bool ready;
     MotorControlMode mode;
     PositionOtg position_otg;
+#if WHEEL_DOB_PERCENT
+    WheelSpeedState wheel;
+#else
     SpeedFeedforwardState speed_feedforward;
+#endif
     PositionCascadeState cascade;
     PositionPlanQueue plan;
 #if BSP_BOARD == BSP_BOARD_AT32F456

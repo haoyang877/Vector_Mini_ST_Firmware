@@ -358,6 +358,10 @@ static void reset_targets_and_controllers(MotorStateMachine *machine)
     motor->open_loop_frequency_hz = 0.0f;
     motor->open_loop_angle_rad = 0.0f;
     motor->speed_target_rad_s = 0.0f;
+#if WHEEL_DOB_PERCENT
+    machine->pending_accel_centi = 0;
+    motor->plan_accel_rad_s2 = 0.0f;
+#endif
     motor->speed_ramped_rad_s = 0.0f;
     motor->position_reference_rad = 0.0f;
     motor->position_target_reached = false;
@@ -505,6 +509,17 @@ static MotorControlResult validate_and_set_mode_target(MotorStateMachine *machin
             return MOTOR_CONTROL_OUT_OF_RANGE;
         }
         motor->speed_target_rad_s = target->speed_rad_s;
+#if WHEEL_DOB_PERCENT
+        /* 仅已受理的同轮非零速度目标可配对，未配对立即撤销上次加速度。 */
+        motor->plan_accel_rad_s2 = 0.0f;
+        if (machine->pending_accel_centi && machine->pending_speed_centi &&
+            (uint32_t)(BspSystem_TimeMs() - machine->pending_plan_ms) < 9U &&
+            fabsf(target->speed_rad_s - 0.01f * machine->pending_speed_centi) < 0.0051f)
+        {
+            machine->plan_tick = machine->fast_sample_ticks;
+            motor->plan_accel_rad_s2 = 0.01f * machine->pending_accel_centi;
+        }
+#endif
         return MOTOR_CONTROL_ACCEPTED;
     }
     case MOTOR_CONTROL_POSITION:
@@ -621,6 +636,13 @@ void MotorStateMachine_ReadOuterInputs(MotorStateMachine *machine, MotorOuterWor
         uint32_t fast = machine->fast_sample_ticks;
         BspSystem_MemoryBarrier();
         work->epoch = machine->epoch;
+#if WHEEL_DOB_PERCENT
+        /* 已配对的规划加速度最多保留 20 ms（20 kHz ADC），与速度目标一起取快照。 */
+        if ((uint32_t)(fast - machine->plan_tick) >= 400U)
+        {
+            machine->drive.motor->plan_accel_rad_s2 = 0.0f;
+        }
+#endif
         work->motor = *machine->drive.motor;
         work->speed_pi = *machine->drive.speed_pi;
 #if MOTOR_FIVE_PROTECTIONS_ENABLED

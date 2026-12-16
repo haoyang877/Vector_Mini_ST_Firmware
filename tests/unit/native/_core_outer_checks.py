@@ -81,6 +81,7 @@ def run_case(case: str, args: argparse.Namespace, board: int) -> None:
             str(ROOT / "firmware/motor/control/motor_control.c"),
             str(ROOT / "firmware/motor/control/position_otg.c"),
             str(ROOT / "firmware/motor/control/speed_control.c"),
+            str(ROOT / "firmware/motor/control/wheel_speed_control.c"),
             str(ROOT / "firmware/motor/control/speed_feedforward.c"),
             str(ROOT / "firmware/motor/control/pi_controller.c"),
             str(ROOT / "firmware/motor/math/control_math.c"),

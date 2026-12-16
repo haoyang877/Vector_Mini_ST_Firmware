@@ -1,4 +1,5 @@
 #include "parameter_values.h"
+#include "motor_types.h"
 #include "can_bitrate.h"
 #include "motor_axis_profile.h"
 #include "scaled_integer.h"
@@ -267,6 +268,16 @@ static bool decode_scalar(const MotorConfiguration *configuration,
                       ? configuration->preset->control.acceleration_rad_s2
                       : configuration->preset->control.deceleration_rad_s2;
     }
+#if WHEEL_DOB_PERCENT && BSP_BOARD == BSP_BOARD_AT32F456
+    /* V4 仅放宽已确认的 3、4 号轮速度斜坡，位置斜坡仍受产品预设约束。 */
+    uint8_t node = configuration->device.node_id;
+    if ((field->id == 19U || field->id == 20U) && configuration->configuration_confirmed &&
+        configuration->preset != NULL && configuration->preset->node_id == node &&
+        (node == 3U || node == 4U))
+    {
+        return signed_raw > 0 && raw <= 200000U;
+    }
+#endif
     uint32_t encoded_maximum;
     if (signed_raw <= 0 || maximum <= 0.0f ||
         encode_float(maximum, field->scale, &encoded_maximum) != PARAMETER_OK ||

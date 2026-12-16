@@ -7,6 +7,7 @@ import sys
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/build"))
@@ -258,6 +259,34 @@ class At32TargetTests(unittest.TestCase):
             encoding="utf8"
         )
         self.assertNotIn("startup_at32f456_ram48.s", loader)
+
+    def test_wheel_archive_requires_declared_prebuild(self):
+        """干净检出可以缺少预构建产物，真实输入和无生成步骤的库仍须存在。"""
+        project = ROOT / "projects/at32f456/application/ESC-APP-AT32F456.uvprojx"
+        tree = ET.parse(project)
+        files = tree.find(".//Group[GroupName='Wheel compact']/Files")
+        archive = files.findtext("File[FileName='wheel_compact.lib']/FilePath")
+        source = files.findtext("File[FileType='5']/FilePath")
+        missing = {ROOT / "outputs/build/keil/ESC-APP-AT32F456/wheel_compact.lib"}
+        is_file = Path.is_file
+
+        def available(path: Path) -> bool:
+            return path not in missing and is_file(path)
+
+        with patch.object(ET, "parse", return_value=tree), patch.object(Path, "is_file", available):
+            self.assertEqual(check_project(project)[0], [])
+            missing.add(ROOT / "tools/build/wheel_compact.py")
+            self.assertEqual(check_project(project)[0], [f"missing source: {archive}"])
+            missing.remove(ROOT / "tools/build/wheel_compact.py")
+            tree.find(".//BeforeMake/RunUserProg1").text = "0"
+            self.assertEqual(check_project(project)[0], [f"missing source: {archive}"])
+            tree.find(".//BeforeMake/RunUserProg1").text = "1"
+            missing.add((project.parent / source.replace("\\", "/")).resolve())
+            other = archive.replace("wheel_compact.lib", "other.lib")
+            ET.SubElement(ET.SubElement(files, "File"), "FilePath").text = other
+            self.assertEqual(
+                check_project(project)[0], [f"missing source: {source}", f"missing source: {other}"]
+            )
 
     def test_app_off_links_shared_application_and_explicit_board(self):
         project = ROOT / "projects/at32f456/application/ESC-APP-AT32F456-Standalone.uvprojx"

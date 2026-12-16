@@ -23,6 +23,38 @@ def resolve_path(base, value):
     return (base / value.replace("\\", "/")).resolve()
 
 
+def _wheel_archive(project: _Path, tree: ET.ElementTree) -> ET.Element | None:
+    """仅识别 AT32 APP 在链接前由 Wheel compact 源组生成的库条目。"""
+    if project.resolve() != ROOT / "projects/at32f456/application/ESC-APP-AT32F456.uvprojx":
+        return None
+    target = tree.find("Targets/Target")
+    if target is None:
+        return None
+    common = target.find("TargetOption/TargetCommonOption")
+    group = target.find("Groups/Group[GroupName='Wheel compact']")
+    if common is None or group is None:
+        return None
+    command = (
+        '"../../../.venv/Scripts/python.exe" "../../../tools/build/wheel_compact.py" "#P" "#X"'
+    )
+    if (
+        common.findtext("BeforeMake/RunUserProg1") != "1"
+        or common.findtext("BeforeMake/UserProg1Name", "").replace("\\", "/") != command
+        or not (ROOT / "tools/build/wheel_compact.py").is_file()
+        or not any((p.text or "").endswith(".c") for p in group.iterfind("Files/File/FilePath"))
+    ):
+        return None
+    archive = group.find("Files/File[FileName='wheel_compact.lib'][FileType='4']/FilePath")
+    output = resolve_path(project.parent, common.findtext("OutputDirectory", ""))
+    if (
+        archive is not None
+        and output == ROOT / "outputs/build/keil" / project.stem
+        and resolve_path(project.parent, archive.text or "") == output / "wheel_compact.lib"
+    ):
+        return archive
+    return None
+
+
 def check_project(project):
     errors = []
     tree = ET.parse(project)
@@ -52,12 +84,13 @@ def check_project(project):
                 errors.append(f"missing include directory: {value}")
             if path not in include_dirs:
                 include_dirs.append(path)
+    generated = _wheel_archive(project, tree)
     for node in tree.findall(".//FilePath"):
         value = node.text or ""
         path = resolve_path(project.parent, value)
         if re.match(r"^[A-Za-z]:", value) or value.startswith(("/", "\\")):
             errors.append(f"non-portable source path: {value}")
-        if not path.is_file():
+        if node is not generated and not path.is_file():
             errors.append(f"missing source: {value}")
         if path in sources:
             errors.append(f"duplicate source: {value}")

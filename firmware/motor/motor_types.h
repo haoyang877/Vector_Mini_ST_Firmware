@@ -2,6 +2,18 @@
 #define MOTOR_TYPES_H
 
 #include <stdbool.h>
+
+/* 仅 AT32 轮驱加载版试验。编译时指定 0 可完全移除增量支路。 */
+#ifndef WHEEL_DOB_PERCENT
+#if defined(AT32F456CCU7) && defined(YG_APP_LOADER_IMAGE)
+#define WHEEL_DOB_PERCENT 50
+#else
+#define WHEEL_DOB_PERCENT 0
+#endif
+#endif
+#if WHEEL_DOB_PERCENT < 0 || WHEEL_DOB_PERCENT > 50
+#error "Wheel DOB experimental range: 0..50 percent"
+#endif
 #include <stdint.h>
 
 #include "motor_control_mode.h"
@@ -20,6 +32,11 @@ typedef struct
     float id_target_a, iq_target_a, vq_target_v;
     bool uses_speed_ramp;
     float speed_target_rad_s, speed_ramped_rad_s;
+#if WHEEL_DOB_PERCENT
+    float wheel_raw_a;   /* 快环发布，外环沿用带拍号的整轴快照。 */
+    float wheel_delta_a; /* 只有外环工作副本使用，不回写快环。 */
+    float plan_accel_rad_s2;
+#endif
     bool position_target_reached;
     float position_target_rad, position_reference_rad;
     float position_velocity_filtered_rad_s;

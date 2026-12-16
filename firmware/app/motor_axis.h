@@ -12,6 +12,9 @@
 #include "motor_sensing.h"
 #include "bsp_flash.h"
 #include "parameter_values.h"
+#if WHEEL_DOB_PERCENT
+#include "wheel_dob.h"
+#endif
 
 /** @brief 上电前绑定该轴独占的 PWM 和参数槽，指针在轴的寿命内有效。 */
 typedef struct
@@ -43,6 +46,10 @@ typedef struct
     volatile uint8_t hall_read_slot, hall_published_slot;
 #endif
 
+#if WHEEL_DOB_PERCENT
+    WheelDobFast wheel_fast;
+    WheelDobOuter wheel_outer;
+#endif
     MotorOuterLoop outer;
     MotorStateMachine state_machine;
     MotorCalibration calibration;

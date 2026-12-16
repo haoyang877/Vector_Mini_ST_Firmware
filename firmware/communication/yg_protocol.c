@@ -18,7 +18,12 @@ decode_can_frame(const BspCanFrame *frame, uint8_t local_node, yg_protocol_messa
 static bool queue_push(CanQueue *queue, const BspCanFrame *frame);
 static yg_protocol_result_t handle_can_request(ProtocolEndpoint *endpoint,
                                                const BspCanFrame *frame);
-static yg_protocol_result_t handle_command(ProtocolEndpoint *endpoint, ProtocolExchange *exchange);
+/* 保留 AC6 栈审计依赖的协议分发函数边界。 */
+#if defined(__ARMCOMPILER_VERSION)
+__attribute__((noinline))
+#endif
+static yg_protocol_result_t
+handle_command(ProtocolEndpoint *endpoint, ProtocolExchange *exchange);
 static yg_protocol_result_t decode_page_request(const yg_protocol_message_t *message,
                                                 PageRequest *request);
 static yg_protocol_result_t encode_device_info(const ProtocolInfo *page,
@@ -103,6 +108,13 @@ bool Protocol_Start(ProtocolEndpoint *endpoint)
 bool Protocol_QueueReceivedFrame(ProtocolEndpoint *endpoint, const BspCanFrame *frame)
 {
     /* ISR 仅复制整帧；前台在解码时统一检查格式和 CRC。 */
+#if PROTOCOL_WHEEL_PLAN
+    if (endpoint->ready && frame != NULL &&
+        queue_count(&endpoint->rx_queue) < PROTOCOL_QUEUE_CAPACITY)
+    {
+        endpoint->rx_ms[endpoint->rx_queue.head] = BspSystem_TimeMs();
+    }
+#endif
     return endpoint->ready && frame != NULL && queue_push(&endpoint->rx_queue, frame);
 }
 
@@ -144,10 +156,22 @@ void Protocol_Process(ProtocolEndpoint *endpoint, uint32_t now_ms)
         }
         /* 先留出回复及反馈空间；拥塞时保留 RX，不重新执行业务。 */
         if (PROTOCOL_QUEUE_CAPACITY - queue_count(&endpoint->tx_queue) < 2U ||
-            !queue_pop(&endpoint->rx_queue, &frame))
+            !queue_peek(&endpoint->rx_queue, &frame))
         {
             break;
         }
+#if PROTOCOL_WHEEL_PLAN
+        uint32_t received_ms = endpoint->rx_ms[endpoint->rx_queue.tail];
+#endif
+        (void)queue_drop(&endpoint->rx_queue);
+#if PROTOCOL_WHEEL_PLAN
+        if (frame.identifier == 0x1FF0F403U && endpoint->wheel_plan != NULL)
+        {
+            endpoint->wheel_plan(endpoint->motor.context, &frame, received_ms);
+            ++processed;
+            continue;
+        }
+#endif
         previous_head = endpoint->tx_queue.head;
         result = handle_can_request(endpoint, &frame);
         ProtocolBoot_TrackReply(endpoint, &endpoint->tx_queue, previous_head, result, now_ms);
@@ -1226,6 +1250,13 @@ static yg_protocol_result_t handle_target_command(ProtocolEndpoint *endpoint,
                                                          : PROTOCOL_RESULT_BAD_FIELD;
         }
     }
+#if PROTOCOL_WHEEL_PLAN
+    /* 每次目标请求只可消费一次，包括拒绝、重发、序号过旧。 */
+    if (endpoint->wheel_plan != NULL)
+    {
+        endpoint->wheel_plan(endpoint->motor.context, NULL, 0U);
+    }
+#endif
     if (encode_feedback_reply(endpoint, request, code, &endpoint->messages.feedback) !=
         YG_PROTOCOL_OK)
     {

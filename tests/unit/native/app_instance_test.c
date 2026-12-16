@@ -802,7 +802,7 @@ static uint32_t exchange_ramp_parameter(ProtocolEndpoint *host,
     bool write = type == PROTOCOL_WRITE_PARAMETER;
     if (write)
     {
-        payload[1] = PARAMETER_VALUE_I32;
+        payload[1] = id == 0x7BU ? PARAMETER_VALUE_U32 : PARAMETER_VALUE_I32;
         payload[2] = 4U;
         YgProtocol_WriteU32Le(payload + 4, *revision);
         YgProtocol_WriteU32Le(payload + 8, value);
@@ -845,7 +845,8 @@ static uint32_t exchange_ramp_parameter(ProtocolEndpoint *host,
         return 0U;
     }
     assert(reply.payload_length == 20U && reply.payload[4] == id &&
-           reply.payload[5] == PARAMETER_VALUE_I32);
+           reply.payload[5] == (id == 0x7BU ? PARAMETER_VALUE_U32 : PARAMETER_VALUE_I32));
+    assert(reply.payload[6] == (PARAMETER_ACCESS_READ | PARAMETER_ACCESS_WRITE_IDLE));
     *revision = YgProtocol_ReadU32Le(reply.payload + 12);
     return YgProtocol_ReadU32Le(reply.payload + 8);
 }
@@ -876,6 +877,72 @@ static void test_ramp_parameter_roundtrip(void)
         ProtocolEndpoint drive = {0};
         assert(Protocol_Init(&drive, node) && Protocol_Start(&drive));
         drive.parameters = apps[0].endpoint.parameters;
+#if WHEEL_DOB_PERCENT
+        ParameterValue value;
+        if (node == 3U || node == 4U)
+        {
+            assert(MotorAxis_ReadParameter(axis, 0x7BU, true, &value) == PARAMETER_UNSUPPORTED);
+            uint32_t revision = 0U;
+            assert(exchange_ramp_parameter(&host,
+                                           &drive,
+                                           PROTOCOL_READ_PARAMETER,
+                                           0x7BU,
+                                           0U,
+                                           &revision,
+                                           PROTOCOL_RESULT_OK) == WHEEL_DOB_PERCENT);
+            ParameterWriteRequest bad = {.parameter_id = 0x7BU,
+                                         .value_type = PARAMETER_VALUE_I32,
+                                         .expected_revision = revision,
+                                         .raw_value = 12U};
+            assert(MotorAxis_WriteParameter(axis, &bad) == PARAMETER_BAD_TYPE);
+            bad.value_type = PARAMETER_VALUE_U32;
+            axis->state_machine.state = MOTOR_STATE_RUNNING;
+            assert(MotorAxis_WriteParameter(axis, &bad) == PARAMETER_WRONG_STATE);
+            axis->state_machine.state = MOTOR_STATE_IDLE;
+            for (uint32_t raw = 0U; raw <= 50U; ++raw)
+            {
+                uint32_t previous = revision;
+                assert(exchange_ramp_parameter(&host,
+                                               &drive,
+                                               PROTOCOL_WRITE_PARAMETER,
+                                               0x7BU,
+                                               raw,
+                                               &revision,
+                                               PROTOCOL_RESULT_OK) == raw);
+                assert(revision == previous + 1U);
+                assert(axis->wheel_outer.percent == raw);
+                bad.expected_revision = previous;
+                bad.raw_value = raw;
+                assert(MotorAxis_WriteParameter(axis, &bad) == PARAMETER_OK);
+                bad.raw_value = raw + 1U;
+                assert(MotorAxis_WriteParameter(axis, &bad) == PARAMETER_REVISION_CONFLICT);
+                assert(exchange_ramp_parameter(&host,
+                                               &drive,
+                                               PROTOCOL_READ_PARAMETER,
+                                               0x7BU,
+                                               0U,
+                                               &revision,
+                                               PROTOCOL_RESULT_OK) == raw);
+                assert(revision == previous + 1U);
+            }
+            (void)exchange_ramp_parameter(&host,
+                                          &drive,
+                                          PROTOCOL_WRITE_PARAMETER,
+                                          0x7BU,
+                                          51U,
+                                          &revision,
+                                          PROTOCOL_RESULT_OUT_OF_RANGE);
+            bad.raw_value = UINT32_MAX;
+            bad.expected_revision = revision;
+            assert(MotorAxis_WriteParameter(axis, &bad) == PARAMETER_OUT_OF_RANGE);
+            assert(axis->wheel_outer.percent == 50U && axis->parameters.revision == revision);
+            printf("PASS node %u Type120/121 DOB 0-50, revision, idle, range, type\n", node);
+        }
+        else
+        {
+            assert(MotorAxis_ReadParameter(axis, 0x7BU, false, &value) == PARAMETER_UNSUPPORTED);
+        }
+#endif
         const uint32_t limit = wire_limits[node - 3U];
         const MotorApplicationConfig *app = &axis->configuration.application;
         const uint8_t ids[] = {19U, 20U, 24U, 25U};
@@ -1287,8 +1354,86 @@ static void test_encoder_failure_through_adc(void)
 }
 #endif
 
+#if WHEEL_DOB_PERCENT
+/* 直接按 V4 电流域合同验证。侧向预设、无感与零限流不得保留轮端附加输出。 */
+static void test_wheel_speed_session(void)
+{
+    const MotorAxisPreset left = {.node_id = 3U, .joint = MOTOR_JOINT_WHEEL_LEFT};
+    MotorConfiguration c = {0};
+    c.preset = &left;
+    c.device.node_id = 3U;
+    c.application.current_limit_a = 7.0f;
+    c.application.speed_kp = 0.05f;
+    c.application.speed_ki = 0.5f;
+    c.model.motor_q_inductance_h = 0.002f;
+    c.model.motor_d_inductance_h = 0.003f;
+    c.model.motor_flux_wb = 0.01f;
+    MotorControlState m = {.control_mode = MOTOR_CONTROL_SPEED, .speed_target_rad_s = 4.0f};
+    PiController pi = {0};
+    WheelSpeedState state = {0};
+    DqVector current = {.d = -1.0f, .q = 2.0f};
+    DqVector v = WheelSpeed_Decoupling(&c, &m, current, 100.0f, 7.0f);
+    assert(fabsf(v.d + 0.4f) < 1e-6f && fabsf(v.q - 0.7f) < 1e-6f);
+    assert(WheelSpeed_Update(&c, &m, &pi, &state, 3.0f, 7.0f));
+    assert(pi.integral_gain == c.application.speed_ki * (9.0f / 3.5f));
+    assert(pi.proportional_output > pi.proportional_gain * pi.error);
+    assert(state.stop_direction == 1.0f);
+    m.speed_target_rad_s = 0.0f;
+    assert(WheelSpeed_Update(&c, &m, &pi, &state, -0.2f, 7.0f));
+    assert(state.stop_crossed);
+    state.hold_ticks = 2080U;
+    state.guard.fade = 80U;
+    assert(WheelSpeed_Update(&c, &m, &pi, &state, 0.0f, 0.0f));
+    assert(!state.stop_crossed && !state.guard.fade && !state.hold_ticks);
+    assert(m.iq_target_a == 0.0f && pi.integral_output == 0.0f);
+    for (unsigned i = 0; i < 2U; ++i)
+    {
+        m.uses_sensorless_feedback = i == 0U;
+        c.device.node_id = i == 0U ? 3U : 4U;
+        m.wheel_delta_a = 1.0f;
+        v = WheelSpeed_Decoupling(&c, &m, current, 100.0f, 7.0f);
+        assert(v.d == 0.0f && v.q == 0.0f);
+        assert(WheelSpeed_Update(&c, &m, &pi, &state, 0.0f, 7.0f));
+        assert(pi.integral_gain == c.application.speed_ki && m.iq_target_a == 0.0f);
+    }
+    puts("PASS wheel enhanced PI, stop, thermal zero, FOC and fallback");
+}
+
+/* 两个惯量来源互斥，防振只撤销增量，不能改变原整形或摩擦前馈。 */
+static void test_wheel_compensation(void)
+{
+    WheelDobGuard guard = {0};
+    MotorControlState m = {
+        .speed_target_rad_s = 10.0f, .plan_accel_rad_s2 = 10.0f, .wheel_delta_a = 0.25f};
+    for (uint8_t node = 3U; node <= 4U; ++node)
+    {
+        float gain = node == 3U ? 0.0548417353f : 0.0511377513f;
+        float a = WheelDob_Compensate(&guard, &m, node, 10.0f, false, 0.0f, 7.0f);
+        assert(fabsf(a - (10.0f * gain + 0.00679f + 0.25f)) < 1e-6f);
+        a = WheelDob_Compensate(&guard, &m, node, 10.0f, true, -0.4f, 7.0f);
+        assert(fabsf(a - (-0.4f + 0.00679f + 0.25f)) < 1e-6f);
+        a = WheelDob_Compensate(&guard, &m, node, 10.0f, false, 0.0f, 0.4f);
+        assert(fabsf(a - 0.2f) < 1e-6f);
+    }
+    guard.fade = 80U;
+    float a = WheelDob_Compensate(&guard, &m, 3U, -10.0f, true, 0.4f, 7.0f);
+    assert(fabsf(a - (0.4f - 0.00679f)) < 1e-6f);
+    m.speed_target_rad_s = 0.0f;
+    m.plan_accel_rad_s2 = NAN;
+    a = WheelDob_Compensate(&guard, &m, 3U, -10.0f, false, 0.0f, 7.0f);
+    assert(fabsf(a + 0.00679f) < 1e-6f);
+    m.wheel_delta_a = NAN;
+    assert(!isfinite(WheelDob_Compensate(&guard, &m, 3U, 0.0f, false, 0.0f, 7.0f)));
+    puts("PASS wheel compensation, shaping, fade, limits and invalid samples");
+}
+#endif
+
 int main(void)
 {
+#if WHEEL_DOB_PERCENT
+    test_wheel_compensation();
+    test_wheel_speed_session();
+#endif
     run(false);
     Device reference[2];
     memcpy(reference, devices, sizeof(reference));

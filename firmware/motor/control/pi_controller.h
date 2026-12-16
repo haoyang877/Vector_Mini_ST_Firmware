@@ -54,19 +54,6 @@ void PiController_Configure(PiController *controller,
 float PiController_Run(PiController *controller, float reference, float feedback);
 
 /**
- * @brief 速度环把额外比例量并入饱和判定，积分仍只使用原始误差。
- * @param controller 已配置的控制器。
- * @param reference 参考值。
- * @param feedback 反馈值。
- * @param bias 附加比例量，单位同输出。
- * @return 限幅后的输出。
- */
-float PiController_RunWithProportionalBias(PiController *controller,
-                                           float reference,
-                                           float feedback,
-                                           float bias);
-
-/**
  * @brief 以实际应用输出修正积分项，并记录实际输出。
  * @param controller 调用方拥有的非空控制器状态；同一实例须串行访问。
  * @param applied_output 与控制输出同单位的实际应用量。

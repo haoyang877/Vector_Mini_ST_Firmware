@@ -2,10 +2,6 @@
 #define SPEED_FEEDFORWARD_H
 
 #include <stdbool.h>
-#include "motor_types.h"
-#if WHEEL_DOB_PERCENT
-#include "wheel_dob.h"
-#endif
 
 /** @brief 速度目标整形及惯量前馈配置；仅停机时修改，默认关闭。 */
 typedef struct
@@ -24,15 +20,6 @@ typedef struct
     float acceleration_rad_s2;
     float current_a;
     bool initialized;
-#if WHEEL_DOB_PERCENT
-    /* 仅在本次速度会话有效。4 kHz 外环独占，退出或故障随外环复位。 */
-    WheelDobGuard guard;
-    float stop_direction;
-    uint16_t stop_ticks;
-    uint16_t hold_ticks; /* 4 kHz，连续静止计时及反馈过渡，仅外环访问。 */
-    bool stop_crossed;
-    float filtered_error_rad_s; /* 速度外环独占，跟随规划状态一起复位。 */
-#endif
 } SpeedFeedforwardState;
 
 /**

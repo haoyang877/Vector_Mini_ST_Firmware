@@ -94,8 +94,22 @@ FOC的Kp单位为V/A、Ki单位为V/(A·s)。常用连续RL模型起点为
 
 ## 速度环与可选前馈
 
-本地候选 v1.12.57 沿用 v1.12.56 的轮驱控制，基于 develop v1.12.3，
-不引入三轴位置控制与历史位置包络迁移。 仅在 AT32 加载版匹配轮轴和节点 3、4 的有感速度模式下启用以下改动。
+AT32 加载版 v1.12.58 将 v1.12.56 的双轮 V4 控制集中到
+[wheel_speed_control](../../firmware/motor/control/wheel_speed_control.h)。
+仅对预设与节点 3、4 匹配的有感轮速会话生效。公共 PI、速度控制和速度整形保持 develop
+原有接口及实现。位置模式、标定和其他轴不使用增强 PI。
+
+| 模块 | 状态与执行边界 |
+|---|---|
+| motor_control | 速度分支传递同拍反馈、目标和限流。重置、故障和模式退出走统一会话复位入口。 |
+| wheel_speed_control | 每个外环实例独占 WheelSpeedState。4 kHz 执行长停反馈、速度规划、增强 PI、制动积分释放和阻尼。非轮轴回到 SpeedControl_UpdateOuter。 |
+| wheel_dob | 快环、外环分别拥有 WheelDobFast、WheelDobOuter。每个速度拍在独立的 WheelDobGuard 上执行增量渐退及三项合成。 |
+| foc | 复用 WheelSpeed_IsActive 和内联的 WheelSpeed_Decoupling。调制及电压限幅、输出跟踪仍由 FOC 负责。 |
+
+增强 PI 将滤波比例和停车阻尼加到比例输出后再判断积分准入。积分只使用原始速度误差。
+附加项不改变速度给定，也不能在 PI 限幅之后直接相加。公共 PiController 继续承担参数配置、复位和输出跟踪。
+WheelSpeed_Reset 清除本轴速度会话，保留由电机轴独立维护的易失增量比例。
+AT32 APP 将独立的 wheel_speed_control.c 加入原有紧凑编译组，FOC 快环与基础速度环仍沿用原编译组。
 
 - 增量 DOB 的快环使用实测 Iq 与有向角度计数，经三级 200 Hz 低通发布等效电流。
   外环每 2 ms 更新，扣除 40 ms 窗内的等效惯量与 200 ms 慢基线。

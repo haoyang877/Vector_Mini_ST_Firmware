@@ -19,7 +19,9 @@ def main() -> None:
         if item.text.endswith(".c")
     ]
     fixture = Path(__file__).with_name("app_instance_test.c").read_text(encoding="utf-8")
-    for board in (1, 2):
+    # 同时验证原控制路径、AT32 非轮轴和启用轮驱模块的真实入口。
+    for board, wheel in ((1, False), (2, False), (2, True)):
+        name = f"instances_{board}" + ("_wheel" if wheel else "")
         flags = (
             ["-DAPP_TARGET_AT32_F456=1", "-I", ROOT / "shared/targets/at32f456_bringup"]
             if board == 2
@@ -27,11 +29,19 @@ def main() -> None:
         )
         run_c(
             args,
-            f"instances_{board}",
+            name,
             fixture,
             board,
             [
                 *flags,
+                *(
+                    [
+                        "-DWHEEL_DOB_PERCENT=50",
+                        ROOT / "firmware/motor/control/wheel_speed_control.c",
+                    ]
+                    if wheel
+                    else []
+                ),
                 *units,
                 ROOT / "tests/unit/yg_protocol_bsp_stubs.c",
                 ROOT / "tests/unit/bsp_preemption_stubs.c",
@@ -43,7 +53,7 @@ def main() -> None:
                 encoding="utf-8"
             )
         )
-        log = (args.out / f"instances_{board}.log").read_text(encoding="utf-8")
+        log = (args.out / f"{name}.log").read_text(encoding="utf-8")
         if f"COORDINATE_CRC {vector['coordinate_crc_v1_hex']}" not in log.splitlines():
             raise RuntimeError("坐标CRC与独立zlib黄金向量不一致")
         recovery = json.loads((ROOT / "tests/fixtures/protocol/otg_recovery_v1.json").read_text())

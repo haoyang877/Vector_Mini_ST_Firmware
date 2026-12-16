@@ -1355,6 +1355,50 @@ static void test_encoder_failure_through_adc(void)
 #endif
 
 #if WHEEL_DOB_PERCENT
+/* 直接按 V4 电流域合同验证。侧向预设、无感与零限流不得保留轮端附加输出。 */
+static void test_wheel_speed_session(void)
+{
+    const MotorAxisPreset left = {.node_id = 3U, .joint = MOTOR_JOINT_WHEEL_LEFT};
+    MotorConfiguration c = {0};
+    c.preset = &left;
+    c.device.node_id = 3U;
+    c.application.current_limit_a = 7.0f;
+    c.application.speed_kp = 0.05f;
+    c.application.speed_ki = 0.5f;
+    c.model.motor_q_inductance_h = 0.002f;
+    c.model.motor_d_inductance_h = 0.003f;
+    c.model.motor_flux_wb = 0.01f;
+    MotorControlState m = {.control_mode = MOTOR_CONTROL_SPEED, .speed_target_rad_s = 4.0f};
+    PiController pi = {0};
+    WheelSpeedState state = {0};
+    DqVector current = {.d = -1.0f, .q = 2.0f};
+    DqVector v = WheelSpeed_Decoupling(&c, &m, current, 100.0f, 7.0f);
+    assert(fabsf(v.d + 0.4f) < 1e-6f && fabsf(v.q - 0.7f) < 1e-6f);
+    assert(WheelSpeed_Update(&c, &m, &pi, &state, 3.0f, 7.0f));
+    assert(pi.integral_gain == c.application.speed_ki * (9.0f / 3.5f));
+    assert(pi.proportional_output > pi.proportional_gain * pi.error);
+    assert(state.stop_direction == 1.0f);
+    m.speed_target_rad_s = 0.0f;
+    assert(WheelSpeed_Update(&c, &m, &pi, &state, -0.2f, 7.0f));
+    assert(state.stop_crossed);
+    state.hold_ticks = 2080U;
+    state.guard.fade = 80U;
+    assert(WheelSpeed_Update(&c, &m, &pi, &state, 0.0f, 0.0f));
+    assert(!state.stop_crossed && !state.guard.fade && !state.hold_ticks);
+    assert(m.iq_target_a == 0.0f && pi.integral_output == 0.0f);
+    for (unsigned i = 0; i < 2U; ++i)
+    {
+        m.uses_sensorless_feedback = i == 0U;
+        c.device.node_id = i == 0U ? 3U : 4U;
+        m.wheel_delta_a = 1.0f;
+        v = WheelSpeed_Decoupling(&c, &m, current, 100.0f, 7.0f);
+        assert(v.d == 0.0f && v.q == 0.0f);
+        assert(WheelSpeed_Update(&c, &m, &pi, &state, 0.0f, 7.0f));
+        assert(pi.integral_gain == c.application.speed_ki && m.iq_target_a == 0.0f);
+    }
+    puts("PASS wheel enhanced PI, stop, thermal zero, FOC and fallback");
+}
+
 /* 两个惯量来源互斥，防振只撤销增量，不能改变原整形或摩擦前馈。 */
 static void test_wheel_compensation(void)
 {
@@ -1388,6 +1432,7 @@ int main(void)
 {
 #if WHEEL_DOB_PERCENT
     test_wheel_compensation();
+    test_wheel_speed_session();
 #endif
     run(false);
     Device reference[2];

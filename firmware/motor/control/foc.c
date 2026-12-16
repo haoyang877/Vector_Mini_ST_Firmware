@@ -6,6 +6,9 @@
 #include "application_config.h"
 #include "control_math.h"
 #include "motor_fault.h"
+#if WHEEL_DOB_PERCENT
+#include "wheel_speed_control.h"
+#endif
 
 /* foc 变换、调制和电流计算；PWM 提交由调用方协调。 */
 
@@ -299,23 +302,10 @@ bool Foc_Prepare(const MotorConfiguration *configuration,
             voltage_d = PiController_Run(&foc->id_pi, d_reference, foc->current_dq_a.d);
             voltage_q = PiController_Run(&foc->iq_pi, q_reference, foc->current_dq_a.q);
 #if WHEEL_DOB_PERCENT
-            /* V4 交叉耦合与反电势前馈先叠加，再共用原调制限幅。 */
-            if (motor->control_mode == MOTOR_CONTROL_SPEED && !motor->uses_sensorless_feedback &&
-                limit_a > 0.0f && configuration->preset != NULL &&
-                configuration->preset->node_id == configuration->device.node_id &&
-                ((configuration->device.node_id == 3U &&
-                  configuration->preset->joint == MOTOR_JOINT_WHEEL_LEFT) ||
-                 (configuration->device.node_id == 4U &&
-                  configuration->preset->joint == MOTOR_JOINT_WHEEL_RIGHT)))
-            {
-                foc->feedforward_v.d =
-                    -phase_vel * configuration->model.motor_q_inductance_h * foc->current_dq_a.q;
-                foc->feedforward_v.q =
-                    phase_vel * (configuration->model.motor_d_inductance_h * foc->current_dq_a.d +
-                                 configuration->model.motor_flux_wb);
-                voltage_d += foc->feedforward_v.d;
-                voltage_q += foc->feedforward_v.q;
-            }
+            foc->feedforward_v =
+                WheelSpeed_Decoupling(configuration, motor, foc->current_dq_a, phase_vel, limit_a);
+            voltage_d += foc->feedforward_v.d;
+            voltage_q += foc->feedforward_v.q;
 #endif
             break;
         case FOC_CONTROL_ID_VQ:

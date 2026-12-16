@@ -1776,6 +1776,11 @@
               <FilePath>..\..\..\firmware\communication\yg_protocol.c</FilePath>
             </File>
             <File>
+              <FileName>wheel_speed_control.c</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\..\..\firmware\motor\control\wheel_speed_control.c</FilePath>
+            </File>
+            <File>
               <FileName>speed_feedforward.c</FileName>
               <FileType>5</FileType>
               <FilePath>..\..\..\firmware\motor\control\speed_feedforward.c</FilePath>

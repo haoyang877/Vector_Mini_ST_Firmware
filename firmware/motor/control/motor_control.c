@@ -440,6 +440,15 @@ bool MotorOuterLoop_IsReady(const MotorOuterLoop *outer)
     return outer->ready;
 }
 
+static void reset_speed_session(MotorOuterLoop *outer)
+{
+#if WHEEL_DOB_PERCENT
+    WheelSpeed_Reset(&outer->wheel);
+#else
+    SpeedFeedforward_Reset(&outer->speed_feedforward);
+#endif
+}
+
 /**
  * @brief  外环 慢拍：位置级联与速度 PI 直接执行并发布电流参考。
  * @param configuration 只读活动配置；由调用方保持同拍一致。
@@ -491,12 +500,12 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         outer->stop_shaper.count = 0U;
 #endif
         PositionCascade_Reset(&outer->cascade);
-        SpeedFeedforward_Reset(&outer->speed_feedforward);
+        reset_speed_session(outer);
         outer->reset_requested = false;
     }
     if (!active || m->fault_code != MOTOR_FAULT_NONE)
     {
-        SpeedFeedforward_Reset(&outer->speed_feedforward);
+        reset_speed_session(outer);
         outer->ready = false;
         return;
     }
@@ -507,7 +516,7 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
         m->iq_target_a = 0.0f;
         outer->ready = false;
         PositionCascade_Reset(&outer->cascade);
-        SpeedFeedforward_Reset(&outer->speed_feedforward);
+        reset_speed_session(outer);
         return;
     }
 
@@ -563,21 +572,23 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
                                    encoder->has_valid_sample && !encoder->sample_failed
                                ? Encoder_GetMechVelContinuous(encoder)
                                : NAN;
-        speed = SpeedControl_SelectFeedback(
-            configuration, m, &outer->speed_feedforward, speed, main_speed);
-#endif
+        speed = WheelSpeed_SelectFeedback(configuration, m, &outer->wheel, speed, main_speed);
+        outer->ready = WheelSpeed_Update(
+            configuration, m, pi, &outer->wheel, speed, configuration->application.current_limit_a);
+#else
         outer->ready = SpeedControl_UpdateOuter(configuration,
                                                 m,
                                                 pi,
                                                 &outer->speed_feedforward,
                                                 speed,
                                                 configuration->application.current_limit_a);
+#endif
         if (!outer->ready)
         {
             MotorFault_Report(m, MOTOR_FAULT_INVALID_PARAMETERS);
             m->id_target_a = 0.0f;
             m->iq_target_a = 0.0f;
-            SpeedFeedforward_Reset(&outer->speed_feedforward);
+            reset_speed_session(outer);
         }
     }
 }

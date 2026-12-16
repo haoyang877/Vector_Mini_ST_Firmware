@@ -33,8 +33,8 @@ python tools/commission_cli.py check-offline --out outputs/commission_cli_offlin
 
 - 必须显式传入 `--dll <ControlCANFD.dll 路径>` 与 `--node <1..127>`；
 - 推荐传入 `--expected-uid <24 位十六进制 12B UID>` 防止总线误操作邻近节点；
-- 凡会令电机旋转的命令（含转动任务的 `calibrate` 与 `verify-cogging`），**必须显式传入 `--confirm-motion-safe`** 确认机械无干涉；
-- 执行过程中遇到设备故障、通信超时或人为 `Ctrl+C` 中断时，CLI 会在 `finally` 中自动发送 `Type 160 op=2` 取消标定与 `Type 110 STOP` 关波，并在齿槽验收结束后自动恢复原始 `cogging_comp_gain`。
+- 凡会令电机旋转或输出微激励的命令（含转动任务的 `calibrate`、`verify-cogging`、`verify-motion` 与 `scope --pulse-torque-nm`），**必须显式传入 `--confirm-motion-safe`** 确认机械无干涉；
+- 执行过程中遇到设备故障、通信超时或人为 `Ctrl+C` 中断时，CLI 会在 `finally` 中自动发送 `Type 160 op=2` 取消标定与 `Type 110 STOP` 关波，并在闭环验收结束后自动恢复临时修改的 Page B 参数。
 
 ### 常用产线命令示例
 
@@ -62,11 +62,22 @@ python tools/commission_cli.py verify-cogging `
 python tools/commission_cli.py self-test `
   --dll <ControlCANFD.dll> --node 7 --out outputs/self_test_node7.json
 
-# 6. 读取 20 kHz / 4 kHz DWT 实时耗时审计（可加 --reset-peaks 开启新统计窗口）
+# 6. 读取 20 kHz / 4 kHz DWT 实时耗时审计（含 sensor/ctrl 两段剖析，可加 --reset-peaks）
 python tools/commission_cli.py diag `
   --dll <ControlCANFD.dll> --node 7 --reset-peaks --out outputs/diag_node7.json
 
-# 7. 通过现役 Bootloader 协议执行 CAN-FD OTA 升级并核对 CRC32 与 boot_state=1
+# 7. 片上零额外 RAM 高速示波器（Type 130）：只读触发或短时力矩脉冲阶跃录波并导出交互式 HTML 频谱
+python tools/commission_cli.py scope `
+  --dll <ControlCANFD.dll> --node 7 --decim 1 --count 384 `
+  --pulse-torque-nm 2.8 --pulse-ms 25 --confirm-motion-safe `
+  --out outputs/scope_20k.json --html outputs/scope_20k.html
+
+# 8. 高阶运动闭环全链路验收（OTG + MIT + 4 kHz DOB 抗扰 + 无传感碰撞/64B 黑匣子/清错恢复，自动还原参数）
+python tools/commission_cli.py verify-motion `
+  --dll <ControlCANFD.dll> --node 7 --clear-fault --confirm-motion-safe `
+  --out outputs/verify_motion_node7.json
+
+# 9. 通过现役 Bootloader 协议执行 CAN-FD OTA 升级并核对 CRC32 与 boot_state=1
 python tools/commission_cli.py ota `
   --dll <ControlCANFD.dll> --node 7 --package <upgrade_package_dir> `
   --out outputs/ota_node7.json

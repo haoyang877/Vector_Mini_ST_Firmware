@@ -72,7 +72,10 @@ static void apply_yq5708_common(UserParamRam *ram)
     ram->load_drive_efficiency = 0.90f;
     ram->load_backdrive_efficiency = 0.85f;
     ram->load_output_direction = 1;
-    ram->load_inertia_eq = 0.0005f * YQ5708_GEAR_RATIO * YQ5708_GEAR_RATIO;
+    /* 3 次实机 ID_LOAD 标定的 YQ-5708 40:1 空载关节动力学基线（带外部负载时由 ID_LOAD 覆盖） */
+    ram->load_inertia_eq = 0.018f;
+    ram->load_viscous_damping = 0.30f;
+    ram->load_coulomb_friction = 0.25f;
 
     /* 将原电机轴 A/(rad/s) 增益折算到输出轴 N·m/(rad/s)：K_out = K_motor * Kt * G^2 */
     const float scale = YQ5708_KT_NM_PER_A * YQ5708_GEAR_RATIO * YQ5708_GEAR_RATIO;

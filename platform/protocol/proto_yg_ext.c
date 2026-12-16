@@ -36,6 +36,7 @@
 #define YG_EXT_MSG_RESTORE_DEF 125U
 #define YG_EXT_MSG_FREEZE_FRAME 128U
 #define YG_EXT_MSG_DIAGNOSTICS 129U
+#define YG_EXT_MSG_SCOPE 130U
 #define YG_EXT_MSG_CALIBRATION 160U
 
 #define YG_RES_OK 0U
@@ -708,7 +709,95 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
             YgProtocol_WriteU16Le(rep + 38U, d.hw_check.kcl_err_ma);
             rep[40] = d.hw_check.completed;
             rep[41] = d.hw_check.passed;
+            YgProtocol_WriteU16Le(rep + 42U, d.fast_sensor_cycles);
             rep_len = 44U;
+            break;
+        }
+
+        case YG_EXT_MSG_SCOPE:
+        {
+            if (service->scope_arm == NULL || service->scope_read == NULL)
+            {
+                YgProtocol_WriteU16Le(rep, YG_RES_UNSUPPORTED);
+                break;
+            }
+            if (req.payload_length < 1U)
+            {
+                YgProtocol_WriteU16Le(rep, YG_RES_BAD_LENGTH);
+                break;
+            }
+            uint8_t op = req.payload[0];
+            AxisScopeStatus sst;
+            memset(&sst, 0, sizeof(sst));
+            if (op == 0U || op == 1U || op == 3U)
+            {
+                PlatformStatus st = PLAT_OK;
+                if (op == 1U)
+                {
+                    if (req.payload_length != 8U)
+                    {
+                        YgProtocol_WriteU16Le(rep, YG_RES_BAD_LENGTH);
+                        break;
+                    }
+                    st = service->scope_arm(service->user_ctx,
+                                            0U,
+                                            req.payload[1],
+                                            YgProtocol_ReadU16Le(req.payload + 2U),
+                                            YgProtocol_ReadU16Le(req.payload + 4U),
+                                            (int16_t)YgProtocol_ReadU16Le(req.payload + 6U),
+                                            &sst);
+                }
+                else if (op == 3U)
+                {
+                    st = service->scope_arm(service->user_ctx, 0U, 0U, 1U, 0U, 0, &sst);
+                }
+                else
+                {
+                    st = service->scope_read(service->user_ctx, 0U, 0U, 0U, NULL, NULL, &sst);
+                }
+                YgProtocol_WriteU16Le(rep + 0U, status_to_yg_code(st));
+                rep[2] = sst.state;
+                rep[3] = sst.trigger_mode;
+                YgProtocol_WriteU16Le(rep + 4U, sst.decim);
+                YgProtocol_WriteU16Le(rep + 6U, sst.captured_count);
+                YgProtocol_WriteU16Le(rep + 8U, sst.capacity);
+                YgProtocol_WriteU16Le(rep + 10U, sst.sample_rate_hz);
+                rep_len = 12U;
+            }
+            else if (op == 2U && req.payload_length == 4U)
+            {
+                uint16_t start_idx = YgProtocol_ReadU16Le(req.payload + 1U);
+                uint8_t max_cnt = req.payload[3];
+                if (max_cnt > 2U)
+                {
+                    max_cnt = 2U;
+                }
+                ScopeSample samples[2];
+                uint8_t got = 0U;
+                PlatformStatus st = service->scope_read(
+                    service->user_ctx, 0U, start_idx, max_cnt, samples, &got, &sst);
+                YgProtocol_WriteU16Le(rep + 0U, status_to_yg_code(st));
+                YgProtocol_WriteU16Le(rep + 2U, start_idx);
+                rep[4] = got;
+                rep[5] = sst.state;
+                for (uint8_t i = 0U; i < got; ++i)
+                {
+                    uint8_t *dst = rep + 6U + (size_t)i * 16U;
+                    YgProtocol_WriteU16Le(dst + 0U, (uint16_t)samples[i].iq_ref_ma);
+                    YgProtocol_WriteU16Le(dst + 2U, (uint16_t)samples[i].iq_meas_ma);
+                    YgProtocol_WriteU16Le(dst + 4U, (uint16_t)samples[i].id_meas_ma);
+                    YgProtocol_WriteU16Le(dst + 6U, (uint16_t)samples[i].iq_cog_ma);
+                    YgProtocol_WriteU16Le(dst + 8U, (uint16_t)samples[i].vel_mrads);
+                    YgProtocol_WriteU16Le(dst + 10U, (uint16_t)samples[i].pos_mrad);
+                    YgProtocol_WriteU16Le(dst + 12U, (uint16_t)samples[i].trq_mnm);
+                    YgProtocol_WriteU16Le(dst + 14U, (uint16_t)samples[i].dist_mnm);
+                }
+                rep_len = 6U + (uint32_t)got * 16U;
+            }
+            else
+            {
+                YgProtocol_WriteU16Le(rep, YG_RES_BAD_FIELD);
+            }
             break;
         }
 

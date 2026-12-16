@@ -119,6 +119,7 @@ typedef struct
     SensorKind output_kind;
     uint8_t pole_pairs;
     float gear_ratio;
+    float inv_gear_ratio;
     float speed_pll_hz;
     uint32_t abz_cpr;
     const SpiAbsChipProfile *spi_profile;

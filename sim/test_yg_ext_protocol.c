@@ -35,6 +35,30 @@ static void svc_read_diag(void *ctx, uint8_t axis, bool reset_peaks, AxisDiagnos
     Axis_ReadDiagnostics(&((AxisRuntime *)ctx)[axis], reset_peaks, out);
 }
 
+static PlatformStatus svc_scope_arm(void *ctx,
+                                    uint8_t axis,
+                                    uint8_t trigger_mode,
+                                    uint16_t decim,
+                                    uint16_t count,
+                                    int16_t trigger_ma,
+                                    AxisScopeStatus *out_status)
+{
+    return Axis_ScopeArm(
+        &((AxisRuntime *)ctx)[axis], trigger_mode, decim, count, trigger_ma, out_status);
+}
+
+static PlatformStatus svc_scope_read(void *ctx,
+                                     uint8_t axis,
+                                     uint16_t start_idx,
+                                     uint8_t max_count,
+                                     ScopeSample *out_samples,
+                                     uint8_t *out_count,
+                                     AxisScopeStatus *out_status)
+{
+    return Axis_ScopeRead(
+        &((AxisRuntime *)ctx)[axis], start_idx, max_count, out_samples, out_count, out_status);
+}
+
 static PlatformStatus
 svc_read_param(void *ctx, uint8_t axis, uint16_t id, ParamType *type, uint32_t *raw)
 {
@@ -184,6 +208,8 @@ int main(void)
         .read_identity = svc_read_id,
         .confirm_boot_image = svc_confirm_boot,
         .read_diagnostics = svc_read_diag,
+        .scope_arm = svc_scope_arm,
+        .scope_read = svc_scope_read,
     };
     ProtocolBusLink link = {.bus_index = 0U, .pop_rx = Mcu_CanPopRx, .push_tx = Mcu_CanPushTx};
     assert(Protocol_Init(&svc, &link, 6U) == PLAT_OK);
@@ -272,6 +298,20 @@ int main(void)
     assert(YgProtocol_ReadU16Le(rep.payload + 38U) < 100U);
     assert(rep.payload[40] == 1U && rep.payload[41] == 1U);
 
+    /* 1.6. Type 130 片上高速录波：配置 ON_RUN 触发抓取 32 帧 20 kHz 波形 */
+    uint8_t scope_arm[8];
+    scope_arm[0] = 1U;
+    scope_arm[1] = (uint8_t)SCOPE_TRIG_ON_RUN;
+    YgProtocol_WriteU16Le(scope_arm + 2U, 1U);
+    YgProtocol_WriteU16Le(scope_arm + 4U, 32U);
+    YgProtocol_WriteU16Le(scope_arm + 6U, 0U);
+    send_yg_req(6U, 130U, 23U, scope_arm, 8U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 130U);
+    assert(rep.payload_length == 12U && YgProtocol_ReadU16Le(rep.payload) == 0U &&
+           rep.payload[2] == (uint8_t)SCOPE_STATE_ARMED &&
+           YgProtocol_ReadU16Le(rep.payload + 10U) == 20000U);
+
     /* 2. Type 116 CONTROL 下发速度 12.0 rad/s 并校验 44B 反馈与闭环收敛 */
     uint8_t ctrl_pl[16];
     memset(ctrl_pl, 0, sizeof(ctrl_pl));
@@ -303,6 +343,21 @@ int main(void)
     assert(rep.payload_length == 44U && rep.payload[41] == 6U); /* RUNNING */
     float vel_meas = (float)(int32_t)YgProtocol_ReadU32Le(rep.payload + 20U) * 0.001f;
     assert(fabsf(vel_meas - 12.0f) < 0.4f);
+
+    /* 2.5. 验证速度启动后片上录波已录满 32 帧并可通过 op=2 导出 2 帧/包 */
+    uint8_t scope_st = 0U;
+    send_yg_req(6U, 130U, 24U, &scope_st, 1U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 130U);
+    assert(rep.payload_length == 12U && rep.payload[2] == (uint8_t)SCOPE_STATE_DONE &&
+           YgProtocol_ReadU16Le(rep.payload + 6U) == 32U);
+
+    uint8_t scope_rd[4] = {2U, 0U, 0U, 2U};
+    send_yg_req(6U, 130U, 25U, scope_rd, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 130U);
+    assert(rep.payload_length == 38U && YgProtocol_ReadU16Le(rep.payload) == 0U &&
+           rep.payload[4] == 2U);
 
     /* 3. STOP + Type 160 SET_JOINT_ZERO (kind=6) 置机械零位 + Type 116 mode=4 MIT 阻抗跟踪 */
     send_yg_req(6U, 110U, 6U, NULL, 0U);

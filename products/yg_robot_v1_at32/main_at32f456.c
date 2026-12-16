@@ -50,6 +50,38 @@ static void svc_read_diagnostics(void *ctx, uint8_t axis, bool reset_peaks, Axis
     }
 }
 
+static PlatformStatus svc_scope_arm(void *ctx,
+                                    uint8_t axis,
+                                    uint8_t trigger_mode,
+                                    uint16_t decim,
+                                    uint16_t count,
+                                    int16_t trigger_ma,
+                                    AxisScopeStatus *out_status)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis >= PRODUCT_AXIS_COUNT)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    return Axis_ScopeArm(&axes[axis], trigger_mode, decim, count, trigger_ma, out_status);
+}
+
+static PlatformStatus svc_scope_read(void *ctx,
+                                     uint8_t axis,
+                                     uint16_t start_idx,
+                                     uint8_t max_count,
+                                     ScopeSample *out_samples,
+                                     uint8_t *out_count,
+                                     AxisScopeStatus *out_status)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis >= PRODUCT_AXIS_COUNT)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    return Axis_ScopeRead(&axes[axis], start_idx, max_count, out_samples, out_count, out_status);
+}
+
 static PlatformStatus svc_read_param(
     void *ctx, uint8_t axis, uint16_t param_id, ParamType *out_type, uint32_t *out_raw_bits)
 {
@@ -272,6 +304,8 @@ int main(void)
         .read_identity = svc_read_identity,
         .confirm_boot_image = svc_confirm_boot_image,
         .read_diagnostics = svc_read_diagnostics,
+        .scope_arm = svc_scope_arm,
+        .scope_read = svc_scope_read,
     };
     const ProtocolBusLink link = {
         .bus_index = 0U,

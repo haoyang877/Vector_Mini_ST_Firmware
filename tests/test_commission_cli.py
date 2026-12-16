@@ -166,6 +166,10 @@ class TestCommissionCliOffline(unittest.TestCase):
             cli.main(["calibrate", "--node", "7", "--suite", "cogging-only"])
         with self.assertRaises(RuntimeError):
             cli.main(["verify-cogging", "--node", "7"])
+        with self.assertRaises(RuntimeError):
+            cli.main(["verify-motion", "--node", "7"])
+        with self.assertRaises(RuntimeError):
+            cli.main(["scope", "--node", "7", "--pulse-torque-nm", "2.0"])
 
     def test_cli_check_offline_and_params_list(self) -> None:
         """check-offline 须完整跑通并输出合法 JSON 证据报告，不接触任何硬件。"""
@@ -201,6 +205,9 @@ class TestCommissionCliOffline(unittest.TestCase):
         d0 = self.client.get_diagnostics(reset_peaks=False)
         self.assertEqual(d0["dwt"]["cpu_mhz"], 180)
         self.assertEqual(d0["dwt"]["fast_max_cycles"], 2650)
+        self.assertEqual(d0["dwt"]["fast_sensor_cycles"], 1350)
+        self.assertAlmostEqual(d0["dwt"]["fast_sensor_us"], 7.5, places=2)
+        self.assertGreater(d0["dwt"]["fast_ctrl_us"], 4.0)
         self.assertFalse(d0["hw_check"]["completed"])
 
         step = self.client.run_commissioning_task("self-test", poll_interval_s=0.0)
@@ -217,6 +224,65 @@ class TestCommissionCliOffline(unittest.TestCase):
 
         # 确认 UpgradeClient 升级入口方法契约与 _cmd_ota 调用保持一致
         self.assertTrue(callable(getattr(cli.UpgradeClient, "run", None)))
+
+    def test_scope_capture_spectrum_html_and_mutex(self) -> None:
+        """Type 130 片上录波须支持 on-run 触发、2样本/帧导出、频谱与 HTML 渲染及标定互斥。"""
+        st_armed = self.client.scope_arm(trigger="on-run", decim=5, count=128)
+        self.assertEqual(st_armed["state_name"], "ARMED")
+        self.assertEqual(st_armed["sample_rate_hz"], 4000)
+
+        # 下发控制帧进入 RUN 后自动捕获完成
+        self.client.send_control(2, 0.5)
+        st_ready = self.client.scope_wait_ready(timeout_s=0.5, poll_interval_s=0.0)
+        self.assertEqual(st_ready["state_name"], "READY")
+        self.assertEqual(st_ready["captured_count"], 128)
+
+        data = self.client.scope_fetch()
+        self.assertEqual(data["sample_count"], 128)
+        self.assertEqual(data["sample_rate_hz"], 4000)
+        self.assertAlmostEqual(data["samples"][0]["iq_ref_a"], 1.0, places=3)
+
+        spec = cli.compute_scope_spectrum(data["samples"], data["sample_rate_hz"])
+        self.assertAlmostEqual(spec["peak_freq_hz"], 125.0, delta=35.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            html_path = Path(tmp) / "scope.html"
+            cli.render_scope_html(data, html_path, title="Unit Test Scope")
+            text = html_path.read_text(encoding="utf-8")
+            self.assertIn("Unit Test Scope", text)
+            self.assertIn("iq_meas_a", text)
+
+        st_idle = self.client.scope_stop()
+        self.assertEqual(st_idle["state_name"], "IDLE")
+
+        # 标定态 (state=4) 武装示波器须被拒绝（6 KiB ServiceScratch 互斥）
+        self.mock.state = 4
+        with self.assertRaises(RuntimeError):
+            self.client.scope_arm(trigger="immediate", decim=1, count=32)
+
+    def test_verify_motion_and_param_restore(self) -> None:
+        """verify-motion 须跑通 OTG/MIT/DOB 抗扰/DOB 碰撞与恢复，并无损还原临时参数。"""
+        self.client.write_param("pos_kp", 11.5)
+        self.client.write_param("load_dob_comp_gain", 0.35)
+        res = cli.run_motion_verification(
+            self.client,
+            dt_s=0.0,
+            clock=self.mock.clock,
+            sleep_fn=lambda _s: None,
+        )
+        self.assertTrue(res["passed"])
+        self.assertTrue(res["otg"]["passed"])
+        self.assertTrue(res["mit"]["passed"])
+        self.assertTrue(res["dob_rejection"]["passed"])
+        self.assertTrue(res["dob_collision"]["passed"])
+        self.assertEqual(res["dob_collision"]["freeze_frame_first_fault"], "0x00010000")
+
+        # 退出后须已关波并完整还原原有参数
+        self.assertEqual(self.mock.state, 5)
+        _, kp_after = self.client.read_param("pos_kp")
+        _, dob_after = self.client.read_param("load_dob_comp_gain")
+        self.assertAlmostEqual(float(kp_after), 11.5, places=4)
+        self.assertAlmostEqual(float(dob_after), 0.35, places=4)
 
 
 if __name__ == "__main__":

@@ -38,6 +38,7 @@ typedef struct
     float current_limit_a;
     bool reset_integrators;
     bool clear_hw_fault;
+    bool run_observer;
 } FastCommandSnap;
 
 typedef struct
@@ -152,11 +153,22 @@ typedef struct AxisRuntime
     uint32_t fast_cycles_avg_q4;
     uint16_t fast_cycles_last;
     uint16_t fast_cycles_max;
+    uint16_t fast_sensor_cycles_last;
     uint32_t outer_cycles_avg_q4;
     uint16_t outer_cycles_last;
     uint16_t outer_cycles_max;
     uint16_t outer_overrun_count;
     HwSelfTestReport last_hw_check;
+
+    /* 零额外缓冲区片上高速录波控制块（复用 scratch.scope_ws，与标定严格互斥） */
+    volatile uint8_t scope_state;
+    uint8_t scope_trig_mode;
+    uint16_t scope_decim;
+    uint16_t scope_decim_cnt;
+    uint16_t scope_target_count;
+    volatile uint16_t scope_write_idx;
+    int16_t scope_trig_ma;
+    float scope_pos_anchor_rad;
 } AxisRuntime;
 
 typedef struct
@@ -182,7 +194,19 @@ bool Axis_ReadFreezeFrame(const AxisRuntime *axis, FaultFreezeFrame *out); /* [A
 void Axis_ReadDiagnostics(AxisRuntime *axis,
                           bool reset_peaks,
                           AxisDiagnostics *out); /* [SERVICE] */
-bool Axis_IsSafeForFlash(const AxisRuntime *axis);                         /* [SERVICE] */
+PlatformStatus Axis_ScopeArm(AxisRuntime *axis,
+                             uint8_t trigger_mode,
+                             uint16_t decim,
+                             uint16_t count,
+                             int16_t trigger_ma,
+                             AxisScopeStatus *out_status); /* [SERVICE] */
+PlatformStatus Axis_ScopeRead(const AxisRuntime *axis,
+                              uint16_t start_idx,
+                              uint8_t max_count,
+                              ScopeSample *out_samples,
+                              uint8_t *out_count,
+                              AxisScopeStatus *out_status); /* [SERVICE] */
+bool Axis_IsSafeForFlash(const AxisRuntime *axis);          /* [SERVICE] */
 
 PlatformStatus Axis_ReadParam(const AxisRuntime *axis,
                               uint16_t param_id,

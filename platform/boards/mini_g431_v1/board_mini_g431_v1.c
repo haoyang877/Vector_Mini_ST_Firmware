@@ -113,6 +113,8 @@ bool Board_AccumulateOffsets(uint8_t axis, const uint16_t raw_adc[], BoardOffset
     return offsets->ready;
 }
 
+#define MINI_G431_A_PER_LSB (3.3f / (4095.0f * 0.006f * 10.0f))
+
 void Board_ConvertElectrical(uint8_t axis,
                              const uint16_t raw_adc[],
                              const float last_duty[3],
@@ -121,9 +123,7 @@ void Board_ConvertElectrical(uint8_t axis,
 {
     (void)axis;
     (void)last_duty;
-    const float a_per_lsb =
-        s_board_spec.adc_vref_v / ((float)s_board_spec.adc_full_scale *
-                                   s_board_spec.phase_shunt_ohm * s_board_spec.phase_amp_gain);
+    const float a_per_lsb = MINI_G431_A_PER_LSB;
 
     out->vbus_v = (float)raw_adc[MCU_ADC_VBUS] * s_board_spec.vbus_scale_v_per_lsb;
     out->ibus_a = NAN;

@@ -75,6 +75,7 @@ typedef union
         uint8_t rev_cnt[COMM_COGGING_BINS]; /* [4608..5119] */
         int16_t lut_out[COMM_COGGING_BINS]; /* [5120..6143] 供 Page A 无重叠拼装 */
     } cog_ws;
+    ScopeSample scope_ws[AXIS_SCOPE_CAPACITY]; /* 384 * 16 B = 6144 B，与标定严格互斥 */
     uint8_t raw_bytes[6144];
 } ServiceScratch;
 

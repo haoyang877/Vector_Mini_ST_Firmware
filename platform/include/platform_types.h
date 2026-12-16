@@ -208,8 +208,49 @@ typedef struct
     uint16_t outer_avg_cycles;
     uint16_t outer_max_cycles;
     uint16_t outer_overrun_count;
+    uint16_t fast_sensor_cycles; /* 20 kHz 阶段 1 耗时（SPI+ADC+传感融合，便于精准定界） */
     uint32_t fast_tick_count;
     HwSelfTestReport hw_check;
 } AxisDiagnostics;
+
+/* 片上高速录波（零额外常驻 RAM，严格互斥复用 6 KiB ServiceScratch：384 帧 × 16 B） */
+#define AXIS_SCOPE_CAPACITY 384U
+
+typedef enum
+{
+    SCOPE_STATE_IDLE = 0,
+    SCOPE_STATE_ARMED = 1,
+    SCOPE_STATE_CAPTURING = 2,
+    SCOPE_STATE_DONE = 3,
+} ScopeState;
+
+typedef enum
+{
+    SCOPE_TRIG_IMMEDIATE = 0, /* 立即开录（稳态 FFT / 齿槽 / Notch 对比） */
+    SCOPE_TRIG_ON_RUN = 1,    /* 轴进入 RUN 态瞬间开录 */
+    SCOPE_TRIG_ON_IQ_REF = 2, /* |iq_ref_ma| >= trigger_ma 瞬间开录 */
+} ScopeTriggerMode;
+
+typedef struct
+{
+    int16_t iq_ref_ma;
+    int16_t iq_meas_ma;
+    int16_t id_meas_ma;
+    int16_t iq_cog_ma;
+    int16_t vel_mrads;
+    int16_t pos_mrad;
+    int16_t trq_mnm;
+    int16_t dist_mnm;
+} ScopeSample;
+
+typedef struct
+{
+    uint8_t state;
+    uint8_t trigger_mode;
+    uint16_t decim;
+    uint16_t captured_count;
+    uint16_t capacity;
+    uint16_t sample_rate_hz;
+} AxisScopeStatus;
 
 #endif /* PLATFORM_TYPES_H */

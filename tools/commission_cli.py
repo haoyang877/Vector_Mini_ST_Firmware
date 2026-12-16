@@ -3,8 +3,8 @@
 设计边界：
 - 导入及离线自检（check-offline / params list）绝不触碰任何硬件；
 - 实机命令显式要求提供 USB-CANFD 动态库路径（--dll）与节点号（--node）；
-- 任何会令电机运动的命令（calibrate / verify-cogging）必须显式传入 --confirm-motion-safe；
-- 异常或中断时自动尝试取消标定并下发 Type 110 停机关波，绝不留轴在使能态。
+- 任何会令电机运动的命令（calibrate / verify-cogging / verify-motion / scope --pulse-torque-nm）必须显式传入 --confirm-motion-safe；
+- 异常或中断时自动尝试取消标定、恢复临时参数并下发 Type 110 停机关波，绝不留轴在使能态。
 """
 
 from __future__ import annotations
@@ -55,7 +55,21 @@ MSG_SAVE_PARAM = 122
 MSG_RESTORE_DEFAULTS = 125
 MSG_FREEZE_FRAME = 128
 MSG_DIAGNOSTICS = 129
+MSG_SCOPE = 130
 MSG_CALIBRATION = 160
+
+SCOPE_CAPACITY = 384
+SCOPE_STATE_NAMES: dict[int, str] = {
+    0: "IDLE",
+    1: "ARMED",
+    2: "CAPTURING",
+    3: "READY",
+}
+SCOPE_TRIGGER_MODES: dict[str, int] = {
+    "immediate": 0,
+    "on-run": 1,
+    "on-iq": 2,
+}
 
 RESULT_NAMES: dict[int, str] = {
     0: "OK",
@@ -355,13 +369,16 @@ def decode_diagnostics_44b(payload: bytes) -> dict[str, Any]:
         kcl_err_ma,
         completed,
         passed,
-        _,
+        fast_sensor_cycles,
     ) = struct.unpack("<8HI6H3hHBBH", payload)
     if code != 0:
         raise RuntimeError(f"读取诊断失败: {RESULT_NAMES.get(code, code)}")
     mhz = float(cpu_mhz) if cpu_mhz > 0 else 1.0
+    fast_last_us = fast_last / mhz
     fast_avg_us = fast_avg / mhz
     fast_max_us = fast_max / mhz
+    fast_sensor_us = fast_sensor_cycles / mhz
+    fast_ctrl_us = max(0.0, fast_last_us - fast_sensor_us)
     outer_avg_us = outer_avg / mhz
     outer_max_us = outer_max / mhz
     passed_checks = [name for bit, name in HW_CHECK_BITS if (pass_mask & bit) != 0]
@@ -373,6 +390,10 @@ def decode_diagnostics_44b(payload: bytes) -> dict[str, Any]:
             "fast_last_cycles": fast_last,
             "fast_avg_cycles": fast_avg,
             "fast_max_cycles": fast_max,
+            "fast_sensor_cycles": fast_sensor_cycles,
+            "fast_last_us": round(fast_last_us, 3),
+            "fast_sensor_us": round(fast_sensor_us, 3),
+            "fast_ctrl_us": round(fast_ctrl_us, 3),
             "fast_avg_us": round(fast_avg_us, 3),
             "fast_max_us": round(fast_max_us, 3),
             "fast_avg_pct": round(fast_avg_us / 50.0 * 100.0, 2),
@@ -678,6 +699,138 @@ class Platform5dClient:
         rep = self.request(MSG_DIAGNOSTICS, payload)
         return decode_diagnostics_44b(rep)
 
+    @staticmethod
+    def _decode_scope_status(rep: bytes) -> dict[str, Any]:
+        if len(rep) < 2:
+            raise ValueError(f"Type 130 回复长度不足: {len(rep)}")
+        code = struct.unpack_from("<H", rep, 0)[0]
+        if code != 0:
+            raise RuntimeError(f"片上示波器操作失败: {RESULT_NAMES.get(code, code)}")
+        if len(rep) != 12:
+            raise ValueError(f"期望 12 字节示波器状态，实收 {len(rep)} 字节")
+        _, state, trig_mode, decim, captured, capacity, rate_hz = struct.unpack("<HBBHHHH", rep)
+        return {
+            "state": state,
+            "state_name": SCOPE_STATE_NAMES.get(state, f"STATE_{state}"),
+            "trigger_mode": trig_mode,
+            "decim": decim,
+            "captured_count": captured,
+            "capacity": capacity,
+            "sample_rate_hz": rate_hz,
+        }
+
+    def scope_status(self) -> dict[str, Any]:
+        """查询 Type 130 (op=0) 片上高速录波状态与点数。"""
+        return self._decode_scope_status(self.request(MSG_SCOPE, b"\x00"))
+
+    def scope_arm(
+        self,
+        *,
+        trigger: str | int = "immediate",
+        decim: int = 1,
+        count: int = SCOPE_CAPACITY,
+        trigger_iq_ma: int = 0,
+    ) -> dict[str, Any]:
+        """发送 Type 130 (op=1) 武装 20 kHz 复用高速录波缓冲（与标定互斥）。"""
+        if isinstance(trigger, str):
+            if trigger not in SCOPE_TRIGGER_MODES:
+                raise ValueError(f"未知录波触发模式: {trigger}")
+            trig_id = SCOPE_TRIGGER_MODES[trigger]
+        else:
+            trig_id = int(trigger)
+        if not 1 <= decim <= 1000:
+            raise ValueError(f"降采样系数 decim 须在 1..1000 之间，实为 {decim}")
+        if not 1 <= count <= SCOPE_CAPACITY:
+            raise ValueError(f"录波点数 count 须在 1..{SCOPE_CAPACITY} 之间，实为 {count}")
+        if not -32768 <= trigger_iq_ma <= 32767:
+            raise ValueError(f"触发电流阈值越界: {trigger_iq_ma} mA")
+        payload = struct.pack("<BBHHh", 1, trig_id, decim, count, trigger_iq_ma)
+        return self._decode_scope_status(self.request(MSG_SCOPE, payload))
+
+    def scope_stop(self) -> dict[str, Any]:
+        """发送 Type 130 (op=3) 停止并复位片上示波器。"""
+        return self._decode_scope_status(self.request(MSG_SCOPE, b"\x03"))
+
+    def scope_read_chunk(
+        self, start_idx: int, max_count: int = 2
+    ) -> tuple[list[dict[str, Any]], int]:
+        """发送 Type 130 (op=2) 批量读取最多 2 个 16B 高速录波样本。"""
+        req_cnt = max(1, min(2, int(max_count)))
+        rep = self.request(MSG_SCOPE, struct.pack("<BHB", 2, start_idx, req_cnt))
+        if len(rep) < 6:
+            raise ValueError(f"Type 130 op=2 回复长度不足: {len(rep)}")
+        code, resp_start, got, state = struct.unpack_from("<HHBB", rep, 0)
+        if code != 0:
+            raise RuntimeError(f"读取示波器样本失败: {RESULT_NAMES.get(code, code)}")
+        expected_len = 6 + got * 16
+        if len(rep) != expected_len:
+            raise ValueError(f"Type 130 op=2 载荷长度异常: 实收 {len(rep)} != 期望 {expected_len}")
+        items: list[dict[str, Any]] = []
+        for i in range(got):
+            iq_ref, iq_m, id_m, iq_cog, vel, pos, trq, dist = struct.unpack_from(
+                "<8h", rep, 6 + i * 16
+            )
+            items.append(
+                {
+                    "idx": resp_start + i,
+                    "iq_ref_a": round(iq_ref * 1e-3, 4),
+                    "iq_meas_a": round(iq_m * 1e-3, 4),
+                    "id_meas_a": round(id_m * 1e-3, 4),
+                    "iq_cog_a": round(iq_cog * 1e-3, 4),
+                    "vel_rad_s": round(vel * 1e-3, 4),
+                    "pos_rad": round(pos * 1e-3, 4),
+                    "trq_nm": round(trq * 1e-3, 4),
+                    "dist_nm": round(dist * 1e-3, 4),
+                }
+            )
+        return items, state
+
+    def scope_fetch(self, max_samples: int | None = None) -> dict[str, Any]:
+        """读取当前片上示波器已捕获的全部样本并附加时间轴（ms）。"""
+        st = self.scope_status()
+        total = st["captured_count"]
+        if max_samples is not None:
+            total = min(total, max_samples)
+        rate_hz = max(1, int(st["sample_rate_hz"]))
+        dt_ms = 1000.0 / rate_hz
+        samples: list[dict[str, Any]] = []
+        idx = 0
+        while idx < total:
+            batch, _ = self.scope_read_chunk(idx, min(2, total - idx))
+            if not batch:
+                break
+            for row in batch:
+                row["t_ms"] = round(row["idx"] * dt_ms, 4)
+                samples.append(row)
+            idx += len(batch)
+        return {
+            "status": st,
+            "sample_rate_hz": rate_hz,
+            "dt_ms": round(dt_ms, 4),
+            "sample_count": len(samples),
+            "samples": samples,
+        }
+
+    def scope_wait_ready(
+        self,
+        *,
+        timeout_s: float = 5.0,
+        poll_interval_s: float = 0.02,
+    ) -> dict[str, Any]:
+        """轮询 Type 130 状态直至 READY (3) 或超时。"""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            st = self.scope_status()
+            if st["state"] == 3:
+                return st
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"片上录波等待触发/完成超时 ({timeout_s:.1f}s)，当前状态={st['state_name']} "
+                    f"({st['captured_count']}/{st['capacity']})"
+                )
+            if poll_interval_s > 0.0:
+                time.sleep(poll_interval_s)
+
     def calibration_rpc(self, op: int, task_id: int) -> tuple[int, int, int]:
         """调用 Type 160 标定控制/进度查询，返回 (result_code, active_task, progress_pct)。"""
         rep = self.request(MSG_CALIBRATION, struct.pack("<BB", op, task_id))
@@ -932,6 +1085,460 @@ def run_cogging_verification(
     )
 
 
+# ─────────────────────────── 片上示波器频谱与独立 HTML 导出 ───────────────────────────
+
+
+def compute_scope_spectrum(
+    samples: list[dict[str, Any]],
+    sample_rate_hz: int,
+    *,
+    field: str = "iq_meas_a",
+) -> dict[str, Any]:
+    """对片上示波器等间隔采样序列做 Hann 加窗单边 DFT 频谱分析。"""
+    n = len(samples)
+    if n < 8 or sample_rate_hz <= 0:
+        return {"field": field, "bins": [], "peak_freq_hz": 0.0, "peak_amp": 0.0}
+    vals = [float(s.get(field, 0.0)) for s in samples]
+    mean_v = sum(vals) / n
+    win = [0.5 * (1.0 - math.cos(2.0 * math.pi * i / (n - 1))) for i in range(n)]
+    win_sum = sum(win) or 1.0
+    windowed = [(v - mean_v) * w for v, w in zip(vals, win, strict=True)]
+
+    half = n // 2
+    df = float(sample_rate_hz) / n
+    bins: list[dict[str, float]] = []
+    peak_freq = 0.0
+    peak_amp = 0.0
+    for k in range(1, half + 1):
+        re_s = 0.0
+        im_s = 0.0
+        step = 2.0 * math.pi * k / n
+        for idx, x in enumerate(windowed):
+            ang = step * idx
+            re_s += x * math.cos(ang)
+            im_s -= x * math.sin(ang)
+        amp = (2.0 / win_sum) * math.hypot(re_s, im_s)
+        freq = k * df
+        bins.append({"freq_hz": round(freq, 2), "amp": round(amp, 5)})
+        if amp > peak_amp:
+            peak_amp = amp
+            peak_freq = freq
+    return {
+        "field": field,
+        "df_hz": round(df, 2),
+        "peak_freq_hz": round(peak_freq, 2),
+        "peak_amp": round(peak_amp, 5),
+        "bins": bins,
+    }
+
+
+def render_scope_html(
+    scope_data: dict[str, Any],
+    out_html: Path,
+    *,
+    title: str = "5D On-Chip High-Speed Scope",
+) -> None:
+    """将 Type 130 片上录波导出为纯离线自包含交互式 HTML 波形与频谱浏览器。"""
+    samples = scope_data.get("samples", [])
+    rate_hz = int(scope_data.get("sample_rate_hz", 20000))
+    spectrum = scope_data.get("spectrum") or compute_scope_spectrum(samples, rate_hz)
+    payload_json = json.dumps(
+        {
+            "title": title,
+            "sample_rate_hz": rate_hz,
+            "status": scope_data.get("status", {}),
+            "samples": samples,
+            "spectrum": spectrum,
+        },
+        ensure_ascii=False,
+    )
+    html_doc = f"""<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>{title}</title>
+<style>
+body{{margin:0;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;padding:20px}}
+.wrap{{max-width:1180px;margin:0 auto}}
+.card{{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:16px;margin-bottom:16px}}
+h1{{margin:0 0 8px;font-size:20px}} h2{{margin:0 0 10px;font-size:15px;color:#93c5fd}}
+.meta{{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:#cbd5e1}}
+.badge{{background:#0f172a;border:1px solid #475569;border-radius:8px;padding:4px 10px}}
+svg{{width:100%;height:260px;background:#0b1220;border-radius:8px;display:block}}
+.leg{{display:flex;gap:14px;font-size:12px;margin-bottom:8px;flex-wrap:wrap}}
+.dot{{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px}}
+</style></head><body><div class="wrap">
+<div class="card"><h1>{title}</h1><div class="meta" id="meta"></div></div>
+<div class="card"><h2>dq 电流与齿槽前馈 (A)</h2><div class="leg" id="leg1"></div><svg id="svg1" viewBox="0 0 1000 260"></svg></div>
+<div class="card"><h2>输出转速 (rad/s) / 力矩与 DOB 扰动 (N·m)</h2><div class="leg" id="leg2"></div><svg id="svg2" viewBox="0 0 1000 260"></svg></div>
+<div class="card"><h2>iq_meas 单边幅值频谱 (Hann DFT)</h2><svg id="svg3" viewBox="0 0 1000 240"></svg></div>
+</div><script>
+const D = {payload_json};
+const S = D.samples || [];
+const st = D.status || {{}};
+document.getElementById("meta").innerHTML = [
+  `采样率: ${{D.sample_rate_hz}} Hz`,
+  `点数: ${{S.length}} / ${{st.capacity || 384}}`,
+  `降采样: decim=${{st.decim || 1}}`,
+  `窗口时长: ${{S.length ? S[S.length-1].t_ms.toFixed(2) : 0}} ms`,
+  `频谱峰值: ${{D.spectrum.peak_freq_hz || 0}} Hz (${{D.spectrum.peak_amp || 0}} A)`
+].map(x => `<span class="badge">${{x}}</span>`).join("");
+function plotSeries(svgId, legId, series, xKey, xUnit) {{
+  const svg = document.getElementById(svgId);
+  if (!S.length) return;
+  const W=1000, H=260, P={{l:58,r:18,t:14,b:30}};
+  let xmin=S[0][xKey], xmax=S[S.length-1][xKey]; if (xmax<=xmin) xmax=xmin+1;
+  let ymin=1e9, ymax=-1e9;
+  for (const s of series) for (const r of S) {{ const v=r[s.k]; if (v<ymin) ymin=v; if (v>ymax) ymax=v; }}
+  if (Math.abs(ymax-ymin)<1e-4) {{ ymin-=0.5; ymax+=0.5; }}
+  const pad=(ymax-ymin)*0.1; ymin-=pad; ymax+=pad;
+  const tx=x=>P.l+(x-xmin)/(xmax-xmin)*(W-P.l-P.r);
+  const ty=y=>H-P.b-(y-ymin)/(ymax-ymin)*(H-P.t-P.b);
+  let out = "";
+  for (let i=0;i<=4;i++) {{
+    const yv = ymin+(ymax-ymin)*i/4, yp = ty(yv);
+    out += `<line x1="${{P.l}}" y1="${{yp}}" x2="${{W-P.r}}" y2="${{yp}}" stroke="#1e293b"/>`;
+    out += `<text x="6" y="${{yp+4}}" fill="#94a3b8" font-size="11">${{yv.toFixed(2)}}</text>`;
+  }}
+  if (ymin<0 && ymax>0) out += `<line x1="${{P.l}}" y1="${{ty(0)}}" x2="${{W-P.r}}" y2="${{ty(0)}}" stroke="#475569" stroke-dasharray="4 4"/>`;
+  for (const s of series) {{
+    const pts = S.map(r=>`${{tx(r[xKey]).toFixed(1)}},${{ty(r[s.k]).toFixed(1)}}`).join(" ");
+    out += `<polyline fill="none" stroke="${{s.c}}" stroke-width="2" points="${{pts}}"/>`;
+  }}
+  out += `<text x="${{W-70}}" y="${{H-8}}" fill="#94a3b8" font-size="11">${{xUnit}}</text>`;
+  svg.innerHTML = out;
+  if (legId) document.getElementById(legId).innerHTML = series.map(s=>`<span><i class="dot" style="background:${{s.c}}"></i>${{s.n}}</span>`).join("");
+}}
+plotSeries("svg1","leg1",[
+  {{k:"iq_ref_a",n:"iq_ref (A)",c:"#38bdf8"}},
+  {{k:"iq_meas_a",n:"iq_meas (A)",c:"#34d399"}},
+  {{k:"id_meas_a",n:"id_meas (A)",c:"#f472b6"}},
+  {{k:"iq_cog_a",n:"iq_cog (A)",c:"#fbbf24"}}
+],"t_ms","ms");
+plotSeries("svg2","leg2",[
+  {{k:"vel_rad_s",n:"vel (rad/s)",c:"#60a5fa"}},
+  {{k:"trq_nm",n:"trq_est (N·m)",c:"#a78bfa"}},
+  {{k:"dist_nm",n:"dob_dist (N·m)",c:"#fb7185"}}
+],"t_ms","ms");
+(function plotSpec(){{
+  const bins = (D.spectrum && D.spectrum.bins) || [];
+  const svg = document.getElementById("svg3");
+  if (!bins.length) return;
+  const W=1000, H=240, P={{l:58,r:18,t:16,b:30}};
+  const fmax = bins[bins.length-1].freq_hz || 1;
+  const amax = Math.max(1e-4, ...bins.map(b=>b.amp))*1.15;
+  const tx=f=>P.l+f/fmax*(W-P.l-P.r);
+  const ty=a=>H-P.b-a/amax*(H-P.t-P.b);
+  let out = "";
+  for (let i=0;i<=4;i++) {{
+    const av = amax*i/4, yp = ty(av);
+    out += `<line x1="${{P.l}}" y1="${{yp}}" x2="${{W-P.r}}" y2="${{yp}}" stroke="#1e293b"/>`;
+    out += `<text x="6" y="${{yp+4}}" fill="#94a3b8" font-size="11">${{av.toFixed(3)}}</text>`;
+  }}
+  const pts = bins.map(b=>`${{tx(b.freq_hz).toFixed(1)}},${{ty(b.amp).toFixed(1)}}`).join(" ");
+  out += `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${{pts}}"/>`;
+  out += `<text x="${{W-90}}" y="${{H-8}}" fill="#94a3b8" font-size="11">0..${{fmax.toFixed(0)}} Hz</text>`;
+  svg.innerHTML = out;
+}})();
+</script></body></html>
+"""
+    out_html.parent.mkdir(parents=True, exist_ok=True)
+    out_html.write_text(html_doc, encoding="utf-8")
+
+
+# ─────────────────────────── 高阶闭环验收套件 (OTG / MIT / DOB) ───────────────────────────
+
+
+def _motion_sample_loop(
+    client: Platform5dClient,
+    duration_s: float,
+    send_fn: Callable[[float], tuple[dict[str, float], AxisStateSnapshot]],
+    *,
+    dt_s: float = 0.005,
+    stop_on_fault: bool = False,
+    clock: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    t0 = clock()
+    while True:
+        t = clock() - t0
+        if t >= duration_s:
+            break
+        ref_info, snap = send_fn(t)
+        row: dict[str, Any] = {
+            "t": round(t, 4),
+            "pos": snap.joint_pos_rad,
+            "vel": snap.joint_vel_rad_s,
+            "iq": snap.iq_a,
+            "trq": snap.torque_est_nm,
+            "dist": snap.dist_effort_est,
+            "state": snap.state,
+            "fault": snap.fault_bits,
+        }
+        row.update(ref_info)
+        rows.append(row)
+        if stop_on_fault and (snap.state == 8 or snap.fault_bits != 0):
+            break
+        if dt_s > 0.0:
+            rem = dt_s - ((clock() - t0) - t)
+            if rem > 0.0005:
+                sleep_fn(rem)
+    return rows
+
+
+def run_motion_verification(
+    client: Platform5dClient,
+    *,
+    otg_step_rad: float = 1.0,
+    mit_amp_rad: float = 0.5,
+    mit_freq_hz: float = 0.4,
+    dob_bw_hz: float = 25.0,
+    dob_comp_gain: float = 0.70,
+    dt_s: float = 0.005,
+    clock: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """执行 OTG 位置伺服 + MIT 阻抗 + DOB 抗扰 + DOB 无传感碰撞/黑匣子/恢复全套闭环验收。"""
+    restore_keys = (
+        "cogging_comp_gain",
+        "pos_kp",
+        "pos_kd",
+        "max_speed",
+        "max_accel",
+        "max_jerk",
+        "load_viscous_damping",
+        "load_coulomb_friction",
+        "load_dob_bandwidth_hz",
+        "load_dob_comp_gain",
+        "load_collision_effort_thr",
+        "load_collision_hold_ms",
+    )
+    saved_vals: dict[str, int | float] = {}
+    for key in restore_keys:
+        _, val = client.read_param(key)
+        saved_vals[key] = val
+
+    dwt_by_mode: dict[str, Any] = {}
+    try:
+        client.stop()
+        st0 = client.get_state()
+        if st0.fault_bits != 0:
+            client.clear_fault()
+
+        # 1. OTG 无冲击位置伺服阶跃闭环
+        client.write_param("cogging_comp_gain", 1.0)
+        client.write_param("pos_kp", 8.0)
+        client.write_param("pos_kd", 0.1)
+        client.write_param("max_speed", 1.5)
+        client.write_param("max_accel", 3.0)
+        client.write_param("max_jerk", 15.0)
+        client.write_param("load_dob_comp_gain", 0.0)
+        client.write_param("load_collision_effort_thr", 0.0)
+        p0_otg = client.get_state().joint_pos_rad or 0.0
+        client.get_diagnostics(reset_peaks=True)
+        rows_otg = _motion_sample_loop(
+            client,
+            3.4,
+            lambda t: (
+                {"pref": round(p0_otg + (otg_step_rad if t < 1.7 else 0.0), 4)},
+                client.send_control(3, p0_otg + (otg_step_rad if t < 1.7 else 0.0)),
+            ),
+            dt_s=dt_s,
+            clock=clock,
+            sleep_fn=sleep_fn,
+        )
+        # 在保持 RUN 态期间立即抓取在线 DWT，避免停机后 EWMA 衰减至 IDLE
+        dwt_otg = client.get_diagnostics(reset_peaks=False)["dwt"]
+        client.stop()
+        dwt_by_mode["POSITION_OTG"] = dwt_otg
+        seg1 = [r for r in rows_otg if r["t"] < 1.7 and r["pos"] is not None]
+        seg1_tail = [r for r in seg1 if r["t"] >= 1.4] or seg1[-5:]
+        seg2_tail = [r for r in rows_otg if r["t"] >= 3.1 and r["pos"] is not None] or rows_otg[-5:]
+        overshoot_rad = max(0.0, max(float(r["pos"]) for r in seg1) - (p0_otg + otg_step_rad))
+        overshoot_pct = (overshoot_rad / max(abs(otg_step_rad), 1e-6)) * 100.0
+        ss_err_step = abs(
+            sum(float(r["pos"]) for r in seg1_tail) / len(seg1_tail) - (p0_otg + otg_step_rad)
+        )
+        ss_err_ret = abs(sum(float(r["pos"]) for r in seg2_tail) / len(seg2_tail) - p0_otg)
+        otg_passed = (
+            overshoot_pct <= 5.0
+            and ss_err_step <= 0.03
+            and ss_err_ret <= 0.03
+            and dwt_otg["outer_overrun_count"] == 0
+            and not any(r["fault"] != 0 for r in rows_otg)
+        )
+
+        # 2. MIT 阻抗正弦跟踪 + 高刚度回位锁定
+        p0_mit = client.get_state().joint_pos_rad or 0.0
+        client.get_diagnostics(reset_peaks=True)
+
+        def mit_fn(t: float) -> tuple[dict[str, float], AxisStateSnapshot]:
+            if t < 2.5:
+                w = 2.0 * math.pi * mit_freq_hz
+                pref = p0_mit + mit_amp_rad * math.sin(w * t)
+                vref = mit_amp_rad * w * math.cos(w * t)
+                kp, kd = 25.0, 1.0
+            else:
+                pref, vref, kp, kd = p0_mit, 0.0, 45.0, 1.5
+            snap = client.send_control(4, pref, mit_vel=vref, mit_kp=kp, mit_kd=kd, mit_tff=0.0)
+            return {"pref": round(pref, 4), "vref": round(vref, 4)}, snap
+
+        rows_mit = _motion_sample_loop(
+            client, 3.6, mit_fn, dt_s=dt_s, clock=clock, sleep_fn=sleep_fn
+        )
+        dwt_mit = client.get_diagnostics(reset_peaks=False)["dwt"]
+        client.stop()
+        dwt_by_mode["MIT_IMPEDANCE"] = dwt_mit
+        sine_rows = [r for r in rows_mit if 0.25 <= r["t"] <= 2.45 and r["pos"] is not None]
+        sine_rms_err = math.sqrt(
+            sum((float(r["pos"]) - float(r["pref"])) ** 2 for r in sine_rows)
+            / max(1, len(sine_rows))
+        )
+        stiff_tail = [r for r in rows_mit if r["t"] >= 3.25 and r["pos"] is not None] or rows_mit[
+            -5:
+        ]
+        stiff_ss_err = abs(sum(float(r["pos"]) for r in stiff_tail) / len(stiff_tail) - p0_mit)
+        mit_passed = (
+            sine_rms_err <= 0.08
+            and stiff_ss_err <= 0.05
+            and dwt_mit["outer_overrun_count"] == 0
+            and not any(r["fault"] != 0 for r in rows_mit)
+        )
+
+        # 3. 4 kHz DOB 抗扰前馈对比（清零摩擦前馈制造未知阻尼）
+        client.write_param("load_coulomb_friction", 0.0)
+        client.write_param("load_viscous_damping", 0.0)
+        client.write_param("load_dob_bandwidth_hz", dob_bw_hz)
+        dob_errs: dict[str, float] = {}
+        dob_hats: dict[str, float] = {}
+        for label, gain in (("off", 0.0), ("on", dob_comp_gain)):
+            client.write_param("load_dob_comp_gain", gain)
+            p_start = client.get_state().joint_pos_rad or 0.0
+            target_d = p_start + 0.40
+            rows_d = _motion_sample_loop(
+                client,
+                1.4,
+                lambda _t, td=target_d: (
+                    {"pref": round(td, 4)},
+                    client.send_control(4, td, mit_vel=0.0, mit_kp=8.0, mit_kd=0.6, mit_tff=0.0),
+                ),
+                dt_s=dt_s,
+                clock=clock,
+                sleep_fn=sleep_fn,
+            )
+            client.stop()
+            tail = [r for r in rows_d if r["t"] >= 1.05 and r["pos"] is not None] or rows_d[-5:]
+            dob_errs[label] = abs(target_d - sum(float(r["pos"]) for r in tail) / len(tail))
+            dob_hats[label] = sum(float(r["dist"] or 0.0) for r in tail) / len(tail)
+        dob_reduction_pct = (
+            (dob_errs["off"] - dob_errs["on"]) / dob_errs["off"] * 100.0
+            if dob_errs["off"] > 1e-6
+            else 0.0
+        )
+        dob_rej_passed = dob_reduction_pct >= 40.0 and dob_errs["on"] < dob_errs["off"]
+
+        # 4. 4 kHz DOB 无传感碰撞保护（防误触 + 触发急停 + 64B 黑匣子 + 清错恢复）
+        client.write_param(
+            "load_coulomb_friction", max(0.20, float(saved_vals["load_coulomb_friction"]))
+        )
+        client.write_param(
+            "load_viscous_damping", max(0.25, float(saved_vals["load_viscous_damping"]))
+        )
+        client.write_param("load_dob_comp_gain", 0.0)
+        client.write_param("load_collision_effort_thr", 0.80)
+        client.write_param("load_collision_hold_ms", 25)
+        rows_safe = _motion_sample_loop(
+            client,
+            0.9,
+            lambda _t: ({"vref": 0.50}, client.send_control(2, 0.50)),
+            dt_s=dt_s,
+            stop_on_fault=True,
+            clock=clock,
+            sleep_fn=sleep_fn,
+        )
+        client.stop()
+        no_false_trip = not any(r["fault"] != 0 or r["state"] == 8 for r in rows_safe)
+        if not no_false_trip:
+            client.write_param("load_collision_effort_thr", 0.0)
+            client.clear_fault()
+
+        client.write_param("load_coulomb_friction", 0.0)
+        client.write_param("load_viscous_damping", 0.0)
+        client.write_param("load_collision_effort_thr", 0.25)
+        client.write_param("load_collision_hold_ms", 20)
+        rows_trip = _motion_sample_loop(
+            client,
+            1.4,
+            lambda _t: ({"vref": 0.60}, client.send_control(2, 0.60)),
+            dt_s=dt_s,
+            stop_on_fault=True,
+            clock=clock,
+            sleep_fn=sleep_fn,
+        )
+        trip_ms = round((rows_trip[-1]["t"] if rows_trip else 0.0) * 1000.0, 1)
+        st_trip = client.get_state()
+        freeze = client.read_freeze_frame()
+        client.write_param("load_collision_effort_thr", 0.0)
+        client.stop()
+        client.clear_fault()
+        st_rec = client.get_state()
+        collision_passed = (
+            no_false_trip
+            and st_trip.state == 8
+            and freeze is not None
+            and freeze["first_fault_bit"] != "0x00000000"
+            and st_rec.state == 5
+            and st_rec.fault_bits == 0
+        )
+
+        return {
+            "otg": {
+                "step_rad": otg_step_rad,
+                "overshoot_pct": round(overshoot_pct, 2),
+                "ss_err_step_rad": round(ss_err_step, 4),
+                "ss_err_return_rad": round(ss_err_ret, 4),
+                "passed": otg_passed,
+            },
+            "mit": {
+                "sine_rms_err_rad": round(sine_rms_err, 4),
+                "stiff_ss_err_rad": round(stiff_ss_err, 4),
+                "passed": mit_passed,
+            },
+            "dob_rejection": {
+                "ss_err_off_rad": round(dob_errs["off"], 4),
+                "ss_err_on_rad": round(dob_errs["on"], 4),
+                "dob_est_off_nm": round(dob_hats["off"], 4),
+                "dob_est_on_nm": round(dob_hats["on"], 4),
+                "error_reduction_pct": round(dob_reduction_pct, 1),
+                "passed": dob_rej_passed,
+            },
+            "dob_collision": {
+                "no_false_trip": no_false_trip,
+                "tripped": st_trip.state == 8,
+                "trip_time_ms": trip_ms,
+                "freeze_frame_first_fault": freeze["first_fault_bit"] if freeze else None,
+                "freeze_frame": freeze,
+                "recovered_to_idle": st_rec.state == 5 and st_rec.fault_bits == 0,
+                "passed": collision_passed,
+            },
+            "dwt_by_mode": dwt_by_mode,
+            "passed": otg_passed and mit_passed and dob_rej_passed and collision_passed,
+        }
+    finally:
+        try:
+            client.stop()
+        except Exception:
+            pass
+        try:
+            if client.get_state().fault_bits != 0:
+                client.clear_fault()
+        except Exception:
+            pass
+        for key, orig_val in saved_vals.items():
+            try:
+                client.write_param(key, orig_val)
+            except Exception:
+                pass
+
+
 # ─────────────────────────── 内置离线仿真传输（供 check-offline 与单测） ───────────────────────────
 
 
@@ -965,9 +1572,17 @@ class Mock5dAxisTransport:
         self.freeze_frame: bytes | None = None
         self.fail_task_id: int | None = None
         self.fast_max_cycles = 2650
+        self.fast_sensor_cycles = 1350
         self.outer_max_cycles = 4200
         self.hw_check_completed = False
         self.hw_check_mask = 0
+        self.dob_dist_nm = 0.0
+        self.collision_hold_s = 0.0
+        self.scope_state = 0
+        self.scope_trig = 0
+        self.scope_decim = 1
+        self.scope_target = 0
+        self.scope_samples: list[tuple[int, int, int, int, int, int, int, int]] = []
         self.params_raw: dict[int, int] = {}
         self._init_default_params(gear_ratio)
 
@@ -986,9 +1601,9 @@ class Mock5dAxisTransport:
             "current_bandwidth_hz": 1000.0,
             "current_limit_a": 7.0,
             "load_trans_ratio": gear_ratio,
-            "load_inertia_eq": 0.8,
-            "load_viscous_damping": 0.05,
-            "load_coulomb_friction": 0.20,
+            "load_inertia_eq": 0.018,
+            "load_viscous_damping": 0.30,
+            "load_coulomb_friction": 0.25,
         }
         for entry in self.catalog.entries:
             val: int | float = defaults.get(entry.field, 0 if entry.type_code != 2 else 0.0)
@@ -1022,7 +1637,18 @@ class Mock5dAxisTransport:
             int(round(self.vel_rad_s * 1000.0)),
         )
         struct.pack_into("<H", out, 24, valid)
-        struct.pack_into("<7h", out, 26, 2800, -32768, -32768, 120, 2850, 150, 10)
+        struct.pack_into(
+            "<7h",
+            out,
+            26,
+            2800,
+            -32768,
+            -32768,
+            120,
+            2850,
+            150,
+            max(-32767, min(32767, int(round(self.dob_dist_nm * 1000.0)))),
+        )
         struct.pack_into("<4B", out, 40, self.node, self.state, self.mode, self.sensor_health)
         return bytes(out)
 
@@ -1108,12 +1734,14 @@ class Mock5dAxisTransport:
                 18,
                 1 if self.hw_check_completed else 0,
                 1 if (self.hw_check_completed and self.hw_check_mask == 0xFF) else 0,
-                0,
+                self.fast_sensor_cycles,
             )
             if reset_peaks:
                 self.fast_max_cycles = 2150
                 self.outer_max_cycles = 3100
             self._reply(msg_type, seq, rep)
+        elif msg_type == MSG_SCOPE:
+            self._handle_scope(seq, payload)
         elif msg_type == MSG_CALIBRATION:
             self._handle_calibration(seq, payload[0], payload[1])
 
@@ -1143,20 +1771,149 @@ class Mock5dAxisTransport:
             )
         self._reply(MSG_GET_INFO, seq, bytes(rep))
 
+    def _fill_mock_scope(self) -> None:
+        self.scope_samples = []
+        rate_hz = max(1, 20000 // max(1, self.scope_decim))
+        for i in range(self.scope_target):
+            t = i / rate_hz
+            iq_ref = 1000
+            iq_meas = int(
+                round(
+                    1000.0 * (1.0 - math.exp(-t / 0.0004))
+                    + 40.0 * math.sin(2.0 * math.pi * 120.0 * t)
+                )
+            )
+            iq_cog = int(round(25.0 * math.sin(2.0 * math.pi * 240.0 * t)))
+            self.scope_samples.append((iq_ref, iq_meas, 5, iq_cog, 500, 100 + i, 300, 15))
+        self.scope_state = 3
+
+    def _handle_scope(self, seq: int, payload: bytes) -> None:
+        op = payload[0] if payload else 255
+        if op == 1 and len(payload) == 8:
+            if self.state == 4:
+                self._reply(
+                    MSG_SCOPE, seq, struct.pack("<HBBHHHH", 6, 0, 0, 1, 0, SCOPE_CAPACITY, 20000)
+                )
+                return
+            _, trig, decim, count, _ = struct.unpack("<BBHHh", payload)
+            self.scope_trig = trig
+            self.scope_decim = max(1, decim)
+            self.scope_target = min(SCOPE_CAPACITY, max(1, count))
+            if trig == 0 or (trig == 1 and self.state == 6):
+                self._fill_mock_scope()
+            else:
+                self.scope_samples = []
+                self.scope_state = 1
+        elif op == 3:
+            self.scope_state = 0
+            self.scope_samples = []
+        elif op == 2 and len(payload) == 4:
+            start_idx = struct.unpack_from("<H", payload, 1)[0]
+            max_cnt = min(2, payload[3])
+            chunk = self.scope_samples[start_idx : start_idx + max_cnt]
+            out = bytearray(struct.pack("<HHBB", 0, start_idx, len(chunk), self.scope_state))
+            for sample in chunk:
+                out.extend(struct.pack("<8h", *sample))
+            self._reply(MSG_SCOPE, seq, bytes(out))
+            return
+        elif op != 0:
+            self._reply(MSG_SCOPE, seq, struct.pack("<HH", 4, 0))
+            return
+        rate_hz = 20000 // max(1, self.scope_decim)
+        self._reply(
+            MSG_SCOPE,
+            seq,
+            struct.pack(
+                "<HBBHHHH",
+                0,
+                self.scope_state,
+                self.scope_trig,
+                self.scope_decim,
+                len(self.scope_samples),
+                SCOPE_CAPACITY,
+                rate_hz,
+            ),
+        )
+
     def _handle_control(self, seq: int, payload: bytes) -> None:
         mode = payload[0]
         target = struct.unpack_from("<i", payload, 4)[0] * 1e-3
+        if self.state == 8:
+            self.sim_time_s += 0.005
+            self._reply(MSG_CONTROL, seq, self._pack_feedback(5, seq))
+            return
         self.state = 6
         self.mode = mode
+        if self.scope_state == 1 and self.scope_trig in (1, 2):
+            self._fill_mock_scope()
+        self.sim_time_s += 0.005
         if mode == 2:
-            # 模拟 24 槽齿槽速度纹波：关闭补偿时 0.030 rad/s，开启补偿后衰减 95% (26 dB)
+            # 模拟 24 槽齿槽速度纹波 + DOB 未建模摩擦扰动碰撞检测
             gain = self._get_float("cogging_comp_gain")
             gear = self._get_float("load_trans_ratio")
             f_cog = 24.0 * gear * abs(target) / (2.0 * math.pi)
             ripple_amp = 0.030 * abs(1.0 - 0.95 * gain)
-            self.sim_time_s += 0.005
             self.vel_rad_s = target + ripple_amp * math.sin(2.0 * math.pi * f_cog * self.sim_time_s)
             self.pos_rad += self.vel_rad_s * 0.005
+            true_drag = 0.26 + 0.32 * abs(target)
+            model_drag = self._get_float("load_coulomb_friction") + self._get_float(
+                "load_viscous_damping"
+            ) * abs(target)
+            self.dob_dist_nm = max(0.0, true_drag - model_drag)
+            thr = self._get_float("load_collision_effort_thr")
+            hold_s = max(0.01, self._get_float("load_collision_hold_ms") * 1e-3)
+            if thr > 0.0 and abs(self.dob_dist_nm) > thr:
+                self.collision_hold_s += 0.005
+                if self.collision_hold_s >= hold_s:
+                    self.fault_bits = 1 << 16
+                    self.state = 8
+                    self.freeze_frame = FREEZE_FRAME_STRUCT.pack(
+                        FREEZE_FRAME_MAGIC,
+                        self.fault_bits,
+                        self.fault_bits,
+                        int(self.sim_time_s * 1000.0),
+                        (3 << 8) | 2,
+                        8192,
+                        2800,
+                        80,
+                        -40,
+                        -40,
+                        0,
+                        95,
+                        10,
+                        180,
+                        320,
+                        310,
+                        32768,
+                        32768,
+                        32768,
+                        0x0007,
+                        self.pos_rad,
+                        self.vel_rad_s,
+                        45,
+                        0,
+                        0x13572468,
+                    )
+            else:
+                self.collision_hold_s = 0.0
+        elif mode == 3:
+            # 模拟一阶无超调 OTG 位置跟踪
+            err = target - self.pos_rad
+            step = max(-1.5 * 0.005, min(1.5 * 0.005, err * 0.12))
+            self.vel_rad_s = step / 0.005
+            self.pos_rad += step
+            self.dob_dist_nm = 0.02
+        elif mode == 4:
+            # 模拟 MIT 阻抗跟踪与 DOB 静差抑制（存在 0.25 Nm 未知静摩擦）
+            mit_vel = struct.unpack_from("<h", payload, 8)[0] * 1e-2
+            mit_kp = struct.unpack_from("<H", payload, 10)[0] * 1e-2
+            dob_gain = self._get_float("load_dob_comp_gain")
+            unmodeled_f = max(0.0, 0.25 - self._get_float("load_coulomb_friction"))
+            residual_f = unmodeled_f * max(0.0, 1.0 - dob_gain)
+            self.dob_dist_nm = unmodeled_f
+            eq_pos = target - (residual_f / max(mit_kp, 1.0))
+            self.pos_rad += (eq_pos - self.pos_rad) * 0.22 + mit_vel * 0.005 * 0.15
+            self.vel_rad_s = mit_vel
         self._reply(MSG_CONTROL, seq, self._pack_feedback(0, seq))
 
     def _handle_calibration(self, seq: int, op: int, kind: int) -> None:
@@ -1266,6 +2023,9 @@ def _cmd_check_offline(args: argparse.Namespace) -> int:
         )
     ]
     diag = client.get_diagnostics(reset_peaks=True)
+    client.scope_arm(trigger="immediate", decim=1, count=64)
+    scope_data = client.scope_fetch()
+    scope_spec = compute_scope_spectrum(scope_data["samples"], scope_data["sample_rate_hz"])
     client.save_params()
     cog_eval = run_cogging_verification(
         client,
@@ -1277,6 +2037,12 @@ def _cmd_check_offline(args: argparse.Namespace) -> int:
         min_rms_reduction_pct=30.0,
         clock=mock.clock,
     )
+    motion_eval = run_motion_verification(
+        client,
+        dt_s=0.0,
+        clock=mock.clock,
+        sleep_fn=lambda _s: None,
+    )
     report = {
         "mode": "check-offline",
         "hardware_contacted": False,
@@ -1287,16 +2053,25 @@ def _cmd_check_offline(args: argparse.Namespace) -> int:
         "initial_state": state.to_dict(),
         "commissioning_steps": steps,
         "diagnostics": diag,
+        "scope_check": {
+            "sample_rate_hz": scope_data["sample_rate_hz"],
+            "sample_count": scope_data["sample_count"],
+            "peak_freq_hz": scope_spec["peak_freq_hz"],
+        },
         "cogging_verification": cog_eval,
+        "motion_verification": motion_eval,
         "passed": all(s["passed"] for s in steps)
         and diag["hw_check"]["passed"]
-        and cog_eval["passed"],
+        and scope_data["sample_count"] == 64
+        and cog_eval["passed"]
+        and motion_eval["passed"],
     }
     _write_report(args.out, report)
     print(
         f"[check-offline] PASS | params={len(catalog.entries)} | "
-        f"steps={len(steps)}/{len(steps)} | "
-        f"cogging={cog_eval['tone_suppression_db']:.1f} dB / RMS -{cog_eval['rms_reduction_pct']:.1f}%"
+        f"steps={len(steps)}/{len(steps)} | scope={scope_data['sample_count']}pts | "
+        f"cogging={cog_eval['tone_suppression_db']:.1f} dB / RMS -{cog_eval['rms_reduction_pct']:.1f}% | "
+        f"motion={'PASS' if motion_eval['passed'] else 'FAIL'}"
     )
     return 0 if report["passed"] else 1
 
@@ -1496,12 +2271,124 @@ def _cmd_diag(args: argparse.Namespace) -> int:
         print(
             f"[diag] node={args.node} CPU={d['cpu_mhz']} MHz | "
             f"Fast20k avg={d['fast_avg_us']:.2f}us ({d['fast_avg_pct']:.1f}%) "
-            f"max={d['fast_max_us']:.2f}us ({d['fast_max_pct']:.1f}%) | "
+            f"max={d['fast_max_us']:.2f}us ({d['fast_max_pct']:.1f}%) "
+            f"[sensor={d['fast_sensor_us']:.2f}us ctrl={d['fast_ctrl_us']:.2f}us] | "
             f"Outer4k avg={d['outer_avg_us']:.2f}us ({d['outer_avg_pct']:.1f}%) "
             f"max={d['outer_max_us']:.2f}us ({d['outer_max_pct']:.1f}%) | "
             f"overrun={d['outer_overrun_count']}"
         )
         return 0 if report["passed"] else 1
+
+
+def _cmd_scope(args: argparse.Namespace) -> int:
+    if args.pulse_torque_nm is not None and not args.confirm_motion_safe:
+        raise RuntimeError(
+            "scope --pulse-torque-nm 会输出力矩微激励，必须显式传入 --confirm-motion-safe"
+        )
+    catalog = ParamCatalog()
+    with _open_hardware_bus(args) as bus:
+        client = Platform5dClient(bus, args.node, catalog=catalog)
+        info = client.identify(expected_uid=_parse_uid_hex(args.expected_uid))
+        if args.stop_only:
+            st = client.scope_stop()
+            print(f"[scope] STOPPED | state={st['state_name']}")
+            return 0
+        try:
+            if not args.fetch_only:
+                trigger = "on-run" if args.pulse_torque_nm is not None else args.trigger
+                client.scope_arm(
+                    trigger=trigger,
+                    decim=args.decim,
+                    count=args.count,
+                    trigger_iq_ma=args.trigger_ma,
+                )
+                if args.pulse_torque_nm is not None:
+                    # 下发短时力矩阶跃激励触发高速录波并立刻关波
+                    pulse_s = max(0.005, min(0.25, args.pulse_ms * 1e-3))
+                    t0 = time.monotonic()
+                    try:
+                        while time.monotonic() - t0 < pulse_s:
+                            client.send_control(1, float(args.pulse_torque_nm))
+                            time.sleep(0.002)
+                    finally:
+                        client.stop()
+                client.scope_wait_ready(timeout_s=args.timeout_s)
+            scope_data = client.scope_fetch()
+        except BaseException:
+            try:
+                client.stop()
+            except Exception:
+                pass
+            raise
+        spectrum = compute_scope_spectrum(
+            scope_data["samples"], scope_data["sample_rate_hz"], field=args.fft_field
+        )
+        scope_data["spectrum"] = spectrum
+        report = {
+            "mode": "scope",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "node": args.node,
+            "uid_hex": info["uid_hex"],
+            "scope": scope_data,
+            "passed": scope_data["sample_count"] > 0,
+        }
+        _write_report(args.out, report)
+        if args.html:
+            render_scope_html(
+                scope_data,
+                Path(args.html),
+                title=f"Node {args.node} On-Chip Scope ({scope_data['sample_rate_hz']} Hz)",
+            )
+        win_ms = scope_data["samples"][-1]["t_ms"] if scope_data["samples"] else 0.0
+        print(
+            f"[scope] PASS | rate={scope_data['sample_rate_hz']} Hz | "
+            f"pts={scope_data['sample_count']} ({win_ms:.2f} ms) | "
+            f"FFT({args.fft_field}) peak={spectrum['peak_freq_hz']:.1f} Hz ({spectrum['peak_amp']:.4f})"
+        )
+        return 0 if report["passed"] else 1
+
+
+def _cmd_verify_motion(args: argparse.Namespace) -> int:
+    if not args.confirm_motion_safe:
+        raise RuntimeError("高阶运动闭环验收会驱动电机运动，必须显式传入 --confirm-motion-safe")
+    catalog = ParamCatalog()
+    with _open_hardware_bus(args) as bus:
+        client = Platform5dClient(bus, args.node, catalog=catalog)
+        info = client.identify(expected_uid=_parse_uid_hex(args.expected_uid))
+        if args.clear_fault:
+            client.clear_fault()
+        client.stop()
+        eval_res = run_motion_verification(
+            client,
+            otg_step_rad=args.otg_step_rad,
+            mit_amp_rad=args.mit_amp_rad,
+            mit_freq_hz=args.mit_freq_hz,
+            dob_bw_hz=args.dob_bw_hz,
+            dob_comp_gain=args.dob_comp_gain,
+        )
+        report = {
+            "mode": "verify-motion",
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "node": args.node,
+            "uid_hex": info["uid_hex"],
+            "evaluation": eval_res,
+            "passed": eval_res["passed"],
+        }
+        _write_report(args.out, report)
+        verdict = "PASS" if eval_res["passed"] else "FAIL"
+        otg = eval_res["otg"]
+        mit = eval_res["mit"]
+        dob_r = eval_res["dob_rejection"]
+        dob_c = eval_res["dob_collision"]
+        print(
+            f"[verify-motion] {verdict} | "
+            f"OTG ov={otg['overshoot_pct']:.2f}% err={otg['ss_err_step_rad']:.4f}rad | "
+            f"MIT rms={mit['sine_rms_err_rad']:.4f}rad stiff={mit['stiff_ss_err_rad']:.4f}rad | "
+            f"DOB err -{dob_r['error_reduction_pct']:.1f}% | "
+            f"COLLISION trip={dob_c['tripped']} ({dob_c['trip_time_ms']:.1f}ms) "
+            f"FF={dob_c['freeze_frame_first_fault']} rec={dob_c['recovered_to_idle']}"
+        )
+        return 0 if eval_res["passed"] else 1
 
 
 def _cmd_self_test(args: argparse.Namespace) -> int:
@@ -1640,6 +2527,38 @@ def build_parser() -> argparse.ArgumentParser:
     _add_bus_args(p_st)
     p_st.add_argument("--clear-fault", action="store_true", help="自检前先尝试清故障")
 
+    p_sc = sub.add_parser("scope", help="片上零额外 RAM 20 kHz / 4 kHz 高速示波器录波与导出")
+    _add_bus_args(p_sc)
+    p_sc.add_argument(
+        "--trigger",
+        choices=tuple(SCOPE_TRIGGER_MODES),
+        default="immediate",
+        help="触发条件：immediate / on-run / on-iq，默认 immediate",
+    )
+    p_sc.add_argument("--decim", type=int, default=1, help="20 kHz 降采样系数（1=20kHz, 5=4kHz）")
+    p_sc.add_argument("--count", type=int, default=SCOPE_CAPACITY, help="捕获样本数 (1..384)")
+    p_sc.add_argument("--trigger-ma", type=int, default=0, help="on-iq 触发电流阈值 (mA)")
+    p_sc.add_argument("--timeout-s", type=float, default=5.0, help="等待触发完成超时时长 s")
+    p_sc.add_argument("--fetch-only", action="store_true", help="不重新武装，直接读取已有缓冲")
+    p_sc.add_argument("--stop-only", action="store_true", help="仅发送 op=3 停止并复位示波器")
+    p_sc.add_argument("--fft-field", default="iq_meas_a", help="频谱分析通道，默认 iq_meas_a")
+    p_sc.add_argument("--html", help="可选独立交互式 HTML 波形与频谱报告输出路径")
+    p_sc.add_argument(
+        "--pulse-torque-nm", type=float, help="可选短时输出力矩阶跃激励 (N·m)，须配合安全确认"
+    )
+    p_sc.add_argument("--pulse-ms", type=float, default=25.0, help="力矩微激励脉宽 ms，默认 25")
+    p_sc.add_argument("--confirm-motion-safe", action="store_true", help="脉冲激励安全确认")
+
+    p_mot = sub.add_parser("verify-motion", help="OTG / MIT / 4 kHz DOB 抗扰与无传感碰撞闭环验收")
+    _add_bus_args(p_mot)
+    p_mot.add_argument("--otg-step-rad", type=float, default=1.0, help="OTG 阶跃幅度 rad")
+    p_mot.add_argument("--mit-amp-rad", type=float, default=0.5, help="MIT 正弦跟踪幅度 rad")
+    p_mot.add_argument("--mit-freq-hz", type=float, default=0.4, help="MIT 正弦跟踪频率 Hz")
+    p_mot.add_argument("--dob-bw-hz", type=float, default=25.0, help="DOB 观测器带宽 Hz")
+    p_mot.add_argument("--dob-comp-gain", type=float, default=0.70, help="DOB 抗扰前馈增益")
+    p_mot.add_argument("--clear-fault", action="store_true", help="启动前先尝试清故障")
+    p_mot.add_argument("--confirm-motion-safe", action="store_true", help="明确确认电机可安全旋转")
+
     p_ota = sub.add_parser("ota", help="通过现役 Bootloader 协议执行 CAN-FD OTA 升级并确认镜像")
     _add_bus_args(p_ota)
     p_ota.add_argument("--package", required=True, help="package_image.py 生成的升级包目录")
@@ -1660,6 +2579,8 @@ def main(argv: list[str] | None = None) -> int:
         "verify-cogging": _cmd_verify_cogging,
         "diag": _cmd_diag,
         "self-test": _cmd_self_test,
+        "scope": _cmd_scope,
+        "verify-motion": _cmd_verify_motion,
         "ota": _cmd_ota,
     }
     return handlers[args.command](args)

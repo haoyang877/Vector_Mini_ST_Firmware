@@ -203,7 +203,10 @@ void DriveFoc_StepFast(FocKernelState *foc,
     float v_beta_v = vd_v * sin_e + vq_v * cos_e;
 
 #if CFG_ENABLE_OBSERVER
-    update_flux_observer(foc, cfg, i_alpha_a, i_beta_a, v_alpha_v, v_beta_v, dt_s);
+    if (cmd->run_observer)
+    {
+        update_flux_observer(foc, cfg, i_alpha_a, i_beta_a, v_alpha_v, v_beta_v, dt_s);
+    }
 #endif
 
     float inv_half_vbus = vbus_v > 1.0f ? (2.0f / vbus_v) : 0.0f;

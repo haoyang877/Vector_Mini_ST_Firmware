@@ -69,6 +69,65 @@ static uint16_t saturate_u16(float value)
     return (uint16_t)value;
 }
 
+static void step_scope_fast(AxisRuntime *axis,
+                            float iq_ref_a,
+                            const FocStepOutput *foc_out,
+                            float iq_cog_ff_a,
+                            const AxisFeedback *fb)
+{
+    if (axis->state == AXIS_STATE_CALIBRATE || axis->pending_comm_save != 0U)
+    {
+        axis->scope_state = SCOPE_STATE_IDLE;
+        return;
+    }
+    if (axis->scope_state == SCOPE_STATE_ARMED)
+    {
+        bool trig = (axis->scope_trig_mode == SCOPE_TRIG_IMMEDIATE) ||
+                    (axis->scope_trig_mode == SCOPE_TRIG_ON_RUN && axis->state == AXIS_STATE_RUN) ||
+                    (axis->scope_trig_mode == SCOPE_TRIG_ON_IQ_REF &&
+                     fabsf(iq_ref_a) * 1000.0f >= (float)axis->scope_trig_ma);
+        if (!trig)
+        {
+            return;
+        }
+        axis->scope_pos_anchor_rad = fb->joint_pos_rad;
+        axis->scope_write_idx = 0U;
+        axis->scope_decim_cnt = 0U;
+        axis->scope_state = SCOPE_STATE_CAPTURING;
+    }
+    if (axis->scope_state != SCOPE_STATE_CAPTURING)
+    {
+        return;
+    }
+    if (axis->scope_decim_cnt > 0U)
+    {
+        axis->scope_decim_cnt--;
+        return;
+    }
+    axis->scope_decim_cnt = axis->scope_decim > 1U ? (uint16_t)(axis->scope_decim - 1U) : 0U;
+
+    uint16_t idx = axis->scope_write_idx;
+    if (idx < axis->scope_target_count && idx < AXIS_SCOPE_CAPACITY)
+    {
+        const AxisTelemetry *tel = &axis->telemetry_buf[axis->telemetry_idx];
+        ScopeSample *s = &axis->scratch.scope_ws[idx];
+        s->iq_ref_ma = saturate_i16(iq_ref_a * 1000.0f);
+        s->iq_meas_ma = saturate_i16(foc_out->iq_a * 1000.0f);
+        s->id_meas_ma = saturate_i16(foc_out->id_a * 1000.0f);
+        s->iq_cog_ma = saturate_i16(iq_cog_ff_a * 1000.0f);
+        s->vel_mrads = saturate_i16(fb->joint_vel_rad_s * 1000.0f);
+        s->pos_mrad = saturate_i16((fb->joint_pos_rad - axis->scope_pos_anchor_rad) * 1000.0f);
+        s->trq_mnm = saturate_i16(tel->torque_est_nm * 1000.0f);
+        s->dist_mnm = saturate_i16(tel->dist_effort_est * 1000.0f);
+        idx++;
+        axis->scope_write_idx = idx;
+    }
+    if (idx >= axis->scope_target_count || idx >= AXIS_SCOPE_CAPACITY)
+    {
+        axis->scope_state = SCOPE_STATE_DONE;
+    }
+}
+
 static FaultFreezeFrame build_freeze_frame(const AxisRuntime *axis,
                                            const BoardElectricalSample *elec,
                                            const AxisFeedback *fb,
@@ -124,6 +183,8 @@ static void sync_safety_and_filters(AxisRuntime *axis)
     /* 同步广义传动比、方向及测速 PLL 到传感器融合层 */
     axis->fusion.pole_pairs = axis->active_cfg.electrical.pole_pairs;
     axis->fusion.gear_ratio = axis->active_load.transmission.trans_ratio_rad_per_unit;
+    axis->fusion.inv_gear_ratio =
+        axis->fusion.gear_ratio > 1e-6f ? (1.0f / axis->fusion.gear_ratio) : 1.0f;
     axis->fusion.calib.output_direction = axis->active_load.transmission.output_direction;
     axis->fusion.speed_pll_hz = axis->param_store.ram.speed_pll_hz;
 
@@ -168,6 +229,10 @@ static void transition_state(AxisRuntime *axis, AxisState next_state, const Axis
     }
 
     axis->state = next_state;
+    if (next_state == AXIS_STATE_CALIBRATE)
+    {
+        axis->scope_state = SCOPE_STATE_IDLE;
+    }
 
     if (next_state == AXIS_STATE_OFF || next_state == AXIS_STATE_FAULT ||
         next_state == AXIS_STATE_BOOTLOAD)
@@ -315,6 +380,9 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
                           axis->foc.observer_elec_rad,
                           axis->foc.observer_elec_vel_rad_s,
                           &fb);
+    uint32_t sensor_elapsed = Mcu_CyclesNow() - start_cycles;
+    axis->fast_sensor_cycles_last =
+        (sensor_elapsed > 65535U) ? 65535U : (uint16_t)sensor_elapsed;
 
     FastCommandSnap cmd = axis->fast_cmd_buf[axis->fast_cmd_idx];
     if (cmd.clear_hw_fault && pwm_off)
@@ -491,6 +559,12 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     snap->fast_fault_bits = fast_faults;
     snap->pwm_actually_off = Mcu_PwmIsDisabled(axis->axis_index);
     snap->offsets_ready = axis->offsets.ready;
+    if (axis->scope_state == SCOPE_STATE_ARMED || axis->scope_state == SCOPE_STATE_CAPTURING)
+    {
+        float scope_iq_ref = (cmd.primitive == DRIVE_PRIM_CURRENT_DQ) ? cmd.q_ref : 0.0f;
+        step_scope_fast(axis, scope_iq_ref, &foc_out, iq_cog_ff_a, &fb);
+    }
+
     snap->isr_cycles = record_cycle_stat(Mcu_CyclesNow() - start_cycles,
                                          &axis->fast_cycles_last,
                                          &axis->fast_cycles_avg_q4,
@@ -748,6 +822,8 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
         run_cmd.d_ref = 0.0f;
         run_cmd.q_ref = iq_ref_a;
         run_cmd.current_limit_a = eff_limit_a;
+        run_cmd.run_observer = (axis->fusion.mode == FUSION_MODE_SENSORLESS ||
+                                axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK);
         publish_fast_cmd(axis, &run_cmd);
     }
     else if (axis->state == AXIS_STATE_CALIBRATE)
@@ -1057,6 +1133,7 @@ void Axis_ReadDiagnostics(AxisRuntime *axis, bool reset_peaks, AxisDiagnostics *
     out->outer_avg_cycles = (uint16_t)(axis->outer_cycles_avg_q4 >> 4U);
     out->outer_max_cycles = axis->outer_cycles_max;
     out->outer_overrun_count = axis->outer_overrun_count;
+    out->fast_sensor_cycles = axis->fast_sensor_cycles_last;
     out->fast_tick_count = axis->fast_tick_count;
     out->hw_check = axis->last_hw_check;
     if (reset_peaks)
@@ -1066,6 +1143,102 @@ void Axis_ReadDiagnostics(AxisRuntime *axis, bool reset_peaks, AxisDiagnostics *
         axis->outer_overrun_count = 0U;
     }
     Mcu_CriticalExit(primask);
+}
+
+static void fill_scope_status(const AxisRuntime *axis, AxisScopeStatus *out)
+{
+    if (out == NULL)
+    {
+        return;
+    }
+    uint16_t decim = axis->scope_decim > 0U ? axis->scope_decim : 1U;
+    uint32_t fast_hz = axis->fast_dt_s > 0.0f ? (uint32_t)(1.0f / axis->fast_dt_s + 0.5f) : 20000U;
+    out->state = axis->scope_state;
+    out->trigger_mode = axis->scope_trig_mode;
+    out->decim = decim;
+    out->captured_count = axis->scope_write_idx;
+    out->capacity = AXIS_SCOPE_CAPACITY;
+    out->sample_rate_hz = (uint16_t)(fast_hz / decim);
+}
+
+PlatformStatus Axis_ScopeArm(AxisRuntime *axis,
+                             uint8_t trigger_mode,
+                             uint16_t decim,
+                             uint16_t count,
+                             int16_t trigger_ma,
+                             AxisScopeStatus *out_status)
+{
+    if (axis == NULL)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    if (count == 0U)
+    {
+        uint32_t pm = Mcu_CriticalEnter();
+        axis->scope_state = SCOPE_STATE_IDLE;
+        axis->scope_write_idx = 0U;
+        fill_scope_status(axis, out_status);
+        Mcu_CriticalExit(pm);
+        return PLAT_OK;
+    }
+    if (axis->state == AXIS_STATE_CALIBRATE || axis->pending_comm_save != 0U)
+    {
+        fill_scope_status(axis, out_status);
+        return PLAT_ERR_DENIED_STATE;
+    }
+    if (trigger_mode > (uint8_t)SCOPE_TRIG_ON_IQ_REF || decim == 0U || decim > 1000U ||
+        count > AXIS_SCOPE_CAPACITY)
+    {
+        return PLAT_ERR_OUT_OF_RANGE;
+    }
+    uint32_t pm = Mcu_CriticalEnter();
+    axis->scope_state = SCOPE_STATE_IDLE;
+    axis->scope_trig_mode = trigger_mode;
+    axis->scope_decim = decim;
+    axis->scope_decim_cnt = 0U;
+    axis->scope_target_count = count;
+    axis->scope_write_idx = 0U;
+    axis->scope_trig_ma = trigger_ma > 0 ? trigger_ma : (int16_t)-trigger_ma;
+    axis->scope_state = SCOPE_STATE_ARMED;
+    fill_scope_status(axis, out_status);
+    Mcu_CriticalExit(pm);
+    return PLAT_OK;
+}
+
+PlatformStatus Axis_ScopeRead(const AxisRuntime *axis,
+                              uint16_t start_idx,
+                              uint8_t max_count,
+                              ScopeSample *out_samples,
+                              uint8_t *out_count,
+                              AxisScopeStatus *out_status)
+{
+    if (axis == NULL)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    uint32_t pm = Mcu_CriticalEnter();
+    fill_scope_status(axis, out_status);
+    uint8_t copied = 0U;
+    if (out_samples != NULL && max_count > 0U && axis->state != AXIS_STATE_CALIBRATE &&
+        axis->pending_comm_save == 0U)
+    {
+        uint16_t avail = axis->scope_write_idx;
+        if (avail > AXIS_SCOPE_CAPACITY)
+        {
+            avail = AXIS_SCOPE_CAPACITY;
+        }
+        while (copied < max_count && (uint32_t)start_idx + (uint32_t)copied < (uint32_t)avail)
+        {
+            out_samples[copied] = axis->scratch.scope_ws[start_idx + copied];
+            copied++;
+        }
+    }
+    Mcu_CriticalExit(pm);
+    if (out_count != NULL)
+    {
+        *out_count = copied;
+    }
+    return PLAT_OK;
 }
 
 bool Axis_IsSafeForFlash(const AxisRuntime *axis)

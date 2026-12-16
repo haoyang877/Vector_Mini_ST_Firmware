@@ -131,6 +131,8 @@ bool Board_AccumulateOffsets(uint8_t axis, const uint16_t raw_adc[], BoardOffset
     return offsets->ready;
 }
 
+#define YG_V1_A_PER_LSB (3.3f / ((float)YG_V1_ADC_OS4_MAX * 0.004f * 20.0f))
+
 void Board_ConvertElectrical(uint8_t axis,
                              const uint16_t raw_adc[],
                              const float last_duty[3],
@@ -138,9 +140,7 @@ void Board_ConvertElectrical(uint8_t axis,
                              BoardElectricalSample *out)
 {
     (void)axis;
-    const float a_per_lsb =
-        s_board_spec.adc_vref_v / ((float)s_board_spec.adc_full_scale *
-                                   s_board_spec.phase_shunt_ohm * s_board_spec.phase_amp_gain);
+    const float a_per_lsb = YG_V1_A_PER_LSB;
 
     out->vbus_v = fmaxf(0.0f,
                         (float)raw_adc[MCU_ADC_VBUS] * s_board_spec.vbus_scale_v_per_lsb -

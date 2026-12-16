@@ -132,8 +132,7 @@ static int32_t lut_interp_i16(const int16_t *lut, uint32_t lut_n, uint16_t angle
     uint32_t scaled = (uint32_t)angle_q15 * lut_n;
     uint32_t idx0 = scaled >> 16U;
     uint32_t frac = scaled & 0xFFFFU;
-    uint32_t idx1 =
-        ((lut_n & (lut_n - 1U)) == 0U) ? ((idx0 + 1U) & (lut_n - 1U)) : ((idx0 + 1U) % lut_n);
+    uint32_t idx1 = (idx0 + 1U) & (lut_n - 1U);
     int32_t c0 = lut[idx0];
     int32_t c1 = lut[idx1];
     return c0 + (((c1 - c0) * (int32_t)frac) >> 16U);
@@ -218,6 +217,7 @@ void SensorFusion_Init(SensorFusionContext *ctx,
     ctx->output_kind = output_kind;
     ctx->pole_pairs = pole_pairs > 0U ? pole_pairs : 1U;
     ctx->gear_ratio = gear_ratio >= 1.0f ? gear_ratio : 1.0f;
+    ctx->inv_gear_ratio = 1.0f / ctx->gear_ratio;
     ctx->speed_pll_hz = speed_pll_hz > 10.0f ? speed_pll_hz : 300.0f;
     ctx->abz_cpr = 4096U;
     ctx->spi_profile = &s_default_spi_profile;
@@ -334,7 +334,7 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
             ctx->rotor_accum_q15 += (int64_t)delta_q15;
         }
 
-        float rotor_pos_rad = (float)ctx->rotor_accum_q15 * PLAT_Q15_TO_RAD;
+        float rotor_pos_rad = (float)(int32_t)ctx->rotor_accum_q15 * PLAT_Q15_TO_RAD;
         /* 二阶临界阻尼 PLL：兼顾低速噪声抑制与高速零相位滞后 */
         float omega = PLAT_TWO_PI * ctx->speed_pll_hz;
         float kp_pll = 2.0f * omega;
@@ -369,21 +369,22 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
         }
     }
 
-    /* 统一映射到关节空间（直驱 gear_ratio==1 与减速关节走完全相同的公式） */
-    float dir = (float)ctx->calib.output_direction;
+    /* 统一映射到关节空间（直驱 gear_ratio==1 与减速关节走完全相同的公式，零 20 kHz 浮点除法） */
+    float dir_inv_g =
+        (float)ctx->calib.output_direction *
+        (ctx->inv_gear_ratio > 0.0f ? ctx->inv_gear_ratio : (1.0f / ctx->gear_ratio));
     if (ctx->multiturn_locked)
     {
         float delta_rotor_rad =
-            (float)(ctx->rotor_accum_q15 - ctx->joint_anchor_rotor_q15) * PLAT_Q15_TO_RAD;
-        out_fb->joint_pos_rad = ctx->joint_anchor_rad + delta_rotor_rad * (dir / ctx->gear_ratio);
+            (float)(int32_t)(ctx->rotor_accum_q15 - ctx->joint_anchor_rotor_q15) * PLAT_Q15_TO_RAD;
+        out_fb->joint_pos_rad = ctx->joint_anchor_rad + delta_rotor_rad * dir_inv_g;
         health |= SENSOR_HEALTH_MULTITURN_READY;
     }
     else
     {
-        out_fb->joint_pos_rad =
-            out_fb->rotor_pos_rad * (dir / ctx->gear_ratio) - ctx->calib.joint_zero_rad;
+        out_fb->joint_pos_rad = out_fb->rotor_pos_rad * dir_inv_g - ctx->calib.joint_zero_rad;
     }
-    out_fb->joint_vel_rad_s = out_fb->rotor_vel_rad_s * (dir / ctx->gear_ratio);
+    out_fb->joint_vel_rad_s = out_fb->rotor_vel_rad_s * dir_inv_g;
 
     if ((ctx->calib.calib_flags & SENSOR_CALIB_FLAG_JOINT_ZERO) != 0U)
     {

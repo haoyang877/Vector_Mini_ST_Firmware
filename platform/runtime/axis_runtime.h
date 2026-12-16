@@ -45,6 +45,7 @@ typedef struct
     uint32_t seq;
     float ia_a, ib_a, ic_a;
     float id_a, iq_a;
+    float iq_cog_ff_a; /* 本拍已叠加的 20 kHz 齿槽前馈电流，供外环 DOB 剥离免误扰 */
     float vd_v, vq_v;
     float vbus_v, ibus_a;
     float duty[3];

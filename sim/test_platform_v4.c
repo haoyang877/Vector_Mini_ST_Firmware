@@ -967,6 +967,137 @@ static void test_10_full_angle_calibration_and_zero_persistence(void)
     puts("[PASS] Test 10: Complete Angle Calibration (Rotor LUT + Dual-Output LUT + Persistent Zero)");
 }
 
+static float measure_speed_ripple_rms(AxisRuntime *axis, float target_rad_s)
+{
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_SET_TARGET;
+    cmd.mode = CTRL_MODE_SPEED;
+    cmd.payload.speed.speed_rad_s = target_rad_s;
+    assert(Axis_PostCommand(axis, &cmd));
+
+    /* 先运行 0.5 s 稳速，再采样 1.2 s 完整覆盖多圈齿槽周期计算速度纹波 RMS */
+    run_sim_ticks(axis, 1U, 10000U);
+    float sum = 0.0f;
+    float sum_sq = 0.0f;
+    const uint32_t samples = 240U;
+    for (uint32_t k = 0U; k < samples; ++k)
+    {
+        run_sim_ticks(axis, 1U, 100U); /* 5 ms 步进 */
+        AxisTelemetry tel;
+        Axis_ReadTelemetry(axis, &tel);
+        assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == 0U);
+        sum += tel.joint_vel_rad_s;
+        sum_sq += tel.joint_vel_rad_s * tel.joint_vel_rad_s;
+    }
+    float mean = sum / (float)samples;
+    float var = (sum_sq / (float)samples) - mean * mean;
+    return var > 0.0f ? sqrtf(var) : 0.0f;
+}
+
+static void test_11_cogging_calibration_and_compensation(void)
+{
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 7U;
+    p->gear_ratio = 1.0f;
+    p->elec_zero_offset_q15 = 12345U;
+    p->rotor_invert_dir = true; /* 同时验证方向反向 + 强齿槽 + 摩擦 + 静态偏置 */
+    p->rotor_nonlinear_amp_rad = 0.020f;
+    p->inertia_kg_m2 = 0.0005f;
+    p->damping_nm_s_per_rad = 0.002f;
+    p->coulomb_friction_nm = 0.020f;
+    p->load_torque_nm = 0.0f;
+    p->cogging_torque_nm = 0.020f; /* 先在无偏置工况完成转子标定，随后加严注入 533 mA 强齿槽 + 偏置 */
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0507U, PARAM_TYPE_U32, 0U) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0606U, PARAM_TYPE_F32, f32_to_bits(0.0005f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0406U, PARAM_TYPE_F32, f32_to_bits(0.008f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0407U, PARAM_TYPE_F32, f32_to_bits(0.06f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+    assert(Axis_SaveUserParams(&axis) == PLAT_OK);
+
+    /* 1. 先跑转子 LUT 标定，保证 Page A 已有 1024 点转子表 */
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_START_COMMISSIONING;
+    cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_CALIB_ROTOR_LUT;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 95000U);
+    AxisTelemetry tel;
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
+
+    /* 2. 注入强 24 槽齿槽 (533 mA) + 静态偏置 (0.015 N*m)，跑齿槽正反双圈标定 (task=9) */
+    p->cogging_torque_nm = 0.028f;
+    p->load_torque_nm = 0.015f;
+    cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_CALIB_COGGING;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 235000U); /* 11.75 s > 11.3 s 标定全程 */
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
+
+    /* 验证 512 点齿槽表与 1024 点转子表无损共存于 Page A XIP */
+    assert((axis.fusion.calib.calib_flags &
+            (SENSOR_CALIB_FLAG_ROTOR_LUT | SENSOR_CALIB_FLAG_ELEC_ZERO |
+             SENSOR_CALIB_FLAG_COGGING_LUT)) ==
+           (SENSOR_CALIB_FLAG_ROTOR_LUT | SENSOR_CALIB_FLAG_ELEC_ZERO |
+            SENSOR_CALIB_FLAG_COGGING_LUT));
+    assert(axis.fusion.calib.lut_size == 1024U && axis.fusion.calib.rotor_lut_q15_xip != NULL);
+    assert(axis.fusion.calib.cogging_lut_size == 512U &&
+           axis.fusion.calib.cogging_lut_ma_xip != NULL);
+
+    float sum_dc = 0.0f;
+    float c24 = 0.0f;
+    float s24 = 0.0f;
+    for (uint32_t i = 0U; i < 512U; ++i)
+    {
+        float v = (float)axis.fusion.calib.cogging_lut_ma_xip[i];
+        float ang = PLAT_TWO_PI * 24.0f * (float)i / 512.0f;
+        sum_dc += v;
+        c24 += v * cosf(ang);
+        s24 += v * sinf(ang);
+    }
+    float dc_ma = sum_dc / 512.0f;
+    float h24_ma = (2.0f / 512.0f) * sqrtf(c24 * c24 + s24 * s24);
+    printf("  Calib Cogging LUT: dc=%.2f mA, 24th=%.1f mA (true 533.3 mA)\n", dc_ma, h24_ma);
+    assert(fabsf(dc_ma) < 3.0f);
+    assert(h24_ma > 450.0f && h24_ma < 620.0f);
+
+    /* 3. 冷重启后热切换 0x0206U (0.0 vs 1.0)，验证 20 kHz 齿槽前馈抑振 > 75% */
+    static AxisRuntime reboot;
+    assert(Axis_Init(&reboot, &opt) == PLAT_OK);
+    assert(reboot.fusion.calib.cogging_lut_size == 512U &&
+           reboot.fusion.calib.cogging_lut_ma_xip != NULL);
+    run_sim_ticks(&reboot, 1U, 100U);
+
+    assert(Axis_WriteParam(&reboot, 0x0206U, PARAM_TYPE_F32, f32_to_bits(0.0f)) == PLAT_OK);
+    float ripple_off = measure_speed_ripple_rms(&reboot, 3.0f);
+
+    /* 运行态无扰热开启齿槽补偿 (0x0206U = 1.0) */
+    assert(Axis_WriteParam(&reboot, 0x0206U, PARAM_TYPE_F32, f32_to_bits(1.0f)) == PLAT_OK);
+    float ripple_on = measure_speed_ripple_rms(&reboot, 3.0f);
+    float reduction_pct = (1.0f - ripple_on / fmaxf(ripple_off, 1e-6f)) * 100.0f;
+    printf("  Cogging Comp @ 3.0 rad/s: ripple OFF=%.4f -> ON=%.4f rad/s (-%.1f%%)\n",
+           ripple_off,
+           ripple_on,
+           reduction_pct);
+    assert(ripple_off > 0.05f);
+    assert(ripple_on < 0.25f * ripple_off);
+    puts("[PASS] Test 11: Cogging Torque Calibration (512-pt XIP) + 20kHz Feedforward Compensation");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -980,6 +1111,7 @@ int main(void)
     test_8_auto_identify_load_dynamics();
     test_9_legacy_schema14_oen3_xip_compat();
     test_10_full_angle_calibration_and_zero_persistence();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (10/10)");
+    test_11_cogging_calibration_and_compensation();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (11/11)");
     return 0;
 }

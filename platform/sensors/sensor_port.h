@@ -45,6 +45,7 @@ typedef enum
 #define SENSOR_CALIB_FLAG_DUAL_ALIGNED (1U << 2)
 #define SENSOR_CALIB_FLAG_JOINT_ZERO (1U << 3)
 #define SENSOR_CALIB_FLAG_HALL_INVERTED (1U << 4) /* 兼容现役线性霍尔 -atan2 极性 */
+#define SENSOR_CALIB_FLAG_COGGING_LUT (1U << 5)   /* 512 点转子齿槽转矩前馈表有效 */
 
 /* 通用 SPI 绝对编码器芯片描述符（1 个通用驱动通吃 MT6816/MT6835/MA730/AS5048/TLE5012） */
 typedef struct
@@ -89,13 +90,18 @@ typedef struct
     float dual_phase_offset_rad;
     float joint_zero_rad;
     int8_t output_direction;
+
+    /* 转子齿槽转矩前馈表（单位 mA，Flash XIP 原地映射，0 字节 RAM） */
+    uint16_t cogging_lut_size;
+    const int16_t *cogging_lut_ma_xip;
 } SensorCalibView;
 
 /* 融合层唯一出口（控制内核、安全护栏、协议层只认此结构） */
 typedef struct
 {
-    uint16_t elec_angle_q15;  /* [FAST] 20 kHz FOC 唯一电角度 */
-    float elec_vel_rad_s;     /* [FAST] 反电势前馈解耦用电角速度 */
+    uint16_t elec_angle_q15; /* [FAST] 20 kHz FOC 唯一电角度 */
+    uint16_t rotor_mech_q15; /* [FAST] 线性化转子单圈机械角（齿槽前馈与标定共用） */
+    float elec_vel_rad_s;    /* [FAST] 反电势前馈解耦用电角速度 */
     float rotor_pos_rad;      /* 连续电机轴机械角 */
     float rotor_vel_rad_s;    /* 电机轴机械角速度 */
     float joint_pos_rad;      /* 关节输出轴连续角（已融合减速比与零位） */
@@ -170,5 +176,9 @@ void SensorFusion_ReadLastRaw(const SensorFusionContext *ctx,
 
 uint16_t SensorFusion_LinearizeQ15(const SensorCalibView *calib,
                                    uint16_t directed_q15); /* [FAST_ISR] Flash XIP LUT */
+
+float SensorFusion_EvalCoggingCurrentA(const SensorCalibView *calib,
+                                       uint16_t rotor_mech_q15,
+                                       float comp_gain); /* [FAST_ISR] 齿槽前馈 XIP 查表 */
 
 #endif /* SENSOR_PORT_H */

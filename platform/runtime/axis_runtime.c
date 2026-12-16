@@ -356,11 +356,36 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
                                            sensor_ok);
     fast_faults |= comm_fault;
 
+    float iq_cog_ff_a = 0.0f;
+    if (axis->state == AXIS_STATE_RUN && cmd.primitive == DRIVE_PRIM_CURRENT_DQ &&
+        !cmd.override_elec_angle && fb.active_source != SENSOR_KIND_FLUX_OBSERVER &&
+        (fb.health_flags & SENSOR_HEALTH_ROTOR_ONLINE) != 0U)
+    {
+        float cog_gain = axis->active_cfg.tuning.cogging_comp_gain;
+        if (cog_gain > 0.0f)
+        {
+            float abs_w = fabsf(fb.rotor_vel_rad_s);
+            /* 低中速全补偿，高速（>40 rad/s 转子）平滑渐出，避免高齿频相移叠加 */
+            float taper =
+                (abs_w <= 40.0f) ? 1.0f : MathFast_Clamp((120.0f - abs_w) * 0.0125f, 0.0f, 1.0f);
+            if (taper > 0.0f)
+            {
+                int32_t lead_q15 =
+                    (int32_t)(fb.rotor_vel_rad_s * (1.5f * axis->fast_dt_s * PLAT_RAD_TO_Q15));
+                uint16_t cog_q15 = (uint16_t)((int32_t)fb.rotor_mech_q15 + lead_q15);
+                iq_cog_ff_a =
+                    SensorFusion_EvalCoggingCurrentA(&axis->fusion.calib, cog_q15, cog_gain * taper);
+                cmd.q_ref += iq_cog_ff_a;
+            }
+        }
+    }
+
     if (!axis->offsets.ready || fast_faults != FAULT_BIT_NONE ||
         axis->safety.latched_faults != FAULT_BIT_NONE)
     {
         cmd.primitive = DRIVE_PRIM_FREEWHEEL;
         cmd.reset_integrators = true;
+        iq_cog_ff_a = 0.0f;
     }
 
     FocStepOutput foc_out;
@@ -414,6 +439,7 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     snap->ic_a = elec.ic_a;
     snap->id_a = foc_out.id_a;
     snap->iq_a = foc_out.iq_a;
+    snap->iq_cog_ff_a = iq_cog_ff_a;
     snap->vd_v = foc_out.vd_v;
     snap->vq_v = foc_out.vq_v;
     snap->vbus_v = elec.vbus_v;
@@ -467,8 +493,9 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
     }
     uint32_t gate_fault = Board_ReadGateDriverFault(axis->axis_index);
 
-    /* 4. 计算当前输出端实测出力，推进 4 kHz 负载扰动观测器（DOB）与碰撞/堵转保护 */
-    float applied_motor_tau = st.iq_a * axis->active_cfg.electrical.torque_constant_nm_per_a;
+    /* 4. 计算当前输出端实测出力（剥离已抵消齿槽的内部前馈电流），推进 4 kHz DOB 与碰撞/堵转保护 */
+    float applied_motor_tau =
+        (st.iq_a - st.iq_cog_ff_a) * axis->active_cfg.electrical.torque_constant_nm_per_a;
     float applied_out_effort = LoadModel_MotorTorqueToOutputEffort(
         &axis->active_load, applied_motor_tau, fb.joint_vel_rad_s);
     float dob_comp_effort = 0.0f;
@@ -722,6 +749,19 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
 }
 
 #if CFG_ENABLE_COMMISSIONING
+static void copy_bytes_fwd(uint8_t *dst, const void *src, size_t n)
+{
+    if (n == 0U || src == NULL)
+    {
+        return;
+    }
+    const uint8_t *s = (const uint8_t *)src;
+    for (size_t i = 0U; i < n; ++i)
+    {
+        dst[i] = s[i];
+    }
+}
+
 /* 合并已有 Page A 字段与新标定结果，在 ServiceScratch 原地拼装 0 额外 RAM 并写入 Flash */
 static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResult *res)
 {
@@ -750,7 +790,8 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
         int8_t new_dir = res->rotor_direction == -1 ? -1 : 1;
         if (!res->has_rotor_lut && new_dir != hdr.rotor_direction)
         {
-            hdr.calib_flags &= (uint8_t)~SENSOR_CALIB_FLAG_ROTOR_LUT;
+            hdr.calib_flags &=
+                (uint8_t)~(SENSOR_CALIB_FLAG_ROTOR_LUT | SENSOR_CALIB_FLAG_COGGING_LUT);
         }
         hdr.elec_zero_q15 = res->elec_zero_q15;
         hdr.rotor_direction = new_dir;
@@ -759,6 +800,10 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
     if (res->has_rotor_lut)
     {
         hdr.calib_flags |= SENSOR_CALIB_FLAG_ROTOR_LUT;
+    }
+    if (res->has_cogging_lut)
+    {
+        hdr.calib_flags |= SENSOR_CALIB_FLAG_COGGING_LUT;
     }
     if (res->has_dual_output)
     {
@@ -790,10 +835,18 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
         res->has_dual_output
             ? res->output_lut_count
             : (prev.output_lut_q15_xip != NULL ? prev.output_lut_size : 0U);
+    uint16_t cog_cnt =
+        res->has_cogging_lut
+            ? res->cogging_lut_count
+            : (((hdr.calib_flags & SENSOR_CALIB_FLAG_COGGING_LUT) != 0U &&
+                prev.cogging_lut_ma_xip != NULL)
+                   ? prev.cogging_lut_size
+                   : 0U);
 
     size_t rotor_bytes = (size_t)rotor_cnt * sizeof(int16_t);
     size_t out_bytes = (size_t)out_cnt * sizeof(int16_t);
-    size_t total_bytes = sizeof(FactoryCalibBlobHeader) + rotor_bytes + out_bytes;
+    size_t cog_bytes = (size_t)cog_cnt * sizeof(int16_t);
+    size_t total_bytes = sizeof(FactoryCalibBlobHeader) + rotor_bytes + out_bytes + cog_bytes;
     if (total_bytes > sizeof(axis->scratch.raw_bytes))
     {
         return false;
@@ -802,22 +855,13 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
     uint8_t *buf = axis->scratch.raw_bytes;
     const int16_t *rotor_src = res->has_rotor_lut ? res->rotor_lut_ptr : prev.rotor_lut_q15_xip;
     const int16_t *out_src = res->has_dual_output ? res->output_lut_ptr : prev.output_lut_q15_xip;
-    if (rotor_bytes > 0U && rotor_src != NULL)
-    {
-        /* 56 + 2048 = 2104 < 4096，无论来源在 Flash 还是 scratch[4096] 均零重叠 */
-        memcpy(buf + sizeof(hdr), rotor_src, rotor_bytes);
-    }
-    if (out_bytes > 0U && out_src != NULL)
-    {
-        /* dst 严格 <= src，正向逐字节搬运零重叠，避免引入 memmove 库函数 */
-        uint8_t *dst = buf + sizeof(hdr) + rotor_bytes;
-        const uint8_t *src = (const uint8_t *)out_src;
-        for (size_t i = 0U; i < out_bytes; ++i)
-        {
-            dst[i] = src[i];
-        }
-    }
+    const int16_t *cog_src = res->has_cogging_lut ? res->cogging_lut_ptr : prev.cogging_lut_ma_xip;
+    /* 三段 dst 均严格 <= src（Flash 或 scratch[4096/5120]），正向搬运零重叠且免引入 memmove */
+    copy_bytes_fwd(buf + sizeof(hdr), rotor_src, rotor_bytes);
+    copy_bytes_fwd(buf + sizeof(hdr) + rotor_bytes, out_src, out_bytes);
+    copy_bytes_fwd(buf + sizeof(hdr) + rotor_bytes + out_bytes, cog_src, cog_bytes);
 
+    hdr.cogging_lut_count = cog_cnt;
     hdr.rotor_lut_count = rotor_cnt;
     hdr.output_lut_count = out_cnt;
     hdr.crc32 = 0U;

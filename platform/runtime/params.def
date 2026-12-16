@@ -30,6 +30,8 @@ PARAM_ENTRY(0x0204U, motor_lq_h, float, PARAM_TYPE_F32, PARAM_PERM_RW_IDLE,
             PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 0.00025f, 0.000005f, 0.1f, "H", "q 轴电感 Lq")
 PARAM_ENTRY(0x0205U, motor_flux_wb, float, PARAM_TYPE_F32, PARAM_PERM_RW_IDLE,
             PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 0.005f, 0.0001f, 0.5f, "Wb", "永磁磁链 Flux")
+PARAM_ENTRY(0x0206U, cogging_comp_gain, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
+            PARAM_FLAG_PERSISTENT, 1.0f, 0.0f, 1.5f, "ratio", "齿槽转矩前馈补偿增益 (0=关闭, 1=全补偿)")
 
 /* ─── 0x03xx 传感融合与广义行程软限位 ─── */
 PARAM_ENTRY(0x0301U, sensor_fusion_mode, uint32_t, PARAM_TYPE_U32, PARAM_PERM_RW_IDLE,

@@ -63,18 +63,26 @@ void MathFast_SinCosQ15(uint16_t angle_q15, float *out_sin, float *out_cos)
     *out_cos = fast_sin_q15((uint16_t)(angle_q15 + 16384U));
 }
 
-uint32_t MathFast_Crc32(const void *data, size_t length)
+#if defined(__clang__)
+__attribute__((minsize, noinline))
+#endif
+uint32_t
+MathFast_Crc32Update(uint32_t crc_state, const void *data, size_t length)
 {
     const uint8_t *bytes = (const uint8_t *)data;
-    uint32_t crc = 0xFFFFFFFFU;
     for (size_t i = 0U; i < length; ++i)
     {
-        crc ^= (uint32_t)bytes[i];
+        crc_state ^= (uint32_t)bytes[i];
         for (uint8_t bit = 0U; bit < 8U; ++bit)
         {
-            uint32_t mask = -(crc & 1U);
-            crc = (crc >> 1U) ^ (0xEDB88320U & mask);
+            uint32_t mask = -(crc_state & 1U);
+            crc_state = (crc_state >> 1U) ^ (0xEDB88320U & mask);
         }
     }
-    return ~crc;
+    return crc_state;
+}
+
+uint32_t MathFast_Crc32(const void *data, size_t length)
+{
+    return ~MathFast_Crc32Update(0xFFFFFFFFU, data, length);
 }

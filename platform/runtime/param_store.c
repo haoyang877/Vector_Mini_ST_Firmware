@@ -92,26 +92,8 @@ static uint32_t compute_user_page_crc(const UserParamPageHeader *hdr, const Para
 {
     UserParamPageHeader zeroed = *hdr;
     zeroed.crc32 = 0U;
-    uint32_t crc = 0xFFFFFFFFU;
-    const uint8_t *p = (const uint8_t *)&zeroed;
-    for (size_t i = 0U; i < sizeof(zeroed); ++i)
-    {
-        crc ^= p[i];
-        for (uint8_t b = 0U; b < 8U; ++b)
-        {
-            crc = (crc >> 1U) ^ (0xEDB88320U & (0U - (crc & 1U)));
-        }
-    }
-    const uint8_t *r = (const uint8_t *)records;
-    size_t r_bytes = (size_t)hdr->record_count * sizeof(ParamKvRecord);
-    for (size_t i = 0U; i < r_bytes; ++i)
-    {
-        crc ^= r[i];
-        for (uint8_t b = 0U; b < 8U; ++b)
-        {
-            crc = (crc >> 1U) ^ (0xEDB88320U & (0U - (crc & 1U)));
-        }
-    }
+    uint32_t crc = MathFast_Crc32Update(0xFFFFFFFFU, &zeroed, sizeof(zeroed));
+    crc = MathFast_Crc32Update(crc, records, (size_t)hdr->record_count * sizeof(ParamKvRecord));
     return ~crc;
 }
 
@@ -223,19 +205,6 @@ static float read_le_f32(const uint8_t *p)
     return v;
 }
 
-static uint32_t crc32_update(uint32_t crc_state, const uint8_t *data, size_t len)
-{
-    for (size_t i = 0U; i < len; ++i)
-    {
-        crc_state ^= data[i];
-        for (uint8_t b = 0U; b < 8U; ++b)
-        {
-            crc_state = (crc_state >> 1U) ^ (0xEDB88320U & (0U - (crc_state & 1U)));
-        }
-    }
-    return crc_state;
-}
-
 /* 只读 XIP 校验并导入现役 schema14 (+OEN1/2/3) 产线标定，0 字节 RAM 拷贝、绝不擦写旧表 */
 static bool try_load_legacy_s14_xip(const uint8_t *base,
                                     uint32_t page_bytes,
@@ -252,8 +221,8 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
         return false;
     }
     uint32_t stored_crc = read_le_u32(base + LEGACY_S14_OFF_CRC32);
-    uint32_t crc = crc32_update(0xFFFFFFFFU, base, LEGACY_S14_OFF_CRC32);
-    crc = crc32_update(
+    uint32_t crc = MathFast_Crc32Update(0xFFFFFFFFU, base, LEGACY_S14_OFF_CRC32);
+    crc = MathFast_Crc32Update(
         crc, base + LEGACY_S14_OFF_CRC32 + 4U, LEGACY_S14_BASE_BYTES - (LEGACY_S14_OFF_CRC32 + 4U));
     if (~crc != stored_crc)
     {
@@ -332,7 +301,7 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
         }
         if (crc_off != 0U && read_le_u32(oen + LEGACY_OEN_OFF_MOTOR_CRC) == stored_crc)
         {
-            uint32_t oen_crc = ~crc32_update(0xFFFFFFFFU, oen, crc_off);
+            uint32_t oen_crc = MathFast_Crc32(oen, crc_off);
             if (oen_crc == read_le_u32(oen + crc_off))
             {
                 float gear = read_le_f32(oen + LEGACY_OEN_OFF_GEAR);
@@ -412,8 +381,9 @@ static bool load_factory_calib_xip(uint8_t axis,
         }
         return legacy_ok;
     }
-    size_t lut_bytes =
-        ((size_t)hdr.rotor_lut_count + (size_t)hdr.output_lut_count) * sizeof(int16_t);
+    size_t lut_bytes = ((size_t)hdr.rotor_lut_count + (size_t)hdr.output_lut_count +
+                        (size_t)hdr.cogging_lut_count) *
+                       sizeof(int16_t);
     size_t total_bytes = sizeof(FactoryCalibBlobHeader) + lut_bytes;
     if (total_bytes > layout->factory_page_bytes)
     {
@@ -422,25 +392,9 @@ static bool load_factory_calib_xip(uint8_t axis,
 
     FactoryCalibBlobHeader zeroed = hdr;
     zeroed.crc32 = 0U;
-    uint32_t crc = 0xFFFFFFFFU;
-    const uint8_t *p = (const uint8_t *)&zeroed;
-    for (size_t i = 0U; i < sizeof(zeroed); ++i)
-    {
-        crc ^= p[i];
-        for (uint8_t b = 0U; b < 8U; ++b)
-        {
-            crc = (crc >> 1U) ^ (0xEDB88320U & (0U - (crc & 1U)));
-        }
-    }
     const uint8_t *lut_raw = base + sizeof(FactoryCalibBlobHeader);
-    for (size_t i = 0U; i < lut_bytes; ++i)
-    {
-        crc ^= lut_raw[i];
-        for (uint8_t b = 0U; b < 8U; ++b)
-        {
-            crc = (crc >> 1U) ^ (0xEDB88320U & (0U - (crc & 1U)));
-        }
-    }
+    uint32_t crc = MathFast_Crc32Update(0xFFFFFFFFU, &zeroed, sizeof(zeroed));
+    crc = MathFast_Crc32Update(crc, lut_raw, lut_bytes);
     if (~crc != hdr.crc32)
     {
         return false;
@@ -459,6 +413,13 @@ static bool load_factory_calib_xip(uint8_t axis,
     out_calib->output_lut_q15_xip =
         hdr.output_lut_count > 0U
             ? (const int16_t *)(lut_raw + (size_t)hdr.rotor_lut_count * sizeof(int16_t))
+            : NULL;
+    out_calib->cogging_lut_size = hdr.cogging_lut_count;
+    out_calib->cogging_lut_ma_xip =
+        hdr.cogging_lut_count > 0U
+            ? (const int16_t *)(lut_raw +
+                                ((size_t)hdr.rotor_lut_count + (size_t)hdr.output_lut_count) *
+                                    sizeof(int16_t))
             : NULL;
     out_calib->dual_phase_offset_rad = hdr.dual_phase_offset_rad;
     out_calib->joint_zero_rad = hdr.joint_zero_rad;
@@ -582,6 +543,7 @@ PlatformStatus ParamStore_ExportModels(const ParamStoreContext *store,
     out_cfg->tuning.mit_kd_max = r->mit_kd_max;
     out_cfg->tuning.mit_effort_max = r->mit_effort_max;
     out_cfg->tuning.observer_gamma = r->observer_gamma;
+    out_cfg->tuning.cogging_comp_gain = r->cogging_comp_gain;
     out_cfg->tuning.sensorless_align_current_a = fminf(2.0f, r->current_limit_a);
     out_cfg->tuning.sensorless_open_current_a = fminf(1.5f, r->current_limit_a);
     out_cfg->tuning.sensorless_handoff_speed_rad_s = 12.0f;

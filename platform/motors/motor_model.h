@@ -47,6 +47,7 @@ typedef struct
     float mit_kd_max;
     float mit_effort_max;
     float observer_gamma;
+    float cogging_comp_gain; /* 齿槽转矩前馈补偿增益（0=关闭，1=全补偿） */
     float sensorless_align_current_a;
     float sensorless_open_current_a;
     float sensorless_handoff_speed_rad_s;

@@ -25,6 +25,7 @@ typedef enum
     COMM_TASK_CALIB_DUAL_OUTPUT, /* 输出轴传感与转子编联合对准 */
     COMM_TASK_SET_JOINT_ZERO,    /* 置当前位置为机械零位 */
     COMM_TASK_FACTORY_HW_CHECK,  /* 可选产线点检（默认进独立产测镜像） */
+    COMM_TASK_CALIB_COGGING,     /* 正反双圈慢速闭环标定 512 点齿槽转矩前馈表 */
 } CommissioningTaskId;
 
 typedef enum
@@ -39,6 +40,7 @@ typedef enum
 #define COMM_ROTOR_BINS 256U
 #define COMM_LUT_OUTPUT_LEN 1024U
 #define COMM_DUAL_SAMPLES 512U
+#define COMM_COGGING_BINS 512U
 
 typedef struct
 {
@@ -65,6 +67,14 @@ typedef union
         DualCalibSample samples[COMM_DUAL_SAMPLES]; /* [0..4095] */
         int16_t lut_out[COMM_LUT_OUTPUT_LEN];       /* [4096..6143] */
     } dual_ws;
+    struct
+    {
+        int32_t fwd_sum[COMM_COGGING_BINS]; /* [0..2047] */
+        int32_t rev_sum[COMM_COGGING_BINS]; /* [2048..4095] */
+        uint8_t fwd_cnt[COMM_COGGING_BINS]; /* [4096..4607] */
+        uint8_t rev_cnt[COMM_COGGING_BINS]; /* [4608..5119] */
+        int16_t lut_out[COMM_COGGING_BINS]; /* [5120..6143] 供 Page A 无重叠拼装 */
+    } cog_ws;
     uint8_t raw_bytes[6144];
 } ServiceScratch;
 
@@ -110,6 +120,9 @@ typedef struct
     int8_t output_direction;
     const int16_t *output_lut_ptr;
     uint16_t output_lut_count;
+    bool has_cogging_lut;
+    const int16_t *cogging_lut_ptr;
+    uint16_t cogging_lut_count;
 } CommissioningResult;
 
 typedef struct
@@ -151,6 +164,10 @@ typedef struct
     float load_prev_vel;
     float load_acc_num; /* sum(tau_net * alpha) */
     float load_acc_den; /* sum(alpha^2) */
+
+    /* 齿槽标定极点配置增益（启动时算一次，避免 20 kHz ISR 内调用 sqrtf） */
+    float cog_kp_i;
+    float cog_kd_i;
 
     MotorConfig cfg_copy;
     LoadModel load_copy;

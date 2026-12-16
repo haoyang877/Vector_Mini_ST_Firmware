@@ -83,7 +83,8 @@ typedef struct
     float dual_phase_offset_rad;
     float joint_zero_rad;
     int8_t output_direction;
-    uint8_t reserved[3];
+    uint8_t reserved;
+    uint16_t cogging_lut_count; /* 0 或 512，兼容旧 v1 头（原 reserved[1..2] 恒为 0） */
     uint16_t rotor_lut_count;
     uint16_t output_lut_count;
     uint32_t crc32;
@@ -107,6 +108,7 @@ typedef struct
     float motor_ld_h;
     float motor_lq_h;
     float motor_flux_wb;
+    float cogging_comp_gain;
 
     /* 0x03xx 传感融合与广义行程软限位 */
     uint32_t sensor_fusion_mode;

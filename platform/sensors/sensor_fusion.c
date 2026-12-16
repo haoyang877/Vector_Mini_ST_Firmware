@@ -111,6 +111,19 @@ static uint16_t parse_spi_abs_raw(const SpiAbsChipProfile *profile,
     return (uint16_t)(code << (16U - profile->angle_bits));
 }
 
+/* 统一 XIP 分段线性插值（供转子表、霍尔表与齿槽前馈表共用，0 B RAM） */
+static int32_t lut_interp_i16(const int16_t *lut, uint32_t lut_n, uint16_t angle_q15)
+{
+    uint32_t scaled = (uint32_t)angle_q15 * lut_n;
+    uint32_t idx0 = scaled >> 16U;
+    uint32_t frac = scaled & 0xFFFFU;
+    uint32_t idx1 = ((lut_n & (lut_n - 1U)) == 0U) ? ((idx0 + 1U) & (lut_n - 1U))
+                                                   : ((idx0 + 1U) % lut_n);
+    int32_t c0 = lut[idx0];
+    int32_t c1 = lut[idx1];
+    return c0 + (((c1 - c0) * (int32_t)frac) >> 16U);
+}
+
 static bool compute_linear_hall_angle(const SensorCalibView *calib,
                                       uint16_t sin_raw,
                                       uint16_t cos_raw,
@@ -137,15 +150,8 @@ static bool compute_linear_hall_angle(const SensorCalibView *calib,
     float angle = MathFast_Wrap2Pi(raw_rad);
     if (calib->output_lut_q15_xip != NULL && calib->output_lut_size >= 64U)
     {
-        uint32_t lut_n = calib->output_lut_size;
         uint16_t q15 = (uint16_t)(angle * PLAT_RAD_TO_Q15);
-        uint32_t scaled = (uint32_t)q15 * lut_n;
-        uint32_t idx0 = scaled >> 16U;
-        uint32_t frac = scaled & 0xFFFFU;
-        uint32_t idx1 = (idx0 + 1U) % lut_n;
-        int32_t c0 = calib->output_lut_q15_xip[idx0];
-        int32_t c1 = calib->output_lut_q15_xip[idx1];
-        int32_t corr = c0 + (((c1 - c0) * (int32_t)frac) >> 16U);
+        int32_t corr = lut_interp_i16(calib->output_lut_q15_xip, calib->output_lut_size, q15);
         q15 = (uint16_t)((int32_t)q15 + corr);
         angle = (float)q15 * PLAT_Q15_TO_RAD;
     }
@@ -160,17 +166,22 @@ uint16_t SensorFusion_LinearizeQ15(const SensorCalibView *calib, uint16_t direct
     {
         return directed_q15;
     }
-    /* 分段线性插值直接 XIP 读取 Flash 表（0 字节 RAM） */
-    uint32_t lut_n = calib->lut_size;
-    uint32_t scaled = (uint32_t)directed_q15 * lut_n;
-    uint32_t idx0 = scaled >> 16U;
-    uint32_t frac = scaled & 0xFFFFU;
-    uint32_t idx1 = (idx0 + 1U) % lut_n;
-    int32_t c0 = calib->rotor_lut_q15_xip[idx0];
-    int32_t c1 = calib->rotor_lut_q15_xip[idx1];
-    int32_t corr = c0 + (((c1 - c0) * (int32_t)frac) >> 16U);
+    int32_t corr = lut_interp_i16(calib->rotor_lut_q15_xip, calib->lut_size, directed_q15);
     /* 与现役 Encoder_Linearize 一致：表项为测得误差，线性化角 = 方向校正原码 - 插值误差 */
     return (uint16_t)((int32_t)directed_q15 - corr);
+}
+
+float SensorFusion_EvalCoggingCurrentA(const SensorCalibView *calib,
+                                       uint16_t rotor_mech_q15,
+                                       float comp_gain)
+{
+    if (calib == NULL || calib->cogging_lut_ma_xip == NULL || calib->cogging_lut_size < 64U ||
+        (calib->calib_flags & SENSOR_CALIB_FLAG_COGGING_LUT) == 0U || comp_gain <= 0.0f)
+    {
+        return 0.0f;
+    }
+    int32_t ma = lut_interp_i16(calib->cogging_lut_ma_xip, calib->cogging_lut_size, rotor_mech_q15);
+    return ((float)ma * 0.001f) * comp_gain;
 }
 
 void SensorFusion_Init(SensorFusionContext *ctx,
@@ -321,6 +332,7 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
             (uint16_t)(((uint32_t)lin_q15 * (uint32_t)ctx->pole_pairs) - ctx->calib.elec_zero_q15);
 
         out_fb->elec_angle_q15 = elec_q15;
+        out_fb->rotor_mech_q15 = lin_q15;
         out_fb->rotor_pos_rad = rotor_pos_rad;
         out_fb->rotor_vel_rad_s = ctx->pll_vel_rad_s;
         out_fb->elec_vel_rad_s = ctx->pll_vel_rad_s * (float)ctx->pole_pairs;

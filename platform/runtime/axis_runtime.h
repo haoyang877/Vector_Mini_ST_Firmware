@@ -117,7 +117,9 @@ typedef struct AxisRuntime
     ControlMode active_mode;
     AxisCommand active_target;
     float last_expected_effort;
-    uint8_t pending_comm_save; /* 0=无 1=写PageB 2=写PageA */
+    float factory_joint_zero_rad; /* Page A 原始机械零位，用于与 Page B 用户偏置正交叠加 */
+    uint8_t pending_comm_save;    /* 0=无 1=辨识写PageB 2=标定后处理并写PageA 3=置零写PageB */
+    volatile uint32_t pending_comm_fault;
     bool bootload_requested;
     uint32_t bootload_arg;
 

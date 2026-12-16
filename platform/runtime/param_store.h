@@ -114,6 +114,7 @@ typedef struct
     uint32_t pos_limit_enabled;
     float pos_min;
     float pos_max;
+    float joint_zero_offset_rad;
 
     /* 0x04xx 控制环整定 */
     float current_bandwidth_hz;

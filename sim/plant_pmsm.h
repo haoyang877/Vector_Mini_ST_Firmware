@@ -45,6 +45,10 @@ typedef struct
     bool inject_spi_crc_err;
     uint16_t elec_zero_offset_q15;
     float dual_phase_offset_rad;
+    bool rotor_invert_dir;
+    float rotor_nonlinear_amp_rad;
+    bool hall_invert_polarity;
+    float hall_nonlinear_amp_rad;
 } SimAxisPlant;
 
 void SimMcu_ResetAll(void);

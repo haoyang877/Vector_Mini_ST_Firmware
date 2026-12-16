@@ -822,6 +822,123 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     puts("[PASS] Test 9: Legacy schema14 + OEN3 zero-RAM XIP import + Page B coexistence");
 }
 
+static void test_10_full_angle_calibration_and_zero_persistence(void)
+{
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 7U;
+    p->gear_ratio = 10.0f;
+    p->elec_zero_offset_q15 = 12345U;
+    p->dual_phase_offset_rad = 1.85f;
+    p->rotor_invert_dir = true;
+    p->rotor_nonlinear_amp_rad = 0.025f;
+    p->hall_invert_polarity = true;
+    p->hall_nonlinear_amp_rad = 0.060f;
+    p->inertia_kg_m2 = 0.0005f;
+    p->damping_nm_s_per_rad = 0.002f;
+    p->coulomb_friction_nm = 0.02f;
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_LINEAR_HALL,
+        .default_fusion_mode = FUSION_MODE_DUAL_MULTITURN,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0602U, PARAM_TYPE_F32, f32_to_bits(10.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0301U, PARAM_TYPE_U32, (uint32_t)FUSION_MODE_DUAL_MULTITURN) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0406U, PARAM_TYPE_F32, f32_to_bits(1.2f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0407U, PARAM_TYPE_F32, f32_to_bits(12.0f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+    assert(Axis_SaveUserParams(&axis) == PLAT_OK);
+
+    /* 1. 从空白 Page A 运行转子编码器全量标定 (CALIB_ROTOR_LUT: 判向 + 电零位 + 1024 点 LUT) */
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_START_COMMISSIONING;
+    cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_CALIB_ROTOR_LUT;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 95000U);
+
+    AxisTelemetry tel;
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
+    assert(axis.fusion.calib.direction == -1);
+    assert((axis.fusion.calib.calib_flags &
+            (SENSOR_CALIB_FLAG_ELEC_ZERO | SENSOR_CALIB_FLAG_ROTOR_LUT)) ==
+           (SENSOR_CALIB_FLAG_ELEC_ZERO | SENSOR_CALIB_FLAG_ROTOR_LUT));
+    assert(axis.fusion.calib.lut_size == 1024U && axis.fusion.calib.rotor_lut_q15_xip != NULL);
+    int16_t ez_err = (int16_t)(axis.fusion.calib.elec_zero_q15 - 12345U);
+    printf("  Calib Rotor LUT: dir=%d, ez=%u (true 12345, err=%d Q15), lut[128]=%d\n",
+           axis.fusion.calib.direction,
+           axis.fusion.calib.elec_zero_q15,
+           ez_err,
+           axis.fusion.calib.rotor_lut_q15_xip[128]);
+    assert(ez_err > -600 && ez_err < 600);
+    /* 二次谐波 0.025 rad * 65536 / 2pi ≈ +261 Q15 应准确被 1024 点表捕获 */
+    assert(axis.fusion.calib.rotor_lut_q15_xip[128] > 180 &&
+           axis.fusion.calib.rotor_lut_q15_xip[128] < 340);
+
+    /* 2. 运行双编联合标定 (CALIB_DUAL_OUTPUT: 霍尔幅值/极性 + 1024 点霍尔 LUT + 双编相位，且保留转子表) */
+    cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_CALIB_DUAL_OUTPUT;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 100000U);
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
+    assert((axis.fusion.calib.calib_flags & SENSOR_CALIB_FLAG_DUAL_ALIGNED) != 0U);
+    assert((axis.fusion.calib.calib_flags & SENSOR_CALIB_FLAG_HALL_INVERTED) != 0U);
+    assert((axis.fusion.calib.calib_flags & SENSOR_CALIB_FLAG_ROTOR_LUT) != 0U);
+    assert(axis.fusion.calib.rotor_lut_q15_xip != NULL &&
+           axis.fusion.calib.output_lut_q15_xip != NULL);
+    assert(fabsf(axis.fusion.calib.hall_sin_amp - 1200.0f) < 25.0f);
+    /* 物理电机编码器相对物理转子偏移 +ez/pp，故双编真相位差 = dual_phase_offset + ez/pp */
+    float expected_phase = MathFast_Wrap2Pi(1.85f + (12345.0f / 7.0f) * PLAT_Q15_TO_RAD);
+    float phase_err = fabsf(MathFast_WrapPi(axis.fusion.calib.dual_phase_offset_rad - expected_phase));
+    printf("  Calib Dual Output: hall_inv=%d, amp=%.1f, phase=%.4f (true %.4f, err=%.4f rad), "
+           "out_lut[128]=%d\n",
+           (axis.fusion.calib.calib_flags & SENSOR_CALIB_FLAG_HALL_INVERTED) != 0U,
+           axis.fusion.calib.hall_sin_amp,
+           axis.fusion.calib.dual_phase_offset_rad,
+           expected_phase,
+           phase_err,
+           axis.fusion.calib.output_lut_q15_xip[128]);
+    assert(phase_err < 0.02f);
+    assert(axis.fusion.calib.output_lut_q15_xip[128] > 580 &&
+           axis.fusion.calib.output_lut_q15_xip[128] < 670);
+
+    /* 3. 在任意多圈角位置置机械零位 (SET_JOINT_ZERO=7) 并模拟彻底掉电冷重启，验证零位持久化 */
+    p->rotor_angle_rad = 10.0f * 2.34f + 1.85f; /* 输出轴真角 2.34 rad */
+    static AxisRuntime reboot1;
+    assert(Axis_Init(&reboot1, &opt) == PLAT_OK);
+    run_sim_ticks(&reboot1, 1U, 100U);
+    Axis_ReadTelemetry(&reboot1, &tel);
+    assert(fabsf(tel.joint_pos_rad - 2.34f) < 0.02f);
+
+    cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_SET_JOINT_ZERO;
+    assert(Axis_PostCommand(&reboot1, &cmd));
+    run_sim_ticks(&reboot1, 1U, 50U);
+    Axis_ReadTelemetry(&reboot1, &tel);
+    assert(fabsf(tel.joint_pos_rad) < 0.005f);
+
+    /* 再次冷重启：验证 Page A (双 1024 LUT) + Page B (joint_zero_offset_rad) 联立生效 */
+    static AxisRuntime reboot2;
+    assert(Axis_Init(&reboot2, &opt) == PLAT_OK);
+    run_sim_ticks(&reboot2, 1U, 100U);
+    Axis_ReadTelemetry(&reboot2, &tel);
+    printf("  Post-Reboot Persistent Zero: pos=%.4f rad (expected 0.0000), health=0x%02X\n",
+           tel.joint_pos_rad,
+           tel.sensor_health);
+    assert(fabsf(tel.joint_pos_rad) < 0.01f);
+    assert((tel.sensor_health & (SENSOR_HEALTH_ROTOR_ONLINE | SENSOR_HEALTH_OUTPUT_ONLINE |
+                                 SENSOR_HEALTH_MULTITURN_READY | SENSOR_HEALTH_ZERO_SET)) == 0x0FU);
+    puts("[PASS] Test 10: Complete Angle Calibration (Rotor LUT + Dual-Output LUT + Persistent Zero)");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -834,6 +951,7 @@ int main(void)
     test_7_dob_disturbance_collision_and_stall();
     test_8_auto_identify_load_dynamics();
     test_9_legacy_schema14_oen3_xip_compat();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (9/9)");
+    test_10_full_angle_calibration_and_zero_persistence();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (10/10)");
     return 0;
 }

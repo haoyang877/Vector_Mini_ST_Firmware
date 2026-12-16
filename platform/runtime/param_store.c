@@ -717,6 +717,13 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
         }
     }
 
+    if (fabsf(store->ram.joint_zero_offset_rad) > 1e-6f)
+    {
+        out_calib->joint_zero_rad =
+            MathFast_Wrap2Pi(out_calib->joint_zero_rad + store->ram.joint_zero_offset_rad);
+        out_calib->calib_flags |= SENSOR_CALIB_FLAG_JOINT_ZERO;
+    }
+
     return ParamStore_ExportModels(store, board, out_cfg, out_load);
 }
 

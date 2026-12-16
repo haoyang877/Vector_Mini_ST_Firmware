@@ -36,16 +36,39 @@ typedef enum
     COMM_STEP_FAILED,
 } CommissioningStepStatus;
 
-/* 标定/自辨识/保存共用暂存区（仅 OFF/CALIBRATE 态独占借用） */
+#define COMM_ROTOR_BINS 256U
+#define COMM_LUT_OUTPUT_LEN 1024U
+#define COMM_DUAL_SAMPLES 512U
+
+typedef struct
+{
+    int32_t motor_rel_q15;
+    uint16_t sin_raw;
+    uint16_t cos_raw;
+} DualCalibSample;
+
+/* 标定/自辨识/保存共用暂存区（仅 OFF/CALIBRATE 态独占借用，0 额外常驻 RAM） */
 typedef union
 {
     struct
     {
-        int32_t error_sum[1024];
-        int16_t candidate[1024];
-    } rotor_lut_ws;
+        int32_t fwd_sum[COMM_ROTOR_BINS];
+        uint16_t fwd_cnt[COMM_ROTOR_BINS];
+        int32_t rev_sum[COMM_ROTOR_BINS];
+        uint16_t rev_cnt[COMM_ROTOR_BINS];
+        int16_t lut_coarse[COMM_ROTOR_BINS];
+        int16_t reserved_pad[256];
+        int16_t lut_out[COMM_LUT_OUTPUT_LEN]; /* 固定尾段 [4096..6143]，供 Page A 原地拼装 */
+    } rotor_ws;
+    struct
+    {
+        DualCalibSample samples[COMM_DUAL_SAMPLES]; /* [0..4095] */
+        int16_t lut_out[COMM_LUT_OUTPUT_LEN];       /* [4096..6143] */
+    } dual_ws;
     uint8_t raw_bytes[6144];
 } ServiceScratch;
+
+typedef char service_scratch_size_check[(sizeof(ServiceScratch) == 6144U) ? 1 : -1];
 
 typedef struct
 {
@@ -77,11 +100,22 @@ typedef struct
     bool has_rotor_lut;
     const int16_t *rotor_lut_ptr;
     uint16_t rotor_lut_count;
+    bool has_dual_output;
+    float hall_sin_offset;
+    float hall_cos_offset;
+    float hall_sin_amp;
+    float hall_cos_amp;
+    bool hall_inverted;
+    float dual_phase_offset_rad;
+    int8_t output_direction;
+    const int16_t *output_lut_ptr;
+    uint16_t output_lut_count;
 } CommissioningResult;
 
 typedef struct
 {
     CommissioningTaskId active_task;
+    CommissioningTaskId completed_task;
     ServiceScratch *scratch;
     uint8_t stage;
     uint8_t progress_pct;
@@ -99,6 +133,21 @@ typedef struct
     uint32_t sample_count;
     int64_t angle_sum_q15;
     uint16_t angle_anchor_q15;
+    uint16_t prev_raw_q15;
+    int8_t detected_dir;
+
+    /* 双编输出轴联合标定采样状态 */
+    float dual_start_rotor_rad;
+    uint16_t dual_start_rotor_q15;
+    uint16_t dual_sin_min;
+    uint16_t dual_sin_max;
+    uint16_t dual_cos_min;
+    uint16_t dual_cos_max;
+    uint32_t dual_sin_sum;
+    uint32_t dual_cos_sum;
+    int64_t dual_motor_sum;
+    uint32_t dual_bucket_cnt;
+    uint16_t dual_sample_idx;
 
     /* ID_LOAD 专用状态（恒速正反转 + 正弦加速回归） */
     float load_vel_integral;
@@ -112,12 +161,38 @@ typedef struct
     CommissioningResult result;
 } CommissioningRunner;
 
+/**
+ * @brief 启动一项离线自辨识或传感器标定任务。
+ * @param runner 任务运行器实例。
+ * @param task_id 任务类型编号。
+ * @param scratch 6 KiB 共用暂存区指针。
+ * @param cfg 当前只读电机配置快照。
+ * @param load 当前只读负载模型快照。
+ * @return PLAT_OK 或错误码。
+ * @note 仅在 OFF 态由 Control 域调用。
+ */
 PlatformStatus Commissioning_Start(CommissioningRunner *runner,
                                    CommissioningTaskId task_id,
                                    ServiceScratch *scratch,
                                    const MotorConfig *cfg,
                                    const LoadModel *load); /* [CTRL_ISR] */
 
+/**
+ * @brief 20 kHz 快环推进标定激励与原始数据采集（保持 O(1) 有界耗时）。
+ * @param runner 任务运行器实例。
+ * @param dt_s 快环周期（秒）。
+ * @param ia_a A 相电流（A）。
+ * @param ib_a B 相电流（A）。
+ * @param ic_a C 相电流（A）。
+ * @param iq_a q 轴电流（A）。
+ * @param vbus_v 母线电压（V）。
+ * @param rotor_raw 转子传感器原码。
+ * @param output_raw 输出传感器原码。
+ * @param fb 当前融合反馈。
+ * @param out_drive 输出 3 原语驱动请求。
+ * @param out_fault_bit 失败时输出故障位。
+ * @return 单拍执行状态。
+ */
 CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
                                                float dt_s,
                                                float ia_a,
@@ -131,8 +206,25 @@ CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
                                                CommissioningDriveRequest *out_drive,
                                                uint32_t *out_fault_bit); /* [FAST_ISR] */
 
+/**
+ * @brief 在关波后的 Service 主循环完成标定后处理（LUT 拟合、平滑与相位解算）。
+ * @param runner 已完成采样的任务运行器实例。
+ * @return true 表示结果合法可落盘，false 表示数据异常拒绝覆盖 Flash。
+ * @note 仅在 PWM 确认关断后由 Service 域调用，绝不占用 20 kHz ISR 预算。
+ */
+bool Commissioning_Finalize(CommissioningRunner *runner); /* [SERVICE] */
+
+/**
+ * @brief 取消当前标定任务并释放暂存区借用。
+ * @param runner 任务运行器实例。
+ */
 void Commissioning_Cancel(CommissioningRunner *runner); /* [CTRL_ISR] */
 
+/**
+ * @brief 只读获取标定/辨识结果视图。
+ * @param runner 任务运行器实例。
+ * @return 结果结构只读指针。
+ */
 const CommissioningResult *
 Commissioning_GetResult(const CommissioningRunner *runner); /* [SERVICE] */
 

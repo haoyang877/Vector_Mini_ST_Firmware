@@ -129,7 +129,7 @@ static void transition_state(AxisRuntime *axis, AxisState next_state, const Axis
         return;
     }
 
-    if (axis->state == AXIS_STATE_CALIBRATE)
+    if (axis->state == AXIS_STATE_CALIBRATE && axis->pending_comm_save == 0U)
     {
 #if CFG_ENABLE_COMMISSIONING
         Commissioning_Cancel(&axis->commissioning);
@@ -205,6 +205,8 @@ PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
                                                  &axis->active_cfg,
                                                  &axis->active_load,
                                                  &calib);
+    axis->factory_joint_zero_rad =
+        MathFast_Wrap2Pi(calib.joint_zero_rad - axis->param_store.ram.joint_zero_offset_rad);
     axis->staged_cfg = axis->active_cfg;
     axis->staged_load = axis->active_load;
 
@@ -504,6 +506,11 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
                                            now_ms,
                                            &derate_ratio);
     slow_faults |= load_faults;
+    if (axis->pending_comm_fault != FAULT_BIT_NONE)
+    {
+        slow_faults |= axis->pending_comm_fault;
+        axis->pending_comm_fault = FAULT_BIT_NONE;
+    }
     if (gate_fault != 0U)
     {
         slow_faults |= FAULT_BIT_GATE_DRIVER;
@@ -598,13 +605,21 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
             {
                 if (cmd.payload.commissioning.task_id == (uint8_t)COMM_TASK_SET_JOINT_ZERO)
                 {
+                    float new_off = MathFast_Wrap2Pi(
+                        axis->param_store.ram.joint_zero_offset_rad + fb.joint_pos_rad);
+                    uint32_t primask = Mcu_CriticalEnter();
+                    axis->param_store.ram.joint_zero_offset_rad = new_off;
+                    axis->fusion.calib.joint_zero_rad =
+                        MathFast_Wrap2Pi(axis->factory_joint_zero_rad + new_off);
+                    axis->fusion.calib.calib_flags |= SENSOR_CALIB_FLAG_JOINT_ZERO;
                     axis->fusion.joint_anchor_rad = 0.0f;
                     axis->fusion.joint_anchor_rotor_q15 = axis->fusion.rotor_accum_q15;
                     axis->fusion.multiturn_locked = true;
-                    axis->fusion.calib.calib_flags |= SENSOR_CALIB_FLAG_JOINT_ZERO;
+                    Mcu_CriticalExit(primask);
                     fb.joint_pos_rad = 0.0f;
                     fb.health_flags |= SENSOR_HEALTH_ZERO_SET | SENSOR_HEALTH_MULTITURN_READY;
                     MotionCtrl_Reset(&axis->motion, 0.0f, fb.joint_vel_rad_s);
+                    axis->pending_comm_save = 3U; /* 持久化至 Page B，不擦写 Page A 出厂标定 */
                 }
                 else if (Commissioning_Start(&axis->commissioning,
                                              (CommissioningTaskId)cmd.payload.commissioning.task_id,
@@ -706,6 +721,141 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
     axis->telemetry_idx = next_t;
 }
 
+#if CFG_ENABLE_COMMISSIONING
+/* 合并已有 Page A 字段与新标定结果，在 ServiceScratch 原地拼装 0 额外 RAM 并写入 Flash */
+static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResult *res)
+{
+    if (axis == NULL || res == NULL)
+    {
+        return false;
+    }
+    const SensorCalibView prev = axis->fusion.calib;
+    FactoryCalibBlobHeader hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic = FACTORY_CALIB_MAGIC;
+    hdr.version = FACTORY_CALIB_VERSION;
+    hdr.elec_zero_q15 = prev.elec_zero_q15;
+    hdr.rotor_direction = prev.direction == -1 ? -1 : 1;
+    hdr.calib_flags = prev.calib_flags;
+    hdr.hall_sin_offset = prev.hall_sin_offset;
+    hdr.hall_cos_offset = prev.hall_cos_offset;
+    hdr.hall_sin_amp = prev.hall_sin_amp > 1e-3f ? prev.hall_sin_amp : 1.0f;
+    hdr.hall_cos_amp = prev.hall_cos_amp > 1e-3f ? prev.hall_cos_amp : 1.0f;
+    hdr.dual_phase_offset_rad = prev.dual_phase_offset_rad;
+    hdr.joint_zero_rad = axis->factory_joint_zero_rad;
+    hdr.output_direction = prev.output_direction == -1 ? -1 : 1;
+
+    if (res->has_elec_zero)
+    {
+        int8_t new_dir = res->rotor_direction == -1 ? -1 : 1;
+        if (!res->has_rotor_lut && new_dir != hdr.rotor_direction)
+        {
+            hdr.calib_flags &= (uint8_t)~SENSOR_CALIB_FLAG_ROTOR_LUT;
+        }
+        hdr.elec_zero_q15 = res->elec_zero_q15;
+        hdr.rotor_direction = new_dir;
+        hdr.calib_flags |= SENSOR_CALIB_FLAG_ELEC_ZERO;
+    }
+    if (res->has_rotor_lut)
+    {
+        hdr.calib_flags |= SENSOR_CALIB_FLAG_ROTOR_LUT;
+    }
+    if (res->has_dual_output)
+    {
+        hdr.hall_sin_offset = res->hall_sin_offset;
+        hdr.hall_cos_offset = res->hall_cos_offset;
+        hdr.hall_sin_amp = res->hall_sin_amp;
+        hdr.hall_cos_amp = res->hall_cos_amp;
+        hdr.dual_phase_offset_rad = res->dual_phase_offset_rad;
+        hdr.output_direction = res->output_direction == -1 ? -1 : 1;
+        hdr.calib_flags |= SENSOR_CALIB_FLAG_DUAL_ALIGNED;
+        if (res->hall_inverted)
+        {
+            hdr.calib_flags |= SENSOR_CALIB_FLAG_HALL_INVERTED;
+        }
+        else
+        {
+            hdr.calib_flags &= (uint8_t)~SENSOR_CALIB_FLAG_HALL_INVERTED;
+        }
+    }
+
+    uint16_t rotor_cnt =
+        res->has_rotor_lut
+            ? res->rotor_lut_count
+            : (((hdr.calib_flags & SENSOR_CALIB_FLAG_ROTOR_LUT) != 0U &&
+                prev.rotor_lut_q15_xip != NULL)
+                   ? prev.lut_size
+                   : 0U);
+    uint16_t out_cnt =
+        res->has_dual_output
+            ? res->output_lut_count
+            : (prev.output_lut_q15_xip != NULL ? prev.output_lut_size : 0U);
+
+    size_t rotor_bytes = (size_t)rotor_cnt * sizeof(int16_t);
+    size_t out_bytes = (size_t)out_cnt * sizeof(int16_t);
+    size_t total_bytes = sizeof(FactoryCalibBlobHeader) + rotor_bytes + out_bytes;
+    if (total_bytes > sizeof(axis->scratch.raw_bytes))
+    {
+        return false;
+    }
+
+    uint8_t *buf = axis->scratch.raw_bytes;
+    const int16_t *rotor_src = res->has_rotor_lut ? res->rotor_lut_ptr : prev.rotor_lut_q15_xip;
+    const int16_t *out_src = res->has_dual_output ? res->output_lut_ptr : prev.output_lut_q15_xip;
+    if (rotor_bytes > 0U && rotor_src != NULL)
+    {
+        /* 56 + 2048 = 2104 < 4096，无论来源在 Flash 还是 scratch[4096] 均零重叠 */
+        memcpy(buf + sizeof(hdr), rotor_src, rotor_bytes);
+    }
+    if (out_bytes > 0U && out_src != NULL)
+    {
+        /* dst 严格 <= src，正向逐字节搬运零重叠，避免引入 memmove 库函数 */
+        uint8_t *dst = buf + sizeof(hdr) + rotor_bytes;
+        const uint8_t *src = (const uint8_t *)out_src;
+        for (size_t i = 0U; i < out_bytes; ++i)
+        {
+            dst[i] = src[i];
+        }
+    }
+
+    hdr.rotor_lut_count = rotor_cnt;
+    hdr.output_lut_count = out_cnt;
+    hdr.crc32 = 0U;
+    memcpy(buf, &hdr, sizeof(hdr));
+    hdr.crc32 = MathFast_Crc32(buf, total_bytes);
+    memcpy(buf, &hdr, sizeof(hdr));
+
+    SensorCalibView new_calib;
+    bool had_user_page = axis->param_store.loaded_from_flash;
+    if (ParamStore_SaveFactoryCalib(
+            &axis->param_store, axis->axis_index, buf, total_bytes, &new_calib) != PLAT_OK)
+    {
+        return false;
+    }
+    if (!had_user_page)
+    {
+        /* 首次将老 schema14 迁移至 5D FCAL 时，同步落盘 Page B 保留节点号与预设 */
+        (void)Axis_SaveUserParams(axis);
+    }
+    uint32_t primask = Mcu_CriticalEnter();
+    axis->factory_joint_zero_rad = new_calib.joint_zero_rad;
+    if (fabsf(axis->param_store.ram.joint_zero_offset_rad) > 1e-6f)
+    {
+        new_calib.joint_zero_rad =
+            MathFast_Wrap2Pi(new_calib.joint_zero_rad + axis->param_store.ram.joint_zero_offset_rad);
+        new_calib.calib_flags |= SENSOR_CALIB_FLAG_JOINT_ZERO;
+    }
+    axis->fusion.calib = new_calib;
+    axis->fusion.multiturn_locked = false;
+    if (res->has_elec_zero || res->has_rotor_lut)
+    {
+        axis->fusion.initialized = false;
+    }
+    Mcu_CriticalExit(primask);
+    return true;
+}
+#endif
+
 void Axis_ServicePoll(AxisRuntime *axis)
 {
     Mcu_WatchdogKick();
@@ -743,26 +893,17 @@ void Axis_ServicePoll(AxisRuntime *axis)
             }
             (void)Axis_SaveUserParams(axis);
         }
-        else if (save_kind == 2U && res->has_elec_zero)
+        else if (save_kind == 2U)
         {
-            FactoryCalibBlobHeader hdr;
-            memset(&hdr, 0, sizeof(hdr));
-            hdr.magic = FACTORY_CALIB_MAGIC;
-            hdr.version = FACTORY_CALIB_VERSION;
-            hdr.elec_zero_q15 = res->elec_zero_q15;
-            hdr.rotor_direction = res->rotor_direction == -1 ? -1 : 1;
-            hdr.calib_flags = SENSOR_CALIB_FLAG_ELEC_ZERO;
-            hdr.hall_sin_amp = 1.0f;
-            hdr.hall_cos_amp = 1.0f;
-            hdr.output_direction = 1;
-            hdr.crc32 = 0U;
-            hdr.crc32 = MathFast_Crc32(&hdr, sizeof(hdr));
-            SensorCalibView new_calib;
-            if (ParamStore_SaveFactoryCalib(
-                    &axis->param_store, axis->axis_index, &hdr, sizeof(hdr), &new_calib) == PLAT_OK)
+            if (!Commissioning_Finalize(&axis->commissioning) ||
+                !save_factory_calib_merged(axis, Commissioning_GetResult(&axis->commissioning)))
             {
-                axis->fusion.calib = new_calib;
+                axis->pending_comm_fault = FAULT_BIT_CALIBRATION_FAIL;
             }
+        }
+        else if (save_kind == 3U)
+        {
+            (void)Axis_SaveUserParams(axis);
         }
     }
 #endif
@@ -887,5 +1028,9 @@ PlatformStatus Axis_RestoreUserDefaults(AxisRuntime *axis)
     axis->staged_load = cand_load;
     Mcu_MemoryBarrier();
     axis->cfg_publish_seq = axis->cfg_publish_seq + 1U;
+    uint32_t primask = Mcu_CriticalEnter();
+    axis->fusion.calib.joint_zero_rad = axis->factory_joint_zero_rad;
+    axis->fusion.multiturn_locked = false;
+    Mcu_CriticalExit(primask);
     return PLAT_OK;
 }

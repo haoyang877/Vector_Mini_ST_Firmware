@@ -440,11 +440,13 @@ void Mcu_AdcReadFast(uint8_t axis, uint16_t raw_out[MCU_ADC_CH_COUNT])
         raw_out[MCU_ADC_TEMP_MOTOR] = clamp_adc(2048.0f + (p->motor_temp_c - 25.0f) / 0.05f);
     }
 
-    /* 模拟输出轴正余弦线性霍尔（由减速比后的真实输出轴角生成） */
+    /* 模拟输出轴正余弦线性霍尔（由减速比后的真实输出轴角 + 可选极性翻转与非线性生成） */
     float output_rad =
         MathFast_Wrap2Pi((p->rotor_angle_rad - p->dual_phase_offset_rad) / p->gear_ratio);
-    raw_out[MCU_ADC_AUX_SIN] = clamp_adc(2048.0f + 1200.0f * sinf(output_rad));
-    raw_out[MCU_ADC_AUX_COS] = clamp_adc(2048.0f + 1200.0f * cosf(output_rad));
+    float hall_distorted = output_rad - p->hall_nonlinear_amp_rad * sinf(2.0f * output_rad);
+    float hall_phase = p->hall_invert_polarity ? -hall_distorted : hall_distorted;
+    raw_out[MCU_ADC_AUX_SIN] = clamp_adc(2048.0f + 1200.0f * sinf(hall_phase));
+    raw_out[MCU_ADC_AUX_COS] = clamp_adc(2048.0f + 1200.0f * cosf(hall_phase));
 }
 
 uint16_t Mcu_AdcReadSlow(uint8_t axis, McuAdcChannel channel)
@@ -471,6 +473,11 @@ bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
     float mech_rad =
         MathFast_Wrap2Pi(p->rotor_angle_rad +
                          ((float)p->elec_zero_offset_q15 * PLAT_Q15_TO_RAD) / (float)p->pole_pairs);
+    mech_rad = MathFast_Wrap2Pi(mech_rad + p->rotor_nonlinear_amp_rad * sinf(2.0f * mech_rad));
+    if (p->rotor_invert_dir)
+    {
+        mech_rad = MathFast_Wrap2Pi(-mech_rad);
+    }
     if (len >= 6U)
     {
         /* 合成真实 MT6835 6 字节 SPI 帧（21-bit 角度 + 状态 + CRC-8 0x07） */

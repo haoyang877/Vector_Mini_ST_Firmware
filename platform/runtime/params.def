@@ -42,6 +42,8 @@ PARAM_ENTRY(0x0304U, pos_min, float, PARAM_TYPE_F32, PARAM_PERM_RW_IDLE,
             PARAM_FLAG_PERSISTENT, -3.1415926f, -1000.0f, 1000.0f, "unit", "广义最小软限位 (rad 或 m)")
 PARAM_ENTRY(0x0305U, pos_max, float, PARAM_TYPE_F32, PARAM_PERM_RW_IDLE,
             PARAM_FLAG_PERSISTENT, 3.1415926f, -1000.0f, 1000.0f, "unit", "广义最大软限位 (rad 或 m)")
+PARAM_ENTRY(0x0306U, joint_zero_offset_rad, float, PARAM_TYPE_F32, PARAM_PERM_RW_IDLE,
+            PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 0.0f, -6.2832f, 6.2832f, "rad", "用户关节机械零位偏置")
 
 /* ─── 0x04xx 控制环整定（多数支持 RW_LIVE 无扰热调） ─── */
 PARAM_ENTRY(0x0401U, current_bandwidth_hz, float, PARAM_TYPE_F32, PARAM_PERM_RW_IDLE,

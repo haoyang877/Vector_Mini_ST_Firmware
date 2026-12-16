@@ -10,6 +10,7 @@
 | 目录 | 职责 |
 | --- | --- |
 | firmware | STM32G4 / AT32F456 共用的单轴电机 APP |
+| platform / products / sim | 5D 正交通用电机驱动平台、声明式产品装配与离线物理仿真（见[5D 平台架构](docs/architecture/motor_platform_v5.md)） |
 | loader | 独立升级和启动产品，不链接进 APP |
 | host_app | 独立主机应用，包含 Rust GUI 候选与 Qt6 CAN FD 工具 |
 | shared | 真实跨产品共享的协议、CRC、镜像、邮箱、身份和目标布局契约 |

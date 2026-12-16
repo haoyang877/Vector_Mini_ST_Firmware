@@ -1,0 +1,114 @@
+# 5D 通用电机驱动平台架构设计（v5）
+
+核对日期：2026-12-16。本页维护 `platform/`、`products/`、`sim/` 与 `tools/v4/` 的当前稳定架构契约。现役 `firmware/` 双板单轴 APP 架构继续由[软件架构](software_architecture.md)独立维护。
+
+## 五维正交边界与依赖
+
+平台以五个相互正交的可替换维度拆分，核心控制与运行时代码零 `#if MCU/BOARD` 条件编译，头文件满足严格无环 DAG：
+
+```mermaid
+flowchart TD
+    PROD[products 产品装配与预设] --> RT[platform/runtime 轴运行时与参数分仓]
+    PROD --> PROTO[platform/protocol 可插拔协议适配]
+    PROD --> MCU[platform/mcu 芯片级 HAL]
+    PROTO --> SVC[DriveService 门面契约]
+    SVC --> RT
+    RT --> KERN[platform/kernel FOC / 运动 / 安全黑匣子]
+    RT --> LOAD[platform/load 负载模型 / Notch / DOB]
+    RT --> SENS[platform/sensors 多传感融合与 XIP LUT]
+    RT --> COMM[platform/commissioning 双级自辨识与标定]
+    RT --> MOT[platform/motors 电机本体模型]
+    RT --> BRD[platform/boards 功率板物理换算]
+    RT --> MCU
+    SENS --> MCU
+    BRD --> MCU
+```
+
+| 维度 / 目录 | 所有者与职责 | 不拥有的职责 |
+| --- | --- | --- |
+| 维 1 `platform/boards/` | 功率板物理极限（电流/电压/温度硬顶）、采样换算与热保护映射（`yg_esc_v1`、`mini_g431_v1`） | 控制律、状态机、协议与 MCU 寄存器细节 |
+| 维 2 `platform/mcu/` | 芯片时钟、互补 PWM、同步 ADC、SPI/DMA、CAN-FD 与 Flash 擦写（`at32f456` 已实机实现） | 物理单位换算、控制算法与业务状态 |
+| 维 3 `platform/motors/` | 电机电磁本体（极对数、Rs/Ld/Lq、磁链、反电势常数与自动整定 PI） | 减速机/负载参数与功率板硬件细节 |
+| 维 4 `platform/sensors/` | 多传感原始适配与统一融合（SPI 绝对编、线性霍尔、观测器、双编多圈、XIP 三表插值） | 功率输出、协议解包与 Flash 擦写 |
+| 维 5 `platform/load/` | 广义传动（旋转 `rad/N·m` 或直线 `m/N`）、等效惯量/阻尼/库仑摩擦/重力前馈、双二阶陷波与 4 kHz DOB 碰撞/堵转 | 电流环与硬件采样 |
+| `platform/kernel/` | 20 kHz `DriveFoc`、4 kHz `MotionCtrl`（力矩/速度/OTG 位置/MIT 阻抗）、`SafetyGuard` 与 64 B 首因黑匣子、`MathFast` | MCU/板级分支与通信协议 |
+| `platform/runtime/` | `AxisRuntime` 五态机、单向命令队列与遥测快照、单一数据源 `params.def` 与 Flash A/B 分仓 | 具体协议帧格式与产品预设数值 |
+| `platform/commissioning/` | 离线自辨识与标定状态机，仅输出 3 原语驱动请求并独占借用 6 KiB `ServiceScratch` | 直接操作 PWM 寄存器或 Flash |
+| `platform/protocol/` | 仅经 `DriveService` 门面交互的可插拔通信协议（`proto_yg_ext`、`proto_yg_v2`、`proto_mit_can`） | 直接包含 `mcu_hal.h`、`board_spec.h`、`drive_foc.h` 或 `axis_runtime.h` |
+| `products/` | 声明式清单 `product.yaml`、产品级关节预设、链接脚本与板级 `main` 装配 | 重复实现平台算法或参数校验 |
+
+## 执行上下文、五态机与 AT32F456 预算
+
+- **三类执行上下文**：
+  1. **快环 `FAST_ISR`（20 kHz，`ADC1_2_IRQHandler`，优先级 0）**：同步采集相电流/母线/编码器 → `SensorFusion` → `Safety_EvalFast` → 齿槽前馈叠加与 `DriveFoc_StepFast`（或 `Commissioning_StepFast`）；全程 O(1) 零除法，热路径函数放进 `ER_FAST` SRAM 消除 Flash 等待。
+  2. **外环 `CTRL_ISR`（4 kHz，`PendSV_Handler`，优先级 2）**：消费前台单向命令、唯一推进五态主状态机（`OFF / RUN / CALIBRATE / FAULT / BOOTLOAD`）、执行广义负载空间速度/位置 OTG/MIT 控制律、双 Notch 陷波与 DOB 扰动/碰撞/堵转判定，并发布只读 `AxisTelemetry` 快照。
+  3. **前台 `SERVICE`（主循环，CAN/SysTick 优先级 3）**：运行 `Axis_ServicePoll`（关波后标定后处理与 Flash 落盘、OTA 邮箱交接）、`Protocol_Poll` 与 CAN 异常恢复。
+- **AT32F456 `yg_robot_v1_at32` 构建与资源约束**（Keil AC6 `-Oz` + MicroLIB，仅 5 个 20 kHz 热路径文件 `-O2`）：
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，含 `+0x200` OTA 描述符与 8 B 对齐尾段）镜像门禁 `< 48,000 B`（`ER_FAST <= 12,288 B`，总 SRAM `<= 32,768 B`）；
+  - 6 关节产品预设集中在 [joint_presets.c](../../products/yg_robot_v1_at32/joint_presets.c)：`0x03/0x04` 左右轮（HT8115-4 直驱）、`0x05` Roll（HT8115-4 直驱）、`0x06/0x07` Pitch/Yaw（YQ-5708 40:1 双编）、`0x08` Lift（YQ-5708 40:1 ±30° 行程软限位）。
+
+## 参数分仓、四级覆盖链与 Flash 布局
+
+单一数据源 [params.def](../../platform/runtime/params.def) 定义全部 65 项按 ID 升序排列的 5D 参数，固件内以只读 `.rodata` 二分查找（0 B RAM 元数据），并由 [gen_product.py](../../tools/v4/gen_product.py) 同步导出上位机 Schema：
+
+| 分组 | 范围 | 覆盖内容 | 典型权限 |
+| --- | --- | --- | --- |
+| 系统与通信 | `0x0101..0x0104` | CAN 节点号、仲裁/数据波特率、关节预设编号 | `RW_IDLE` |
+| 电机电磁本体 | `0x0201..0x0206` | 极对数、Rs/Ld/Lq、永磁磁链、齿槽前馈增益 `cogging_comp_gain` | `RW_IDLE`（`0x0206` 支持 `RW_LIVE`） |
+| 传感与限位 | `0x0301..0x0306` | 融合模式、PLL 带宽、广义软限位、持久化关节机械零位 `joint_zero_offset_rad` | `RW_IDLE` / `RW_LIVE` |
+| 控制环整定 | `0x0401..0x0411` | 电流环带宽与 PI、速度/位置/OTG/MIT 增益与上限、观测器增益 | 多数支持 `RW_LIVE` 无扰热调 |
+| 电流热与看门狗 | `0x0501..0x0508` | 电流上限、额定/峰值电流、I²t 热常数、过温阈值、通信看门狗 | 电流上限强制受板级硬钳位 |
+| 负载与保护 | `0x0601..0x0619` | 运动形态、传动比与正反驱效率、惯量/阻尼/库仑摩擦/偏置/重力、双 Notch、DOB、碰撞与堵转 | 动力学与滤波器支持 `RW_LIVE` |
+
+启动装载严格遵守四级覆盖链：**平台通用默认 → 产品关节预设 → Flash Page B 用户 TLV → 三重硬钳位**（`min(用户参数, 电机额定/峰值, 功率板物理极限)`）。
+
+AT32F456 片上 Flash 分仓严格限定在 `0x0801C000..0x0801E7FF`，绝不触碰 `0x0801F800` 生产身份页（定义见 [at32f456_pins.h](../../platform/mcu/at32f456/at32f456_pins.h)）：
+
+| 分区 | 起始地址 | 容量 | 格式与不变量 |
+| --- | --- | --- | --- |
+| `Page A` 出厂标定区 | `0x0801C000` | `6 KiB`（3 扇区） | `FactoryCalibBlobHeader`（`56 B`, `"FCAL"` v1, 8 B 对齐）后依次紧接可选三张 Flash XIP 只读表：1024 点转子 LUT（`2,048 B`）+ 1024 点输出轴 LUT（`2,048 B`）+ 512 点齿槽转矩前馈表（`1,024 B`，单位 mA），上限 `5,176 B <= 6,144 B`，运行期 0 B RAM。若 `Page A` 为现役 `schema14/OEN3` 记录，自动只读 XIP 兼容映射，不覆写用户标定。 |
+| `Page B1 / B2` 用户参数双页 | `0x0801D800` / `0x0801E000` | 各 `2 KiB`（1 扇区） | `UserParamPageHeader`（`"UPKV"` + 递增序号 + CRC32）+ 8 B 定长 `ParamKvRecord` 数组，乒乓交替写入实现任意断电回滚；调参或恢复默认值绝不擦写 `Page A`。 |
+
+## 双级自辨识、标定与齿槽前馈
+
+所有标定任务经 [commissioning_port.h](../../platform/commissioning/commissioning_port.h) 统一调度，仅在 `OFF/CALIBRATE` 态独占借用 `6,144 B` `ServiceScratch` 联合体，后处理在关波后的 `SERVICE` 主循环执行：
+
+| `task_id` | 任务名 | 核心算法与落盘目标 |
+| ---: | --- | --- |
+| `1` | `ID_RL` | 无死区单极性两段直流注入测 `Rs` + 阶跃斜率测 `Ld/Lq`，自动重整定电流环 PI，写入 `Page B` |
+| `2` | `ID_FLUX_PP` | 恒速开环旋转识别极对数与永磁磁链 `Flux`，写入 `Page B` |
+| `3` | `ID_LOAD` | 正反四档稳态 + 正弦加速离线安全辨识等效惯量 `J_eq`、阻尼 `B`、库仑摩擦与静偏置，写入 `Page B` |
+| `4` | `CALIB_ROTOR_LUT` | 双向扫圈分桶并通过 1~8 次环形谐波低通重建 1024 点转子偏心校正表（滤除 24/40/48 次齿槽与齿轮扰动），写入 `Page A` |
+| `5` | `CALIB_ELEC_ZERO` | d 轴对齐平均电角度零位与编码器旋向，写入 `Page A` |
+| `6` | `CALIB_DUAL_OUTPUT` | 1.05 圈分桶采集输出轴线性霍尔正余弦幅值/偏置、多圈相位对齐与 1024 点首尾平滑输出 LUT，写入 `Page A` |
+| `7` | `SET_JOINT_ZERO` | 将当前机械位置写入持久化 `joint_zero_offset_rad`（`0x0306`）并更新 `Page B` |
+| `9` | `CALIB_COGGING` | `0.25 rev/s` 正反各 2 圈闭环扫圈双向均值抵消库仑/粘性摩擦，生成 512 点零均值齿槽前馈表（`int16_t mA`），写入 `Page A` |
+
+20 kHz 齿槽前馈补偿在 [axis_runtime.c](../../platform/runtime/axis_runtime.c) 与 [sensor_fusion.c](../../platform/sensors/sensor_fusion.c) 中执行：
+- 仅在有感转子在线且 `cogging_comp_gain > 0` 时，按预计算的带宽自适应相位超前（`tau_lead = 1.5 * dt_fast + 1 / (2*pi*bw)`，零 ISR 除法）插值查询 `Page A` XIP 512 点表并随高速线性渐退，直接叠加到 `iq_ref`；
+- 外环 DOB 在计算扰动估计前显式剥离 `iq_cog_ff_a`，防止齿槽补偿电流被误判为外部碰撞。
+
+## 5D 在线 CAN-FD 协议（`proto_yg_ext`）
+
+[proto_yg_ext.c](../../platform/protocol/proto_yg_ext.c) 复用现役 29-bit 扩展 CAN ID、`0xA55A` 帧头与 CRC8/CRC16 编解码，与现役 Bootloader 及官方 `UpgradeClient` 完全兼容：
+
+| CMD | 名称 | 载荷与语义 |
+| ---: | --- | --- |
+| `1 / 2 / 3` | `GET_INFO / GET_CAPS / GET_STATUS` | 3 页完整 32 B 身份与目标布局表、16 B 能力表、16 B 启动状态 |
+| `56 / 57` | `BOOT_ENTER / BOOT_CONFIRM` | 运行态先关波回 `ACCEPTED+PENDING`，关波后写邮箱进 Loader；试运行镜像确认 |
+| `107 / 108 / 110 / 117` | `CLEAR_FAULT / GET_STATE / STOP / START` | 清故障、44 B 5D 状态遥测（含广义位置/速度/力矩/DOB 扰动/`sensor_health`）、停机关波 |
+| `116` | `CONTROL` | 16 B 控制帧：`mode=1` 力矩、`2` 速度、`3` 位置 OTG、`4` MIT 阻抗（`pos/vel/kp/kd/tff`），回复 44 B 遥测 |
+| `120 / 121 / 122 / 125` | `READ / WRITE / SAVE / RESTORE_PARAM` | 支持 2 B 原生 5D 参数 ID（2 B 读 / 7 B 写，兼顾 6 项 1 B 旧快捷号）、Page B 保存与保留 Page A 恢复默认 |
+| `128` | `READ_FREEZE_FRAME` | 有故障快照时直出裸 64 B `FaultFreezeFrame`（魔数 `"FF01"`）；无快照回 4 B 失败码 |
+| `160` | `CALIBRATION` | 2 B 请求 `[op, task_id]`（`op=0` 查询、`1` 启动、`2` 取消），6 B 回复含状态码、活跃任务与百分比进度 |
+
+## 当前已验证范围与待实现边界
+
+- **已实现并验证**：
+  - 离线门禁（[verify_v4.py](../../tools/v4/verify_v4.py)）：5 项架构/头文件 DAG/生成器/PC 11 项闭环物理仿真/ARMClang 体积与 AT32F456 双目标全量链接门禁全部通过；
+  - AT32F456 `yg_robot_v1_at32` 实机验证（空载关节样机）：官方 `UpgradeClient` CAN-FD OTA 升级与确认、全套角度/双编/持久化零位/2 圈齿槽标定、断电冷重启 3-LUT XIP 复载、0.25/0.50/0.10/0.05 rad/s 齿槽抑制与库仑摩擦前馈联开；
+  - 产线一键 CLI 工具见[5D 产线标定与验收 CLI 指南](../guides/v5_commission_cli.md)。
+- **尚未实现或未覆盖实机验证（明确标识）**：
+  - `platform/mcu/stm32g431/` 真实芯片 HAL 与 `products/vector_mini_g431/` 实机链接与上板验证（当前仅验证了板级模型、生成器与 PC 仿真）；
+  - AT32F456 带载大电流工况下的热保护、I²t 降额与长期温升实机验收；
+  - 双轴或多轴产品（`axes > 1`）的真机并发调度验证。

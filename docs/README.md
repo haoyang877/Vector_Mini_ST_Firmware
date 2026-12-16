@@ -4,7 +4,7 @@
 
 | 设计主题 | 入口 |
 | --- | --- |
-| 系统架构 | [产品、依赖、调度和数据所有权](architecture/software_architecture.md) |
+| 系统架构 | [产品、依赖、调度和数据所有权](architecture/software_architecture.md)、[5D 通用电机驱动平台](architecture/motor_platform_v5.md) |
 | 状态机与保护 | [启停、标定、故障和并发交接](architecture/motor_state_machine_v1.md)、[AT32 保护与告警](architecture/fault_protection.md) |
 | 通信协议 | [帧、命令、结果与事务](protocols/README.md) |
 | 参数与存储 | [来源、所有权、持久化和兼容](architecture/parameter_ownership_v1.md) |

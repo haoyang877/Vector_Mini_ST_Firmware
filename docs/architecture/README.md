@@ -2,7 +2,7 @@
 
 | 主题 | 主文档 | 专题 |
 | --- | --- | --- |
-| 架构 | [软件架构](software_architecture.md) | [稳定边界](../../ARCHITECTURE.md) |
+| 架构 | [软件架构](software_architecture.md)、[5D 通用平台](motor_platform_v5.md) | [稳定边界](../../ARCHITECTURE.md) |
 | 状态 | [状态机与保护](motor_state_machine_v1.md) | [标定设计](../guides/calibration_process.md) |
 | 控制 | [控制算法](motor_execution_core_v3.md) | [编码器链路](encoder_chain_v1.md) |
 | 参数 | [参数与存储](parameter_ownership_v1.md) | [轴配置](../guides/at32f456_five_axes.md) |

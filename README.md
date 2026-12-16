@@ -14,12 +14,13 @@ Vector Mini 是面向永磁同步电机的单轴 FOC 驱动固件。独立 APP �
 | AT32F456 | 独立 APP | [ESC-APP-AT32F456-Standalone](projects/at32f456/application/ESC-APP-AT32F456-Standalone.uvprojx) | `0x08000000` | 56/57 未绑定 |
 | AT32F456 | LoaderApp | [ESC-APP-AT32F456](projects/at32f456/application/ESC-APP-AT32F456.uvprojx) | `0x08004000` | 56 停机交接、57 镜像确认 |
 | AT32F456 | Loader | [ESC-LOADER-AT32F456](loader/targets/yg_esc_v1_at32f456/ESC-LOADER-AT32F456.uvprojx) | `0x08000000` | 接收升级命令 50–55 |
+| AT32F456（5D v5） | Standalone / LoaderApp | [ESC-V5-AT32F456](products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) | `0x08000000` / `0x08004000` | 56/57 OTA、5D 参数与标定 |
 
 配套 APP 使用带连字符的工作区，默认选中 AT32F456 LoaderApp。独立 APP 使用带下划线的工作区。Loader 工程从表中单独打开。[配套工作区 YG-ESC](YG-ESC.uvmpw) · [独立工作区 YG_ESC](YG_ESC.uvmpw) · [Keil 使用说明](README.md#选择板卡与固件工程)
 
 ## 阅读固件代码
 
-固件设计按四个主题维护：[架构设计](docs/architecture/software_architecture.md)、[状态机设计](docs/architecture/motor_state_machine_v1.md)、[通信协议设计](docs/protocols/README.md)、[参数管理设计](docs/architecture/parameter_ownership_v1.md)。查找源码、Keil 工程及离线测试时使用[文件导航](docs/architecture/software_architecture.md#产品及依赖)。
+固件设计按四个主题维护：[架构设计](docs/architecture/software_architecture.md)（5D 平台见[5D 通用电机驱动平台](docs/architecture/motor_platform_v5.md)与[5D 产线 CLI 指南](docs/guides/v5_commission_cli.md)）、[状态机设计](docs/architecture/motor_state_machine_v1.md)、[通信协议设计](docs/protocols/README.md)、[参数管理设计](docs/architecture/parameter_ownership_v1.md)。查找源码、Keil 工程及离线测试时使用[文件导航](docs/architecture/software_architecture.md#产品及依赖)。
 
 人工调试的观测对象、变量清单、单位和枚举值见
 [Keil Watch 只读观测指南](firmware/app/README.md)。

@@ -1044,7 +1044,7 @@ static void test_11_cogging_calibration_and_compensation(void)
     p->load_torque_nm = 0.015f;
     cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_CALIB_COGGING;
     assert(Axis_PostCommand(&axis, &cmd));
-    run_sim_ticks(&axis, 1U, 235000U); /* 11.75 s > 11.3 s 标定全程 */
+    run_sim_ticks(&axis, 1U, 350000U); /* 17.5 s > 17.1 s 正反各 2 圈标定全程 */
     Axis_ReadTelemetry(&axis, &tel);
     assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
 

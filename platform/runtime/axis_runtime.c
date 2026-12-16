@@ -108,6 +108,18 @@ static void sync_safety_and_filters(AxisRuntime *axis)
     axis->fusion.calib.output_direction = axis->active_load.transmission.output_direction;
     axis->fusion.speed_pll_hz = axis->param_store.ram.speed_pll_hz;
 
+    /* 按电流环带宽预计算齿槽超前时间与高速渐出区间（0 ISR 除法，通用适配任意槽数与带宽） */
+    float bw_hz = axis->active_cfg.tuning.current_bandwidth_hz;
+    if (bw_hz < 100.0f)
+    {
+        bw_hz = 1000.0f;
+    }
+    float tau_lead_s = 1.5f * axis->fast_dt_s + (1.0f / (PLAT_TWO_PI * bw_hz));
+    axis->cog_lead_q15_per_rad_s = tau_lead_s * PLAT_RAD_TO_Q15;
+    float bw_scale = MathFast_Clamp(bw_hz * 0.001f, 0.25f, 2.0f);
+    axis->cog_taper_start_rad_s = 40.0f * bw_scale;
+    axis->cog_taper_inv_span = 1.0f / (80.0f * bw_scale);
+
 #if CFG_ENABLE_LOAD_NOTCH
     LoadFilterBank_Configure(&axis->load_filters, &axis->active_load, 1.0f / axis->outer_dt_s);
 #endif
@@ -365,13 +377,16 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
         if (cog_gain > 0.0f)
         {
             float abs_w = fabsf(fb.rotor_vel_rad_s);
-            /* 低中速全补偿，高速（>40 rad/s 转子）平滑渐出，避免高齿频相移叠加 */
-            float taper =
-                (abs_w <= 40.0f) ? 1.0f : MathFast_Clamp((120.0f - abs_w) * 0.0125f, 0.0f, 1.0f);
+            /* 低中速全补偿，高速按电流环带宽自适应平滑渐出，避免高齿频相移叠加 */
+            float taper = (abs_w <= axis->cog_taper_start_rad_s)
+                              ? 1.0f
+                              : MathFast_Clamp(1.0f - (abs_w - axis->cog_taper_start_rad_s) *
+                                                          axis->cog_taper_inv_span,
+                                               0.0f,
+                                               1.0f);
             if (taper > 0.0f)
             {
-                int32_t lead_q15 =
-                    (int32_t)(fb.rotor_vel_rad_s * (1.5f * axis->fast_dt_s * PLAT_RAD_TO_Q15));
+                int32_t lead_q15 = (int32_t)(fb.rotor_vel_rad_s * axis->cog_lead_q15_per_rad_s);
                 uint16_t cog_q15 = (uint16_t)((int32_t)fb.rotor_mech_q15 + lead_q15);
                 iq_cog_ff_a =
                     SensorFusion_EvalCoggingCurrentA(&axis->fusion.calib, cog_q15, cog_gain * taper);

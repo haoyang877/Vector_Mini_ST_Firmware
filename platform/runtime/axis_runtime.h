@@ -118,6 +118,9 @@ typedef struct AxisRuntime
     ControlMode active_mode;
     AxisCommand active_target;
     float last_expected_effort;
+    float cog_lead_q15_per_rad_s; /* 1.5*dt_fast + 1/(2pi*bw) 预计算相位超前系数 */
+    float cog_taper_start_rad_s;  /* 齿槽补偿高速渐出起始转子角速度 (rad/s) */
+    float cog_taper_inv_span;     /* 1 / 渐出速度带宽 */
     float factory_joint_zero_rad; /* Page A 原始机械零位，用于与 Page B 用户偏置正交叠加 */
     uint8_t pending_comm_save;    /* 0=无 1=辨识写PageB 2=标定后处理并写PageA 3=置零写PageB */
     volatile uint32_t pending_comm_fault;

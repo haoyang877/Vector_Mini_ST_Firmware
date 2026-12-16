@@ -43,9 +43,9 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
                             ? fmaxf(load->dynamics.inertia_eq / (g * g), 5e-5f)
                             : 8e-5f;
         const float wn = PLAT_TWO_PI * 22.0f;
-        runner->cog_kp_i = MathFast_Clamp((j_rotor * wn * wn) / kt, 15.0f, 60.0f);
+        runner->cog_kp_i = MathFast_Clamp((j_rotor * wn * wn) / kt, 15.0f, 90.0f);
         runner->cog_kd_i =
-            MathFast_Clamp((1.8f * sqrtf(j_rotor * runner->cog_kp_i * kt)) / kt, 0.12f, 1.4f);
+            MathFast_Clamp((1.8f * sqrtf(j_rotor * runner->cog_kp_i * kt)) / kt, 0.12f, 1.8f);
     }
     return PLAT_OK;
 }
@@ -787,11 +787,10 @@ static CommissioningStepStatus step_calib_dual_output(CommissioningRunner *runne
 }
 
 /*
- * 正反双圈慢速高刚度闭环齿槽转矩标定（0.20 rev/s，512 点转子机械角分箱）：
- * - Stage 0 (0.5s 正转预启) -> Stage 1 (5.0s 正转 1 圈采样) -> Stage 2 (0.3s 折返稳停)
- *   -> Stage 3 (0.5s 反转预启) -> Stage 4 (5.0s 反转 1 圈采样)；
- * - 20 kHz 极点配置位置 PD+I 紧跟踪匀速斜坡（22 Hz 临界阻尼），保证 4.8 Hz 齿槽频段幅值保真 >95%，
- *   正反转等角均值彻底抵消库仑摩擦与粘性阻尼，去直流后提取纯齿槽前馈电流表（mA）。
+ * 正反各 2 圈慢速高刚度闭环齿槽转矩标定（0.25 rev/s，512 点转子机械角分箱）：
+ * - Stage 0 (0.4s 正转预启) -> Stage 1 (8.0s 正转 2 圈) -> Stage 2 (0.3s 折返稳停)
+ *   -> Stage 3 (0.4s 反转预启) -> Stage 4 (8.0s 反转 2 圈)；
+ * - 2 圈平均抑制随机噪底与减速机非整周期毛刺，正反转均值彻底抵消库仑与粘性摩擦。
  */
 static CommissioningStepStatus step_calib_cogging(CommissioningRunner *runner,
                                                   float dt_s,
@@ -807,9 +806,9 @@ static CommissioningStepStatus step_calib_cogging(CommissioningRunner *runner,
         return COMM_STEP_FAILED;
     }
 
-    const float omega_cal = PLAT_TWO_PI * 0.20f; /* 0.20 rev/s -> 5.0 s / rev */
-    const uint32_t lead_ticks = 10000U;          /* 0.50 s 消除静摩擦起动瞬态 */
-    const uint32_t sweep_ticks = 100000U;        /* 5.00 s 完整 1 圈 */
+    const float omega_cal = PLAT_TWO_PI * 0.25f; /* 0.25 rev/s -> 8.0 s 完整 2 圈 (24槽=6.0 Hz) */
+    const uint32_t lead_ticks = 8000U;           /* 0.40 s 消除静摩擦起动瞬态 */
+    const uint32_t sweep_ticks = 160000U;        /* 8.00 s 精确 2 圈，每分箱 ~156 样本 < 255 */
     const uint32_t turn_ticks = 6000U;           /* 0.30 s 折返稳停 */
 
     if (runner->stage == 0U && runner->stage_ticks == 0U)

@@ -31,8 +31,9 @@ void Biquad_ConfigureNotch(BiquadFilterState *filter, const BiquadStageConfig *c
         (isfinite(cfg->quality_factor) && cfg->quality_factor >= 0.5f) ? cfg->quality_factor : 4.0f;
     float depth = MathFast_Clamp(cfg->notch_depth, 0.0f, 0.9f);
     float w0 = PLAT_TWO_PI * cfg->center_freq_hz / sample_hz;
-    float sin_w0 = sinf(w0);
-    float cos_w0 = cosf(w0);
+    float sin_w0 = 0.0f;
+    float cos_w0 = 1.0f;
+    MathFast_SinCosQ15((uint16_t)(w0 * PLAT_RAD_TO_Q15 + 0.5f), &sin_w0, &cos_w0);
     float alpha = sin_w0 / (2.0f * q);
     float inv_a0 = 1.0f / (1.0f + alpha);
 
@@ -63,8 +64,9 @@ void Biquad_ConfigureLowpass(BiquadFilterState *filter,
     float q = (isfinite(cfg->quality_factor) && cfg->quality_factor >= 0.3f) ? cfg->quality_factor
                                                                              : 0.70710678f;
     float w0 = PLAT_TWO_PI * cfg->center_freq_hz / sample_hz;
-    float sin_w0 = sinf(w0);
-    float cos_w0 = cosf(w0);
+    float sin_w0 = 0.0f;
+    float cos_w0 = 1.0f;
+    MathFast_SinCosQ15((uint16_t)(w0 * PLAT_RAD_TO_Q15 + 0.5f), &sin_w0, &cos_w0);
     float alpha = sin_w0 / (2.0f * q);
     float inv_a0 = 1.0f / (1.0f + alpha);
     float one_minus_cos = 1.0f - cos_w0;

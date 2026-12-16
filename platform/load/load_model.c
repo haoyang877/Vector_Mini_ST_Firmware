@@ -95,10 +95,14 @@ float LoadModel_ComputeFeedforwardEffort(const LoadModel *load,
         effort += d->coulomb_friction * (vel_ref / (fabsf(vel_ref) + smooth));
     }
 
-    /* 可选单自由度摆臂重力项（多连杆机械臂置 0，交上位机 torque_ff_nm 下发） */
+    /* 可选单自由度摆臂重力项（复用常驻快速三角函数，免引入 libm sinf） */
     if (d->gravity_amp_effort > 0.0f)
     {
-        effort += d->gravity_amp_effort * sinf(pos_out - d->gravity_zero_phase);
+        float s_g = 0.0f;
+        float c_g = 1.0f;
+        float ang = MathFast_Wrap2Pi(pos_out - d->gravity_zero_phase);
+        MathFast_SinCosQ15((uint16_t)(ang * PLAT_RAD_TO_Q15), &s_g, &c_g);
+        effort += d->gravity_amp_effort * s_g;
     }
 
     return effort;

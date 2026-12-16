@@ -139,10 +139,6 @@ typedef struct
     /* 双编输出轴联合标定采样状态 */
     float dual_start_rotor_rad;
     uint16_t dual_start_rotor_q15;
-    uint16_t dual_sin_min;
-    uint16_t dual_sin_max;
-    uint16_t dual_cos_min;
-    uint16_t dual_cos_max;
     uint32_t dual_sin_sum;
     uint32_t dual_cos_sum;
     int64_t dual_motor_sum;

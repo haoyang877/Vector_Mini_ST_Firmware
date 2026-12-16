@@ -838,6 +838,7 @@ static void test_10_full_angle_calibration_and_zero_persistence(void)
     p->inertia_kg_m2 = 0.0005f;
     p->damping_nm_s_per_rad = 0.002f;
     p->coulomb_friction_nm = 0.02f;
+    p->cogging_torque_nm = 0.020f; /* 注入强 24 槽定子齿槽（~1.5° 机械偏转），验证低阶重构完全拒止 */
 
     AxisInitOptions opt = {
         .axis_index = 0U,
@@ -880,14 +881,25 @@ static void test_10_full_angle_calibration_and_zero_persistence(void)
            ez_err,
            axis.fusion.calib.rotor_lut_q15_xip[128]);
     assert(ez_err > -600 && ez_err < 600);
-    /* 二次谐波 0.025 rad * 65536 / 2pi ≈ +261 Q15 应准确被 1024 点表捕获 */
-    assert(axis.fusion.calib.rotor_lut_q15_xip[128] > 180 &&
-           axis.fusion.calib.rotor_lut_q15_xip[128] < 340);
+    /* 二次谐波 0.025 rad * 65536 / 2pi ≈ +261 Q15 应准确捕获，且 24 槽齿槽谐波被彻底拒止 (< 2 Q15) */
+    assert(axis.fusion.calib.rotor_lut_q15_xip[128] > 200 &&
+           axis.fusion.calib.rotor_lut_q15_xip[128] < 320);
+    float c24 = 0.0f;
+    float s24 = 0.0f;
+    for (uint32_t i = 0U; i < 1024U; ++i)
+    {
+        float ang = PLAT_TWO_PI * 24.0f * (float)i / 1024.0f;
+        float v = (float)axis.fusion.calib.rotor_lut_q15_xip[i];
+        c24 += v * cosf(ang);
+        s24 += v * sinf(ang);
+    }
+    float h24_amp = (2.0f / 1024.0f) * sqrtf(c24 * c24 + s24 * s24);
+    assert(h24_amp < 2.0f);
 
     /* 2. 运行双编联合标定 (CALIB_DUAL_OUTPUT: 霍尔幅值/极性 + 1024 点霍尔 LUT + 双编相位，且保留转子表) */
     cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_CALIB_DUAL_OUTPUT;
     assert(Axis_PostCommand(&axis, &cmd));
-    run_sim_ticks(&axis, 1U, 100000U);
+    run_sim_ticks(&axis, 1U, 115000U);
     Axis_ReadTelemetry(&axis, &tel);
     assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
     assert((axis.fusion.calib.calib_flags & SENSOR_CALIB_FLAG_DUAL_ALIGNED) != 0U);
@@ -910,6 +922,22 @@ static void test_10_full_angle_calibration_and_zero_persistence(void)
     assert(phase_err < 0.02f);
     assert(axis.fusion.calib.output_lut_q15_xip[128] > 580 &&
            axis.fusion.calib.output_lut_q15_xip[128] < 670);
+    /* 验证 1024 点圆周全程无缝闭合，无接缝台阶 */
+    int32_t max_adj_jump = 0;
+    for (uint32_t i = 0U; i < 1024U; ++i)
+    {
+        int32_t d_adj = (int32_t)axis.fusion.calib.output_lut_q15_xip[(i + 1U) & 1023U] -
+                        (int32_t)axis.fusion.calib.output_lut_q15_xip[i];
+        if (d_adj < 0)
+        {
+            d_adj = -d_adj;
+        }
+        if (d_adj > max_adj_jump)
+        {
+            max_adj_jump = d_adj;
+        }
+    }
+    assert(max_adj_jump < 25);
 
     /* 3. 在任意多圈角位置置机械零位 (SET_JOINT_ZERO=7) 并模拟彻底掉电冷重启，验证零位持久化 */
     p->rotor_angle_rad = 10.0f * 2.34f + 1.85f; /* 输出轴真角 2.34 rad */

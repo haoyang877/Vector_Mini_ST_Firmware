@@ -19,6 +19,7 @@ typedef struct
     float inertia_kg_m2;
     float damping_nm_s_per_rad;
     float coulomb_friction_nm; /* 真实物理库仑静摩擦（电机轴） */
+    float cogging_torque_nm;   /* 24 槽定子齿槽力矩幅值（保守势场，电机轴） */
     float gear_ratio;
     float load_torque_nm; /* 外部静态/碰撞负载力矩（电机轴） */
     bool mechanical_jam;  /* 模拟机械卡死/堵转 */

@@ -702,12 +702,24 @@ typedef struct
 
 #define PROTOCOL_QUEUE_CAPACITY 8U
 
+#if (defined(WHEEL_DOB_PERCENT) && WHEEL_DOB_PERCENT) ||                                           \
+    (!defined(WHEEL_DOB_PERCENT) && defined(AT32F456CCU7) && defined(YG_APP_LOADER_IMAGE))
+#define PROTOCOL_WHEEL_PLAN 1
+#else
+#define PROTOCOL_WHEEL_PLAN 0
+#endif
+
 /** @brief 一个 CAN 端点独占的队列、命令、身份、回调与交接状态。 */
 struct ProtocolEndpoint
 {
     uint8_t node_id;
     bool ready, started;
     CanQueue rx_queue, tx_queue;
+#if PROTOCOL_WHEEL_PLAN
+    /* 同 RX 环发布。仅主循环消费，不在中断解释规划值或调用电机。 */
+    uint32_t rx_ms[PROTOCOL_QUEUE_CAPACITY];
+    void (*wheel_plan)(void *context, const BspCanFrame *frame, uint32_t received_ms);
+#endif
     BspCanFrame rx_storage[PROTOCOL_QUEUE_CAPACITY], tx_storage[PROTOCOL_QUEUE_CAPACITY];
     DeviceMessages device;
     MotorMessages messages;

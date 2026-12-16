@@ -558,6 +558,14 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
     }
     else
     {
+#if WHEEL_DOB_PERCENT
+        float main_speed = encoder->velocity_ready && encoder->speed_pll_hz > 0.0f &&
+                                   encoder->has_valid_sample && !encoder->sample_failed
+                               ? Encoder_GetMechVelContinuous(encoder)
+                               : NAN;
+        speed = SpeedControl_SelectFeedback(
+            configuration, m, &outer->speed_feedforward, speed, main_speed);
+#endif
         outer->ready = SpeedControl_UpdateOuter(configuration,
                                                 m,
                                                 pi,

@@ -27,7 +27,8 @@ enum
 {
     PLAN_RECOVERY_COUNT_ID = 0x72U,
     PLAN_RECOVERY_FIRST_INPUT_ID = 0x73U,
-    PLAN_RECOVERY_LAST_INPUT_ID = 0x79U
+    PLAN_RECOVERY_LAST_INPUT_ID = 0x79U,
+    WHEEL_DOB_PERCENT_ID = 0x7BU
 };
 
 /* 当前产品各有一组板级 PWM 和一个参数区；模拟轴可显式绑定独立端点。 */
@@ -47,6 +48,9 @@ void MotorAxis_Init(MotorAxis *axis)
     {
         axis->hardware = &s_board_hardware;
     }
+#if WHEEL_DOB_PERCENT
+    axis->wheel_outer.percent = WHEEL_DOB_PERCENT;
+#endif
     axis->foc.set_duty = axis->hardware->power.set_duty;
     axis->calibration.write_record = axis->hardware->write_record;
     axis->foc.bus_voltage_filter_alpha = 0.05f;
@@ -55,12 +59,28 @@ void MotorAxis_Init(MotorAxis *axis)
     axis->foc.bus_voltage_filtered_v = NAN;
 #endif
     /* 固定启动暂存区与停机保存共用；装载失败沿用默认值。 */
+    bool parameters_migrated = false;
     if (axis->hardware->read_record(&axis->calibration.storage.record,
                                     sizeof(axis->calibration.storage.record)) == BSP_OK)
     {
         Param_Download(&axis->calibration.storage.record.motor,
                        sizeof(axis->calibration.storage.record.motor),
                        &axis->configuration);
+#if WHEEL_DOB_PERCENT && BSP_BOARD == BSP_BOARD_AT32F456
+        /* 完成轴身份与记录校验后，只迁移已确认的双轮原速度斜坡，保留标定和保存值。 */
+        MotorConfiguration *config = &axis->configuration;
+        const InterfaceParam *record = &axis->calibration.storage.record.motor;
+        if (config->configuration_confirmed &&
+            config->configuration_source == MOTOR_CONFIGURATION_STORED &&
+            (config->device.node_id == 3U || config->device.node_id == 4U) &&
+            record->speed_acceleration_rad_s2 == 20.0f &&
+            record->speed_deceleration_rad_s2 == 20.0f)
+        {
+            config->application.speed_acceleration_rad_s2 = 200.0f;
+            config->application.speed_deceleration_rad_s2 = 200.0f;
+            parameters_migrated = true;
+        }
+#endif
         axis->parameters.stored_record_crc = axis->calibration.storage.record.motor.record_crc32;
     }
     else
@@ -93,7 +113,7 @@ void MotorAxis_Init(MotorAxis *axis)
         output_record_valid = Param_RestoreOutputEncoder(
             &axis->calibration.storage.record, &axis->output_encoder, &axis->linear_hall);
     }
-    axis->parameters.revision = 1U;
+    axis->parameters.revision = parameters_migrated ? 2U : 1U;
     axis->parameters.saved_revision =
         output_record_valid &&
                 axis->calibration.storage.record.output.magic == PARAM_OUTPUT_ENCODER_V3
@@ -254,6 +274,25 @@ void MotorAxis_OuterTick(MotorAxis *axis)
     update_outer_loop_encoder_feedback(axis);
     MotorOuterWork work;
     MotorStateMachine_ReadOuterInputs(&axis->state_machine, &work);
+#if WHEEL_DOB_PERCENT
+    /* 只在运行中的轮速会话消费快环样本。未许可、零速及重新起动不继承旧补偿。 */
+    if (work.allowed && axis->wheel_outer.percent &&
+        work.motor.control_mode == MOTOR_CONTROL_SPEED &&
+        axis->state_machine.state == MOTOR_STATE_RUNNING)
+    {
+        work.motor.wheel_delta_a = WheelDob_Update(&axis->wheel_outer,
+                                                   work.epoch,
+                                                   axis->configuration.device.node_id,
+                                                   work.motor.wheel_raw_a,
+                                                   Encoder_GetMechVel(&axis->rotor_encoder),
+                                                   work.motor.speed_target_rad_s);
+    }
+    else
+    {
+        axis->wheel_outer.epoch = 0U;
+        work.motor.wheel_delta_a = 0.0f;
+    }
+#endif
     if (work.allowed)
     {
         MotorOuterLoop_SlowTick(
@@ -451,6 +490,32 @@ void MotorAxis_ControlFast(MotorAxis *axis)
         }
     }
 
+#if WHEEL_DOB_PERCENT
+#if FOC_FREQ != 20000U || SPEED_LOOP_FREQ != 4000U
+#error "Wheel DOB requires 20 kHz ADC and 4 kHz speed loop"
+#endif
+    /* 复用本拍 FOC 的 Park 结果，不读取上一拍指令电流。 */
+    const MotorAxisPreset *preset = axis->configuration.preset;
+    uint8_t node = axis->configuration.device.node_id;
+    if (axis->state_machine.state == MOTOR_STATE_RUNNING &&
+        axis->motor.control_mode == MOTOR_CONTROL_SPEED && !axis->motor.uses_sensorless_feedback &&
+        preset != NULL && preset->node_id == node &&
+        ((node == 3U && preset->joint == MOTOR_JOINT_WHEEL_LEFT) ||
+         (node == 4U && preset->joint == MOTOR_JOINT_WHEEL_RIGHT)) &&
+        axis->motor.fault_code == MOTOR_FAULT_NONE && outcome.result == MOTOR_TASK_RUNNING &&
+        axis->current_offsets.complete && control_sample_valid &&
+        axis->foc.bus_voltage_filtered_v > 0.0f && Encoder_IsOnline(&axis->rotor_encoder) &&
+        isfinite(axis->foc.current_dq_a.q))
+    {
+        axis->motor.wheel_raw_a = WheelDob_Sample(
+            &axis->wheel_fast, axis->rotor_encoder.directed_q15, axis->foc.current_dq_a.q);
+    }
+    else
+    {
+        axis->wheel_fast.warmup = 0U;
+        axis->motor.wheel_raw_a = NAN;
+    }
+#endif
     /* 所有分支统一发布，再关断本拍新产生的故障。 */
     MotorStateMachine_FinishFastTick(&axis->state_machine, outcome, work_epoch);
 }
@@ -518,8 +583,7 @@ ParameterStatus MotorAxis_WriteParameter(MotorAxis *axis, const ParameterWriteRe
         return PARAMETER_READ_ONLY;
     }
     ParameterValue current;
-    ParameterStatus status = ParameterValue_Read(
-        &axis->configuration, axis->parameters.revision, request->parameter_id, &current);
+    ParameterStatus status = MotorAxis_ReadParameter(axis, request->parameter_id, false, &current);
     if (status != PARAMETER_OK)
     {
         return status;
@@ -556,7 +620,27 @@ ParameterStatus MotorAxis_WriteParameter(MotorAxis *axis, const ParameterWriteRe
         return PARAMETER_OK;
     }
     bool changed = !ParameterValue_MatchesRequest(&axis->configuration, request);
-    status = ParameterValue_Apply(&axis->configuration, request);
+#if WHEEL_DOB_PERCENT
+    if (request->parameter_id == WHEEL_DOB_PERCENT_ID)
+    {
+        if (request->value_type != PARAMETER_VALUE_U32)
+        {
+            status = PARAMETER_BAD_TYPE;
+        }
+        else if (request->raw_value > 50U)
+        {
+            status = PARAMETER_OUT_OF_RANGE;
+        }
+        else
+        {
+            axis->wheel_outer.percent = (uint8_t)request->raw_value;
+        }
+    }
+    else
+#endif
+    {
+        status = ParameterValue_Apply(&axis->configuration, request);
+    }
     if (status == PARAMETER_OK && changed)
     {
         ++axis->parameters.revision;
@@ -620,6 +704,22 @@ ParameterStatus MotorAxis_SaveParameters(MotorAxis *axis, uint32_t expected_revi
 ParameterStatus
 MotorAxis_ReadParameter(MotorAxis *axis, uint8_t id, bool saved, ParameterValue *value)
 {
+#if WHEEL_DOB_PERCENT
+    if (id == WHEEL_DOB_PERCENT_ID)
+    {
+        uint8_t node = axis->configuration.device.node_id;
+        if (saved || (node != 3U && node != 4U))
+        {
+            return PARAMETER_UNSUPPORTED;
+        }
+        *value = (ParameterValue){.parameter_id = id,
+                                  .value_type = PARAMETER_VALUE_U32,
+                                  .access = PARAMETER_ACCESS_READ | PARAMETER_ACCESS_WRITE_IDLE,
+                                  .revision = axis->parameters.revision,
+                                  .raw_value = axis->wheel_outer.percent};
+        return PARAMETER_OK;
+    }
+#endif
     if (id >= PLAN_RECOVERY_COUNT_ID && id <= PLAN_RECOVERY_LAST_INPUT_ID)
     {
         if (saved)

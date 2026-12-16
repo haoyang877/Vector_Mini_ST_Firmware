@@ -544,9 +544,42 @@ static void keep_host_position_alive(void *context)
     MotorStateMachine_KeepHostPositionAlive(adapter->state_machine);
 }
 
+#if WHEEL_DOB_PERCENT
+/* WP50 只缓存本轮元数据。没有启动、续租、复位、调参或写目标权限。 */
+static void receive_wheel_plan(void *context, const BspCanFrame *frame, uint32_t received_ms)
+{
+    MotorStateMachine *machine = ((AppProtocol *)context)->state_machine;
+    machine->pending_accel_centi = 0;
+    if (frame == NULL || !frame->extended || frame->remote || !frame->fd ||
+        !frame->bitrate_switch || frame->length != 16U ||
+        YgProtocol_ReadU32Le(frame->data) != 0x30355057U ||
+        YgProtocol_ReadU32Le(frame->data + 12U) != 0x00010032U || !machine->motion_lease_active ||
+        machine->state != MOTOR_STATE_RUNNING ||
+        machine->drive.motor->control_mode != MOTOR_CONTROL_SPEED)
+    {
+        return;
+    }
+    unsigned wheel = machine->drive.configuration->device.node_id - 3U;
+    if (wheel <= 1U)
+    {
+        const uint8_t *slot = frame->data + 2U * wheel;
+        int16_t accel = (int16_t)YgProtocol_ReadU16Le(slot + 8U);
+        if (accel >= -12000 && accel <= 12000)
+        {
+            machine->pending_plan_ms = received_ms;
+            machine->pending_speed_centi = (int16_t)YgProtocol_ReadU16Le(slot + 4U);
+            machine->pending_accel_centi = accel;
+        }
+    }
+}
+#endif
+
 void AppProtocol_Init(AppProtocol *adapter, ProtocolEndpoint *endpoint, MotorStateMachine *machine)
 {
     adapter->state_machine = machine;
+#if WHEEL_DOB_PERCENT
+    endpoint->wheel_plan = receive_wheel_plan;
+#endif
     endpoint->motor = (ProtocolMotor){.context = adapter,
                                       .renew = renew_motion_permission,
                                       .start = request_motor_start,

@@ -29,15 +29,18 @@ void PiController_Configure(PiController *controller,
     controller->output_max = output_max;
 }
 
-float PiController_Run(PiController *controller, float reference, float feedback)
+static void prepare_proportional(PiController *controller, float reference, float feedback)
 {
-    float integral_candidate;
-    float output_candidate;
-
     controller->reference = reference;
     controller->feedback = feedback;
     controller->error = reference - feedback;
     controller->proportional_output = controller->proportional_gain * controller->error;
+}
+
+static float integrate_and_limit(PiController *controller)
+{
+    float integral_candidate;
+    float output_candidate;
 
     integral_candidate = controller->integral_output + controller->integral_gain *
                                                            controller->error *
@@ -57,6 +60,22 @@ float PiController_Run(PiController *controller, float reference, float feedback
                                       controller->output_min,
                                       controller->output_max);
     return controller->output;
+}
+
+float PiController_Run(PiController *controller, float reference, float feedback)
+{
+    prepare_proportional(controller, reference, feedback);
+    return integrate_and_limit(controller);
+}
+
+float PiController_RunWithProportionalBias(PiController *controller,
+                                           float reference,
+                                           float feedback,
+                                           float bias)
+{
+    prepare_proportional(controller, reference, feedback);
+    controller->proportional_output += bias;
+    return integrate_and_limit(controller);
 }
 
 void PiController_TrackOutput(PiController *controller, float applied_output)

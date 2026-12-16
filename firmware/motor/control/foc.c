@@ -228,6 +228,9 @@ bool Foc_Prepare(const MotorConfiguration *configuration,
         return false;
     }
     bool current_loop = law == FOC_CONTROL_CURRENT;
+#if WHEEL_DOB_PERCENT
+    foc->feedforward_v = (DqVector){0};
+#endif
     /* 标定保持 NONE 控制模式，启动、交接和制动均执行同一矢量预算。 */
     if (configuration->preset != NULL && motor->control_mode == MOTOR_CONTROL_NONE)
     {
@@ -295,6 +298,25 @@ bool Foc_Prepare(const MotorConfiguration *configuration,
             foc->id_pi.output_max = foc->iq_pi.output_max = maximum_v;
             voltage_d = PiController_Run(&foc->id_pi, d_reference, foc->current_dq_a.d);
             voltage_q = PiController_Run(&foc->iq_pi, q_reference, foc->current_dq_a.q);
+#if WHEEL_DOB_PERCENT
+            /* V4 交叉耦合与反电势前馈先叠加，再共用原调制限幅。 */
+            if (motor->control_mode == MOTOR_CONTROL_SPEED && !motor->uses_sensorless_feedback &&
+                limit_a > 0.0f && configuration->preset != NULL &&
+                configuration->preset->node_id == configuration->device.node_id &&
+                ((configuration->device.node_id == 3U &&
+                  configuration->preset->joint == MOTOR_JOINT_WHEEL_LEFT) ||
+                 (configuration->device.node_id == 4U &&
+                  configuration->preset->joint == MOTOR_JOINT_WHEEL_RIGHT)))
+            {
+                foc->feedforward_v.d =
+                    -phase_vel * configuration->model.motor_q_inductance_h * foc->current_dq_a.q;
+                foc->feedforward_v.q =
+                    phase_vel * (configuration->model.motor_d_inductance_h * foc->current_dq_a.d +
+                                 configuration->model.motor_flux_wb);
+                voltage_d += foc->feedforward_v.d;
+                voltage_q += foc->feedforward_v.q;
+            }
+#endif
             break;
         case FOC_CONTROL_ID_VQ:
             foc->id_pi.output_min = -maximum_v;
@@ -335,10 +357,15 @@ void Foc_Complete(FocState *foc, FocControlLaw law)
     /* 跟踪影响下一拍积分；电压开环不修改PI积分。 */
     if (foc->bus_voltage_filtered_v > 0.0f && law != FOC_CONTROL_VOLTAGE)
     {
-        PiController_TrackOutput(&foc->id_pi, foc->voltage_dq_v.d);
+        DqVector tracked = foc->voltage_dq_v;
+#if WHEEL_DOB_PERCENT
+        tracked.d -= foc->feedforward_v.d;
+        tracked.q -= foc->feedforward_v.q;
+#endif
+        PiController_TrackOutput(&foc->id_pi, tracked.d);
         if (current_loop)
         {
-            PiController_TrackOutput(&foc->iq_pi, foc->voltage_dq_v.q);
+            PiController_TrackOutput(&foc->iq_pi, tracked.q);
         }
     }
 }
@@ -346,6 +373,9 @@ void Foc_Complete(FocState *foc, FocControlLaw law)
 void Foc_ResetCurrent(FocState *foc)
 {
     foc->voltage_dq_v = (DqVector){0};
+#if WHEEL_DOB_PERCENT
+    foc->feedforward_v = (DqVector){0};
+#endif
     PiController_Reset(&foc->id_pi);
     PiController_Reset(&foc->iq_pi);
 }

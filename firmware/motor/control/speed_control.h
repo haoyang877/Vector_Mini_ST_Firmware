@@ -30,6 +30,23 @@ void SpeedControl_Update(const MotorConfiguration *configuration,
                          PiController *controller,
                          float mechanical_velocity_rad_s);
 
+#if WHEEL_DOB_PERCENT
+/**
+ * @brief 外环在长时零速保持时平滑切换到主 PLL，并保留原 PI 状态。
+ * @param configuration 当前活动配置。
+ * @param motor 本拍运行状态。
+ * @param state 仅速度外环拥有的计时状态。
+ * @param fast_rad_s 独立测速反馈，rad/s。
+ * @param main_rad_s 主 PLL 连续机械速度，rad/s，不可用时传入 NAN。
+ * @return 本拍速度反馈，rad/s。失去保持条件立即恢复原通道。
+ */
+float SpeedControl_SelectFeedback(const MotorConfiguration *configuration,
+                                  const MotorControlState *motor,
+                                  SpeedFeedforwardState *state,
+                                  float fast_rad_s,
+                                  float main_rad_s);
+#endif
+
 /**
  * @brief 运行速度外环，按显式动态限流装配可选目标整形和惯量前馈。
  * @param configuration 活动配置只读视图；本次调用期间须保持稳定。
@@ -39,7 +56,7 @@ void SpeedControl_Update(const MotorConfiguration *configuration,
  * @param mechanical_velocity_rad_s 机械速度反馈，rad/s。
  * @param current_limit_a 当前有效总限流，A；只允许收窄配置上限，零值关断电流。
  * @return 输入合法且输出有限时返回 true；非法输入或计算失败返回 false。
- * @note 只在 运行速度模式调用；前馈关闭且未降额时逐拍保留原数学。
+ * @note 仅运行速度模式调用。有感轮轴沿用 V4 增强 PI，包括零速保持。
  *       PI 仍以原配置电流缩放，动态限流和前馈只改变抗饱和输出区间。
  */
 bool SpeedControl_UpdateOuter(const MotorConfiguration *configuration,

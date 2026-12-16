@@ -182,6 +182,10 @@ struct MotorStateMachine
     volatile uint32_t phase_enable_epoch; /* 本会话待 ADC 复核的启相许可，零表示无许可。 */
     volatile uint32_t fast_sample_ticks;
     uint32_t observed_fast_sample_ticks;
+#if WHEEL_DOB_PERCENT
+    uint32_t pending_plan_ms, plan_tick;
+    int16_t pending_speed_centi, pending_accel_centi;
+#endif
     volatile bool stop_pending;
     volatile MotorCalibrationHandoff calibration_handoff;
     volatile uint32_t motion_renewed_ms; /* 前台唯一写者，监督读取。 */

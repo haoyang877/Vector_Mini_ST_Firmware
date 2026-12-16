@@ -21,6 +21,9 @@ typedef struct
     float power_filtered_w;
     AlphaBetaVector voltage_ab_v;
     DqVector voltage_dq_v;
+#if WHEEL_DOB_PERCENT
+    DqVector feedforward_v;
+#endif
     AlphaBetaVector current_ab_a;
     AlphaBetaVector current_ab_filtered_a;
     DqVector current_dq_a, current_dq_filtered_a;

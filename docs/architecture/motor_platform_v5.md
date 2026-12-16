@@ -1,6 +1,6 @@
 # 5D 通用电机驱动平台架构设计（v5）
 
-核对日期：2026-12-16。本页维护 `platform/`、`products/`、`sim/` 与 `tools/v4/` 的当前稳定架构契约。现役 `firmware/` 双板单轴 APP 架构继续由[软件架构](software_architecture.md)独立维护。
+核对日期：2026-12-16。本页维护 `platform/`、`products/`、`sim/` 与 `tools/` 的 5D 通用电机驱动平台稳定架构契约。
 
 ## 五维正交边界与依赖
 
@@ -53,7 +53,7 @@ flowchart TD
 
 ## 参数分仓、四级覆盖链与 Flash 布局
 
-单一数据源 [params.def](../../platform/runtime/params.def) 定义全部 65 项按 ID 升序排列的 5D 参数，固件内以只读 `.rodata` 二分查找（0 B RAM 元数据），并由 [gen_product.py](../../tools/v4/gen_product.py) 同步导出上位机 Schema：
+单一数据源 [params.def](../../platform/runtime/params.def) 定义全部 65 项按 ID 升序排列的 5D 参数，固件内以只读 `.rodata` 二分查找（0 B RAM 元数据），并由 [gen_product.py](../../tools/gen_product.py) 同步导出上位机 Schema：
 
 | 分组 | 范围 | 覆盖内容 | 典型权限 |
 | --- | --- | --- | --- |
@@ -109,10 +109,10 @@ AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套
 ## 当前已验证范围与待实现边界
 
 - **已实现并验证**：
-  - 离线门禁（[verify_v4.py](../../tools/v4/verify_v4.py)）：6 项门禁全部通过，包含架构边界与 11 头 DAG、3 产品生成、11 项全平台 + Mini G431 TLE5012B 15-bit + YG 扩展 CAN-FD 闭环物理仿真、ARMClang 体积审计、AT32F456 双目标全量链接、STM32G431 双目标全量链接与官方 `vector_mini_st_g431` Loader OTA 打包复检；
-  - Keil MDK 双芯片工程（[ESC-V5-AT32F456.uvprojx](../../products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) 与 [ESC-V5-STM32G431.uvprojx](../../products/vector_mini_g431/ESC-V5-STM32G431.uvprojx)）四目标全部通过 `UV4.exe` `0 Error(s), 0 Warning(s)` 编译；
+  - 离线门禁（[verify.py](../../tools/verify.py)）：9 项门禁全部通过，包含架构边界与 11 头 DAG、3 产品生成、11 项全平台 + Mini G431 TLE5012B 15-bit + YG 扩展 CAN-FD 闭环物理仿真、ARMClang 体积审计、AT32F456/STM32G431 双目标全量链接与官方 Bootloader OTA 打包复检、单元测试、Ruff 静态检查及文档链接与仓库卫生校验；
+  - Keil MDK 双芯片工程（[ESC-V5-AT32F456.uvprojx](../../products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) 与 [ESC-V5-STM32G431.uvprojx](../../products/vector_mini_g431/ESC-V5-STM32G431.uvprojx)）挂载于顶层工作区 [YG-ESC-V5.uvmpw](../../YG-ESC-V5.uvmpw)，四目标全部通过 `UV4.exe` `0 Error(s), 0 Warning(s)` 编译；
   - AT32F456 `yg_robot_v1_at32` 实机验证（空载关节样机）：官方 `UpgradeClient` CAN-FD OTA 升级与确认、全套角度/双编/持久化零位/2 圈齿槽标定、断电冷重启 3-LUT XIP 复载、0.25/0.50/0.10/0.05 rad/s 齿槽抑制与库仑摩擦前馈联开；
-  - 产线一键 CLI 工具见[5D 产线标定与验收 CLI 指南](../guides/v5_commission_cli.md)。
+  - 产线一键 CLI 工具见[5D 产线标定与验收 CLI 指南](../guides/commission_cli.md)。
 - **尚未覆盖实机验证（明确标识）**：
   - STM32G431 `vector_mini_g431` 实物上板通电验证（TIM1/ADC2 采样极性、SPI2 TLE5012B 实测角度、FDCAN1 500K/2M OTA 与闭环电机实跑，待硬件就位后按台架流程补齐）；
   - AT32F456 / STM32G431 带载大电流工况下的热保护、I²t 降额与长期温升实机验收；

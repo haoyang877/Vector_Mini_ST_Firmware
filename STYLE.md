@@ -1,6 +1,6 @@
 # 编程规范
 
-核对日期：2026-11-06。本文件是仓库自有代码的唯一编程规则来源。
+核对日期：2026-12-16。本文件是 5D 通用电机驱动平台仓库自有代码的唯一编程规则来源。
 职责、依赖和状态所有权见 [ARCHITECTURE.md](ARCHITECTURE.md)，执行流程见 [AGENTS.md](AGENTS.md)。
 
 ## 决策顺序与适用范围
@@ -14,11 +14,9 @@
 优先删除重复逻辑；接口服务真实需求；重构保持约定行为。
 新代码直接遵循本规范，已有代码在触及时整理；大范围重构单独计划，不夹带全仓改名。
 
-- 适用于 firmware、projects 中的自有代码，以及 loader、host_app、shared、tests、tools 和 templates。
-  自动扫描范围以 harness.toml 为准；不在扫描范围不等于免除规范。
-- 厂商 SDK、SEGGER、其他第三方及 CubeMX 生成区不统一格式；生成代码手改限 USER CODE。
-- 根目录 .editorconfig、.clang-format 和 Ruff 配置是格式来源，不新增模块级竞争规则。
-- tools/harness/style_debt.json 仅豁免哈希不变的历史问题；修改文件后须收敛，不扩大债务基线。
+- 适用于 `platform/`、`products/`、`shared/`、`sim/`、`tests/` 和 `tools/` 中的自有代码。
+- `vendor/` 下的厂商 CMSIS 与外设 SDK 保持原样，不统一格式也不改写上游源码。
+- 根目录 `.editorconfig`、`.clang-format` 和 `pyproject.toml`（Ruff）是格式来源，不新增模块级竞争规则。
 
 ## 设计判定表
 
@@ -109,17 +107,17 @@ target、measured、filtered、applied；标志使用 requested、active、valid
 - 使用 pathlib.Path，明确 subprocess 返回码；命令失败说明原因和修复方式。
 - 可执行行为放 main，导入无设备访问或其他执行副作用；路径、环境和会话显式传入。
 - 不用 assert 处理硬件安全前提、输入验证、STOP 或关断确认；离线测试断言可用。
-- 复用 tools/project_paths.py 与 tools/harness/common.py；业务辅助逻辑留在所属工具领域。
-  共用工具遵守同一设计判定表，不为共享加入产品特例分支。
+- 业务辅助逻辑留在所属工具模块（`tools/`）；共用工具遵守同一设计判定表，不为共享加入产品特例分支。
 
 ## 检查与重构验收
 
 | 内容 | 执行方式 |
 | --- | --- |
-| 排版、中文注释、已有可读性约束 | tools/run.py format --check 和 lint |
-| 工程引用、依赖及接口契约 | check_project_layout、check_architecture、check_interfaces |
-| 职责、命名词义、拆分、所有权 | 人工评审；现有检查器不代表全部规则已自动覆盖 |
-| 行为、协议、资源和时序 | 与改动相匹配的原生测试、编译、对照及必要实测 |
+| 架构依赖边界、11 头 DAG 与生成器 | `python tools/verify.py`（Gate 1~3） |
+| 闭环物理仿真、体积/栈审计与双 MCU 全量链接 + OTA 校验 | `python tools/verify.py`（Gate 4~6） |
+| 单元测试、CLI 离线仿真、Ruff 检查与文档卫生 | `python tools/verify.py`（Gate 7~9） |
+| 职责、命名词义、拆分、所有权 | 人工评审；自动检查器不代表全部规则已自动覆盖 |
+| 实机行为、功率热安全与时序 | 显式授权台架场景下通过 `tools/commission_cli.py` 验证 |
 
 格式化时指定本次文件，避免改动别人的工作；不新增相互竞争的模块规则。
 共享实现要有针对性测试；已有测试覆盖且仅整理命名/格式/注释时，优先复用，
@@ -132,26 +130,18 @@ target、measured、filtered、applied；标志使用 requested、active、valid
 未解释的输出、ABI、资源或镜像变化必须查明；源码位置/调试信息变化引起的差异也应说明。
 已有失败和未测范围单独记录，不把局部通过表述为整仓或硬件通过。
 
-## 标准样例与模板
+## 标准样例
 
-生产样例：[pi_controller.h](firmware/motor/control/pi_controller.h) /
-[pi_controller.c](firmware/motor/control/pi_controller.c)。
-阅读顺序为结构体契约 → Configure → Run → TrackOutput → Reset。
+生产样例：[drive_foc.h](platform/kernel/drive_foc.h) / [drive_foc.c](platform/kernel/drive_foc.c) 与 [axis_runtime.h](platform/runtime/axis_runtime.h)。
+阅读顺序为结构体契约 → Init / Configure → StepFast / StepCtrl → Reset。
 
-| 规范决策 | PI 样例体现 |
+| 规范决策 | 5D 内核样例体现 |
 | --- | --- |
-| 真实模块边界 | FOC、速度和位置控制共用，算法不依赖 BSP、APP 或厂商头 |
-| 状态所有权 | 调用方持有并串行访问 PiController，无隐藏全局状态 |
-| 数据聚合 | 一个小对象保留配置与运行字段，用注释分组，不新增复制或包装层 |
-| 检查边界 | 调用者提供有效输入，内核直接计算，不逐拍重复初始化校验 |
-| 生命周期 | 零初始化或 Reset 建立运行状态，Configure 保留积分，Reset 保留配置 |
-| 命名与单位 | sample_period_s 固定单位；其余输入/输出的单位关系在头文件约定 |
-| 简洁实现 | 仅四个真实公共操作及复用的私有限幅函数，运算顺序直接可读 |
+| 真实模块边界 | 算法零 `#if MCU/BOARD` 条件编译，不依赖 MCU 寄存器或协议帧格式 |
+| 状态所有权 | 上层 `AxisRuntime` 持有并按上下文边界串行访问，无隐藏全局可变状态 |
+| 数据聚合 | 配置与运行态边界清晰，热路径只读快照零拷贝、零动态分配 |
+| 检查边界 | 边界入口做三重硬钳位，20 kHz 快环可依赖前置契约做到 O(1) 零除法 |
+| 命名与单位 | 物理量固定 SI 单位后缀（`_a`/`_v`/`_rad`/`_rad_s`/`_nm`/`_s`） |
 
 该样例只适合可信输入的确定性计算，不能把“不逐拍校验”照搬到协议、Flash 或硬件入口。
-有限输入也须确保中间计算不溢出；调用方不得把未初始化对象交给 Run。
-既有接口和布局保留，避免为形式改动全部调用方；验证应覆盖调用契约与数值行为。
-
-新模块从 [templates](templates/README.md) 选择相近起点，删除不需要的状态和接口；
-模板是边界处理示例，不要求每个算法拥有配置结构、初始化标志或错误枚举。
-不复制产品限值，也不把某个样例的局部前提升级为全仓规则。
+新增维度驱动（功率板、MCU、电机、传感器、负载）时直接参考同层已有实现，保持接口正交，不复制产品限值。

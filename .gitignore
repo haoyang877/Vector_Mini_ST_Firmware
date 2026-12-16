@@ -19,15 +19,15 @@
 *.bin
 *.Bak
 
-#Keil Project screen layout file
+# Keil Project screen layout & user option files
 *.uvguix.*
-*.uvgui.* 
+*.uvgui.*
+*.uvoptx
+*.scvd
 
-#JLINK file
+# J-Link & debug sessions
 JLinkLog.txt
 *.dbgconf
-
-#Keil/J-Link debug session
 .omo/
 .opencode/
 __pycache__/
@@ -35,20 +35,12 @@ __pycache__/
 # Local motor-control captures
 data_recoder/
 
-# Generated analysis and test output
+# Generated analysis, builds, and test outputs
 /outputs/
-
-# Local scratch (patch probes, downloaded references)
 /tmp/
 
-# Local Python runtimes, caches and host packaging output
+# Local Python runtimes & caches
 .pytest_cache/
 .ruff_cache/
 .venv/
-.harness.local.toml
 *.egg-info/
-/host_app/build/
-/host_app/dist/
-
-# Cargo build output
-/host_app/rust/target/

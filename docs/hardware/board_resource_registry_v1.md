@@ -5,9 +5,9 @@
 适配对象、修改边界和后置事项
 本表登记资源和参数，不以型号已列出表示完整APP或实机验收通过。
 
-当前可编辑的BSP资源入口是
-[STM32资源头](../../firmware/platform/bsp/mcu/stm32g4/mcu_resources.h)和
-[AT32资源头](../../firmware/platform/bsp/mcu/at32f456/mcu_resources.h)。
+当前可编辑的 5D 芯片引脚与资源入口是
+[STM32 资源头](../../platform/mcu/stm32g431/stm32g431_pins.h)和
+[AT32 资源头](../../platform/mcu/at32f456/at32f456_pins.h)。
 下表保留硬件接线资料，未启用焊盘不表示驱动已接入；软件现用资源及IRQ以资源头为准。
 
 ## 板卡资源
@@ -17,7 +17,7 @@
 | MCU | STM32G431CBUx | AT32F456CCU7 |
 | 主频 / 外部晶振 | 170MHz / 8MHz | 180MHz / 8MHz |
 | Flash / RAM | 128KiB / 32KiB | 256KiB / 108KiB |
-| 参数存储 | 0x0801C000，16KiB | 0x0803C000，16KiB |
+| 参数存储（5D 分仓） | `0x0801C000`（Page A 6 KiB + Page B1/B2 各 2 KiB，保留 `0x0801F800` 生产页） | `0x0801C000`（与 G431 统一 5D 分仓，保留 `0x0801F800` 生产页） |
 | PWM / 控制频率 | TIM1，20kHz | TMR1，20kHz |
 | U相PWM（上 / 下桥） | PA8 / PA7，CH1 / CH1N | PA9 / PB0，CH2 / CH2C |
 | V相PWM（上 / 下桥） | PA9 / PB0，CH2 / CH2N | PA10 / PB1，CH3 / CH3C |
@@ -48,7 +48,7 @@
 | 项目 | HT8115-4 | YQ-5708 | YQ-5740 | YQ-8116 |
 | --- | --- | --- | --- | --- |
 | 当前配套板卡 | Vector Mini ST | AT32F456 | AT32F456 | AT32F456 |
-| 配置段 | [HT8115-4](../../firmware/config/motor_profile_config.h) | [YQ-5708](../../firmware/config/motor_profile_config.h) | [YQ-5740](../../firmware/config/motor_profile_config.h) | [YQ-8116](../../firmware/config/motor_profile_config.h) |
+| 配置段 | [HT8115-4](../../products/vector_mini_g431/motor_presets.c) | [YQ-5708](../../products/yg_robot_v1_at32/joint_presets.c) | [YQ-5740](../../products/yg_robot_v1_at32/joint_presets.c) | 待扩展 |
 | 产品轴选择 | 0x03/04/05 左右轮及 ROLL | 0x07 YAW | 0x06 PITCH | 待适配 |
 | 装配配置 | 无阻尼环 / 有阻尼环 | 当前装配 | 当前装配 | 暂定HT基线 |
 | 极对数 | 21 | 14 | 14 | 暂同HT |
@@ -70,12 +70,12 @@ YQ-5740复用5708电气参数。YQ-8116全部继承值均为暂定。
 5708/5740磁链按`ψ=Kt/(1.5×极对数)`反算；惯量按用户确认的SI值，不再乘截图的e-4。
 惯量先作为型号配置数据保存，未新增通信/Flash字段，也未接入控制算法。
 5708/5740电流幅值由原2.5/7.5Arms折算；电机规格不自动改变应用保护阈值。历史台架曾使用3A保护，当前正式工程阈值见固件配置。
-新默认值不覆盖已存PI；配置选择和后续新增型号的方法见[配置说明](../../firmware/config/README.md)。
+新默认值不覆盖已存 PI；5D 四级覆盖链与新增型号方法见[5D 平台架构](../architecture/motor_platform_v5.md)。
 
 ## 配置入口与备注
 
-- 旧板：[板卡配置](../../firmware/config/board_config.h)、[电机选择入口](../../firmware/config/motor_profile_config.h)。
-- AT32F456：[板卡配置](../../firmware/config/board_config.h)、[台架电机配置](../../tests/bench/at32f456/closedloop_bench.c)。
+- STM32G431（Vector Mini ST）：[板级换算](../../platform/boards/mini_g431_v1/board_mini_g431_v1.c)、[电机预设](../../products/vector_mini_g431/motor_presets.c)。
+- AT32F456（YG ESC v1）：[板级换算](../../platform/boards/yg_esc_v1/board_yg_esc_v1.c)、[关节预设](../../products/yg_robot_v1_at32/joint_presets.c)。
 - 旧板图纸为2mΩ，当前默认工程为6mΩ；新板PA3电压、PA4电流按实板确认。PB5有对地0Ω，使用LED前需确认实装。
 - 详细参数依据与电流能力核算见[新板输入记录](at32f456_configuration_v1.md)；过程和测试结果
 

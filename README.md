@@ -1,75 +1,53 @@
-# YG-ESC
+# YG-ESC v5 — 5D 通用电机驱动平台
 
 <img src="./docs/assets/project/logo.png" width="600"/>
 
-## 选择板卡与固件工程
+面向永磁同步电机（PMSM）与机器人关节/直线模组的 **5D 正交通用电机驱动平台**，核心源码（控制、负载动力学、传感融合、参数分仓、自辨识标定与可插拔协议）零 `#if MCU/BOARD` 条件编译，已原生支持 **AT32F456** 与 **STM32G431** 双芯片。
 
-Vector Mini 是面向永磁同步电机的单轴 FOC 驱动固件。独立 APP 从 Flash 起始地址直接启动。LoaderApp 是由 Loader 校验并跳转启动的电机 APP。Loader 自身是独立的启动与升级镜像。表中的基址取工程链接布局。
+## 顶层目录结构
 
-| 板型 | 镜像 | Keil 工程 | 链接基址 | 升级命令 |
-| --- | --- | --- | --- | --- |
-| STM32G431 | 独立 APP | [ESC-APP-STM32G431](projects/stm32g4/MDK-ARM/ESC-APP-STM32G431.uvprojx) | `0x08000000` | 56/57 未绑定 |
-| STM32G431 | LoaderApp | [ESC-APP-STM32G431-LoaderApp](projects/stm32g4/MDK-ARM/ESC-APP-STM32G431-LoaderApp.uvprojx) | `0x08004000` | 56 停机交接、57 镜像确认 |
-| STM32G431 | Loader | [YG2026_ESC_LOADER](loader/targets/vector_mini_st_g431/YG2026_ESC_LOADER.uvprojx) | `0x08000000` | 接收升级命令 50–55 |
-| AT32F456 | 独立 APP | [ESC-APP-AT32F456-Standalone](projects/at32f456/application/ESC-APP-AT32F456-Standalone.uvprojx) | `0x08000000` | 56/57 未绑定 |
-| AT32F456 | LoaderApp | [ESC-APP-AT32F456](projects/at32f456/application/ESC-APP-AT32F456.uvprojx) | `0x08004000` | 56 停机交接、57 镜像确认 |
-| AT32F456 | Loader | [ESC-LOADER-AT32F456](loader/targets/yg_esc_v1_at32f456/ESC-LOADER-AT32F456.uvprojx) | `0x08000000` | 接收升级命令 50–55 |
-| AT32F456（5D v5） | Standalone / LoaderApp | [ESC-V5-AT32F456](products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) | `0x08000000` / `0x08004000` | 56/57 OTA、5D 参数与标定 |
-| STM32G431（5D v5） | Standalone / LoaderApp | [ESC-V5-STM32G431](products/vector_mini_g431/ESC-V5-STM32G431.uvprojx) | `0x08000000` / `0x08004000` | 56/57 OTA、5D 参数与标定 |
-
-配套 APP 使用带连字符的工作区，默认选中 AT32F456 LoaderApp。独立 APP 使用带下划线的工作区。Loader 工程从表中单独打开。[配套工作区 YG-ESC](YG-ESC.uvmpw) · [独立工作区 YG_ESC](YG_ESC.uvmpw) · [Keil 使用说明](README.md#选择板卡与固件工程)
-
-## 阅读固件代码
-
-固件设计按四个主题维护：[架构设计](docs/architecture/software_architecture.md)（5D 平台见[5D 通用电机驱动平台](docs/architecture/motor_platform_v5.md)与[5D 产线 CLI 指南](docs/guides/v5_commission_cli.md)）、[状态机设计](docs/architecture/motor_state_machine_v1.md)、[通信协议设计](docs/protocols/README.md)、[参数管理设计](docs/architecture/parameter_ownership_v1.md)。查找源码、Keil 工程及离线测试时使用[文件导航](docs/architecture/software_architecture.md#产品及依赖)。
-
-人工调试的观测对象、变量清单、单位和枚举值见
-[Keil Watch 只读观测指南](firmware/app/README.md)。
-Watch 只用于观察；符号必须匹配板上固件，不能直接修改内部模式、目标或 PWM 来启动电机。
-
-```powershell
-python -m pip install uv==0.12.16
-uv sync --locked --extra dev
-uv run python tools/run.py doctor --profile pr
-uv run python tools/run.py verify --profile pr
-
-# 兼容的底层入口仍然可用
-python tools/run.py --list
-python tools/run.py check_project_layout
-python tools/run.py build_firmware
-python tests/run.py
+```text
+YG-ESC-V5.uvmpw      # 统一 Keil MDK 多工程工作区（含 AT32F456 与 STM32G431）
+platform/            # 5D 正交核心：boards / mcu / motors / sensors / load / kernel / runtime / commissioning / protocol
+products/            # 声明式产品装配（product.yaml、预设、链接脚本、Keil AC6 双目标工程、main）
+shared/              # 跨 APP/Loader/主机共享契约：CAN-FD 帧/CRC、身份页、OTA 邮箱、目标布局
+vendor/              # 最小厂商 CMSIS/外设源码与启动汇编（AT32F45x 11 驱动；STM32G4 纯 CMSIS 0 HAL）
+sim/                 # PC 真物理 PMSM 闭环仿真（11+2 项全平台回归）
+tools/               # 生成器、双芯片构建器、一站式 9 项门禁 verify.py、产线 CLI 与 CAN-FD OTA 工具
+tests/               # 离线 Python 单元测试
+docs/                # 5D 架构契约、产线 CLI 手册与硬件原理图/电机曲线
+outputs/             # git 忽略目录：构建产物、OTA 升级包与验收报告
 ```
 
-统一验证会在 `outputs/runs/<run-id>/summary.json` 留下与 Git 提交、工具版本和产物哈希
-绑定的证据。`quick` 与 `pr` 完全离线；`release` 只构建、不烧录；台架命令必须显式提供
-工作台配置与场景。项目协作约定见 [AGENTS.md](AGENTS.md)，架构地图见
-[ARCHITECTURE.md](ARCHITECTURE.md)，文档入口见 [docs/README.md](docs/README.md)。
+## 快速入口
 
-代码风格和可读性规则见 [STYLE.md](STYLE.md)。新 C 模块和 Python 命令应从持续接受
-CI 检查的 [templates](templates/README.md) 示例开始，再按模块职责进行重命名和裁剪。
+### Keil MDK 工程（AC6 `-Oz` + MicroLIB）
 
-## 电机控制与配置
+直接打开根目录工作区 **[YG-ESC-V5.uvmpw](YG-ESC-V5.uvmpw)**，或单独打开对应产品工程：
 
-两板共用有感电机控制、编码器标定和 CAN FD 启停、目标及反馈接口。速度和位置模式通过外环产生电流参考。在线参数命令 120–122 当前返回不支持；角度标定完成后的参数持久化由 APP 前台执行。[控制执行](docs/architecture/motor_execution_core_v3.md) · [标定流程](docs/guides/calibration_process.md) · [参数记录](firmware/parameters/README.md#storage)
+| 芯片 / 产品 | 工程入口 | 链接目标 | 链接基址 |
+| --- | --- | --- | --- |
+| AT32F456 · 机器人关节 | [ESC-V5-AT32F456.uvprojx](products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) | `Standalone` / `LoaderApp` | `0x08000000` / `0x08004000` |
+| STM32G431 · Vector Mini | [ESC-V5-STM32G431.uvprojx](products/vector_mini_g431/ESC-V5-STM32G431.uvprojx) | `Standalone` / `LoaderApp` | `0x08000000` / `0x08004000` |
 
-STM32G431 原板使用板载 SPI 编码器。AT32F456 根据有效轴记录的节点和 AXS2 身份装配关节或轮轴，型号、减速比和限值见[五轴配置](docs/guides/at32f456_five_axes.md)。各板外设接线与原理图见[硬件资料](docs/hardware/README.md)。
+### 命令行一键构建与 9 项离线验证
 
-## 注意事项
+```powershell
+# 运行全部 9 项离线门禁（架构边界/11头DAG/生成器/PC仿真/ARMClang/AT32+G431双芯片构建与OTA校验/单测/Ruff/文档）
+uv run python tools/verify.py
 
-> STM32G431 原板的 PB8 引脚为BOOT0引脚，在设计时由于引脚紧张复用成FDCAN1_RX，让程序正常启动需要使用STM32CubeProgrammer将BOOT0软件下拉。
+# 单独构建 AT32F456 或 STM32G431 双目标并验证官方 Loader OTA 包
+uv run python tools/build_at32f456.py
+uv run python tools/build_stm32g431.py
 
-> 当前固件默认按 **8 串常规三元锂电池（满充 33.6 V）**配置母线保护：欠压 24.0 V、过压 34.0 V、快速过压 34.5 V；启动/故障清除后重新使能要求 25.6–33.8 V。保护配置与验证见 [8S 母线电压保护](docs/architecture/motor_state_machine_v1.md#故障与恢复边界)。这是固件配置，不代表板级耐压认证；原硬件超过 35 V 可能损坏的约束仍保留。
+# 离线查看 65 项 5D 参数字典与产线 CLI 仿真自检
+uv run python tools/commission_cli.py params list
+uv run python tools/commission_cli.py check-offline
+```
 
-> 原始手册见 [Vector_User Manual.pdf](<docs/hardware/Vector_User Manual.pdf>)。其中 USB/VOFA 章节属于历史功能；当前接口见[设备发现与支持范围](docs/protocols/README.md#device)。
+## 文档导航
 
-## 参考项目
-
-**ODRIVE**:https://github.com/odriverobotics/ODrive
-
-**VESC**:https://github.com/vedderb/bldc
-
-**MIT**:https://github.com/bgkatz/3phase_integrated
-
-**AXDR**:https://oshwhub.com/lylssy/foc_driver
-
-**dgm**:https://github.com/codenocold/dgm
+- 架构与模块边界：[ARCHITECTURE.md](ARCHITECTURE.md) · [5D 通用平台架构设计](docs/architecture/motor_platform_v5.md)
+- 构建与产线一键标定 CLI：[5D 产线 CLI 指南](docs/guides/commission_cli.md)
+- 硬件原理图与电机参数：[硬件设计输入](docs/hardware/README.md)
+- 编程规范与协作入口：[STYLE.md](STYLE.md) · [AGENTS.md](AGENTS.md)

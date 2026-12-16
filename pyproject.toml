@@ -1,31 +1,13 @@
 [project]
-name = "vector-mini-st-harness"
-version = "0.1.0"
-description = "Reproducible build, test, analysis, and bench tooling for Vector Mini ST firmware"
+name = "yg-esc-v5-platform"
+version = "5.0.0"
+description = "5D General-Purpose Motor Drive Platform tooling and offline verification"
 requires-python = ">=3.13,<3.14"
 dependencies = []
 
 [project.optional-dependencies]
-desktop = ["PySide6==6.8.3"]
-maintenance = [
-  "intelhex==2.3.0",
-  "pyelftools==0.32",
-  "pylink-square==2.0.2",
-]
-test = [
-  "intelhex==2.3.0",
-  "numpy==2.5.3",
-]
-analysis = [
-  "matplotlib==3.11.2",
-  "numpy==2.5.3",
-]
 dev = [
-  "PySide6==6.8.3",
-  "intelhex==2.3.0",
   "clang-format==20.1.8",
-  "matplotlib==3.11.2",
-  "numpy==2.5.3",
   "ruff==0.13.2",
   "ziglang==0.16.0",
 ]
@@ -38,8 +20,7 @@ target-version = "py313"
 line-length = 100
 extend-exclude = [
   "outputs",
-  "firmware/third_party",
-  "firmware/platform/stm32g4/cubemx",
+  "vendor",
 ]
 
 [tool.ruff.lint]

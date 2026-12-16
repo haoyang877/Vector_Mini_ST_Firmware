@@ -1,0 +1,201 @@
+"""5D 通用电机驱动平台产线 CLI 离线单元测试（纯内存仿真，零硬件访问）。"""
+
+from __future__ import annotations
+
+import json
+import math
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import commission_cli as cli  # noqa: E402
+
+
+class TestCommissionCliOffline(unittest.TestCase):
+    """验证 5D 产线 CLI 参数字典、协议编解码、标定流程、安全门禁与频谱验收。"""
+
+    def setUp(self) -> None:
+        self.catalog = cli.ParamCatalog()
+        self.mock = cli.Mock5dAxisTransport(node=7, catalog=self.catalog)
+        self.client = cli.Platform5dClient(self.mock, 7, catalog=self.catalog)
+
+    def test_param_catalog_resolution_and_codec(self) -> None:
+        """单一数据源 params.def 须能按名称和十六进制 ID 解析并无损编解码。"""
+        self.assertGreaterEqual(len(self.catalog.entries), 50)
+        entry_by_name = self.catalog.resolve("cogging_comp_gain")
+        entry_by_hex = self.catalog.resolve("0x0206")
+        self.assertEqual(entry_by_name, entry_by_hex)
+        self.assertEqual(entry_by_name.type_code, 2)
+
+        bits_f = cli.encode_param_bits(2, 0.85)
+        self.assertAlmostEqual(float(cli.decode_param_bits(2, bits_f)), 0.85, places=5)
+        bits_i = cli.encode_param_bits(1, -1)
+        self.assertEqual(cli.decode_param_bits(1, bits_i), -1)
+        with self.assertRaises(ValueError):
+            cli.encode_param_bits(2, float("nan"))
+
+    def test_identify_caps_state_and_uid_guard(self) -> None:
+        """三页身份查询、能力表、44B 遥测解码与 UID 强校验须一致生效。"""
+        info = self.client.identify(expected_uid=self.mock.uid)
+        self.assertEqual(info["node"], 7)
+        self.assertEqual(info["role"], 1)
+        self.assertEqual(info["boot_state"], 1)
+        self.assertEqual(info["target_layout"]["app_base"], "0x08004000")
+
+        with self.assertRaises(ValueError):
+            self.client.identify(expected_uid=bytes(12))
+
+        caps = self.client.get_caps()
+        self.assertEqual(caps["max_full_frame"], 64)
+
+        state = self.client.get_state()
+        self.assertEqual(state.state, 5)
+        self.assertEqual(state.fault_bits, 0)
+        self.assertAlmostEqual(state.vbus_v or 0.0, 28.0, places=2)
+        self.assertIn("ROTOR_ONLINE", cli.decode_health_flags(state.sensor_health))
+
+    def test_param_rw_save_and_restore(self) -> None:
+        """5D 2 字节原生 ID 参数读写、保存与恢复默认须完整闭环。"""
+        self.client.write_param("cogging_comp_gain", 0.75)
+        _, val = self.client.read_param("0x0206")
+        self.assertAlmostEqual(float(val), 0.75, places=5)
+
+        self.client.save_params()
+        self.assertEqual(self.mock.saved_count, 1)
+
+        self.client.restore_defaults()
+        _, restored = self.client.read_param("cogging_comp_gain")
+        self.assertAlmostEqual(float(restored), 1.0, places=5)
+
+    def test_freeze_frame_present_and_absent(self) -> None:
+        """Type 128 故障黑匣子在无故障返回 None，有冻结帧时完整解码 64B。"""
+        self.assertIsNone(self.client.read_freeze_frame())
+
+        raw = cli.FREEZE_FRAME_STRUCT.pack(
+            cli.FREEZE_FRAME_MAGIC,
+            0x00000004,  # OV
+            0x00000004,
+            12345,
+            (1 << 8) | 2,
+            16384,
+            3450,
+            100,
+            -50,
+            -50,
+            0,
+            120,
+            10,
+            450,
+            420,
+            455,
+            32768,
+            32768,
+            32768,
+            0x0007,
+            1.25,
+            -0.5,
+            80,
+            0x0001,
+            0xAABBCCDD,
+        )
+        self.mock.freeze_frame = raw
+        ff = self.client.read_freeze_frame()
+        self.assertIsNotNone(ff)
+        assert ff is not None
+        self.assertEqual(ff["first_fault_bit"], "0x00000004")
+        self.assertAlmostEqual(ff["vbus_v"], 34.5, places=2)
+        self.assertAlmostEqual(ff["elec_angle_deg"], 90.0, places=2)
+        self.assertAlmostEqual(ff["joint_pos_rad"], 1.25, places=4)
+
+    def test_commissioning_sequence_and_fault_abort_safety(self) -> None:
+        """正常标定应推进到 IDLE；中途故障须自动取消任务并下发 Type 110 关波。"""
+        progress_log: list[tuple[str, int]] = []
+        res = self.client.run_commissioning_task(
+            "cogging",
+            poll_interval_s=0.0,
+            on_progress=lambda name, pct: progress_log.append((name, pct)),
+        )
+        self.assertTrue(res["passed"])
+        self.assertEqual(res["task_id"], 9)
+        self.assertTrue(any(pct == 100 for _, pct in progress_log))
+
+        zero_res = self.client.run_commissioning_task("set-zero", poll_interval_s=0.0)
+        self.assertTrue(zero_res["passed"])
+        self.assertTrue(self.mock.sensor_health & (1 << 3))
+
+        # 注入故障：必须触发异常且自动执行 cancel + stop
+        self.mock.fail_task_id = 4
+        with self.assertRaises(RuntimeError):
+            self.client.run_commissioning_task("rotor-lut", poll_interval_s=0.0)
+        self.assertGreaterEqual(self.mock.cancel_count, 1)
+        self.assertGreaterEqual(self.mock.stop_count, 1)
+
+    def test_cogging_verification_metrics_and_gain_restore(self) -> None:
+        """齿槽补偿闭环对比验收须准确计算 24 槽主频 dB 抑制并恢复原增益与停机。"""
+        self.client.write_param("cogging_comp_gain", 0.65)
+        eval_res = cli.run_cogging_verification(
+            self.client,
+            speed_rad_s=0.25,
+            settle_s=0.4,
+            measure_s=1.0,
+            sample_interval_s=0.0,
+            cogging_order=24,
+            min_tone_db=15.0,
+            min_rms_reduction_pct=50.0,
+            clock=self.mock.clock,
+        )
+        self.assertTrue(eval_res["passed"])
+        self.assertAlmostEqual(
+            eval_res["target_freq_hz"], 24.0 * 40.0 * 0.25 / (2.0 * math.pi), places=1
+        )
+        self.assertGreater(eval_res["tone_suppression_db"], 22.0)
+        self.assertGreater(eval_res["rms_reduction_pct"], 85.0)
+        # 验收结束后须已关波并恢复原增益 0.65
+        self.assertEqual(self.mock.state, 5)
+        _, restored_gain = self.client.read_param("cogging_comp_gain")
+        self.assertAlmostEqual(float(restored_gain), 0.65, places=5)
+
+    def test_motion_safety_guard_blocks_unconfirmed_cli(self) -> None:
+        """未显式声明 --confirm-motion-safe 时，转动类标定与齿槽验收须直接拒绝。"""
+        with self.assertRaises(RuntimeError):
+            cli.main(["calibrate", "--node", "7", "--suite", "cogging-only"])
+        with self.assertRaises(RuntimeError):
+            cli.main(["verify-cogging", "--node", "7"])
+
+    def test_cli_check_offline_and_params_list(self) -> None:
+        """check-offline 须完整跑通并输出合法 JSON 证据报告，不接触任何硬件。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "offline_report.json"
+            rc = cli.main(["check-offline", "--out", str(out_path)])
+            self.assertEqual(rc, 0)
+            data = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertFalse(data["hardware_contacted"])
+            self.assertTrue(data["passed"])
+            self.assertGreaterEqual(data["param_count"], 50)
+            self.assertTrue(data["cogging_verification"]["passed"])
+
+        # params list 纯离线列出参数表
+        self.assertEqual(cli.main(["params", "list"]), 0)
+
+    def test_decode_feedback_invalid_sentinel_handling(self) -> None:
+        """44B 反馈中 valid_bits 清零的槽位应解码为 None 而非错误哨兵数值。"""
+        buf = bytearray(44)
+        struct.pack_into("<HHI", buf, 0, 0, 1, 0)
+        struct.pack_into("<4i", buf, 8, -0x80000000, -0x80000000, -0x80000000, -0x80000000)
+        struct.pack_into("<H", buf, 24, 0)
+        struct.pack_into("<7h", buf, 26, -32768, -32768, -32768, -32768, -32768, -32768, -32768)
+        struct.pack_into("<4B", buf, 40, 7, 5, 0, 0)
+        snap = cli.decode_feedback_44b(bytes(buf))
+        self.assertIsNone(snap.joint_pos_rad)
+        self.assertIsNone(snap.joint_vel_rad_s)
+        self.assertIsNone(snap.vbus_v)
+        self.assertIsNone(snap.iq_a)
+
+
+if __name__ == "__main__":
+    unittest.main()

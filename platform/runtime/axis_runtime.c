@@ -346,7 +346,8 @@ AXIS_COLD PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt
     axis->staged_cfg = axis->active_cfg;
     axis->staged_load = axis->active_load;
 
-    if (!axis->param_store.loaded_from_flash && axis->param_store.ram.sensor_fusion_mode == 0U)
+    if (!axis->param_store.loaded_from_flash && !axis->param_store.legacy_calib_loaded &&
+        axis->param_store.ram.sensor_fusion_mode == 0U)
     {
         axis->param_store.ram.sensor_fusion_mode = (uint32_t)opt->default_fusion_mode;
     }
@@ -1078,7 +1079,8 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
     tel->output_age_ms = axis->output_seen ? (now_ms - axis->last_output_update_ms) : 0xFFFFFFFFU;
     tel->sample_counter = axis->outer_tick_count;
     tel->comm_epoch = axis->comm_epoch;
-    bool has_hall = (axis->fusion.output_kind == SENSOR_KIND_LINEAR_HALL);
+    bool has_hall = (axis->fusion.mode == FUSION_MODE_DUAL_MULTITURN &&
+                     axis->fusion.output_kind == SENSOR_KIND_LINEAR_HALL);
     bool hall_fresh = has_hall && axis->fusion.last_output_valid && tel->output_age_ms <= 10U;
     bool tracked_fresh =
         ((fb.health_flags & SENSOR_HEALTH_MULTITURN_READY) != 0U) && tel->output_age_ms <= 10U;

@@ -944,6 +944,30 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     assert(store.ram.can_node_id == 5U && store.legacy_mech_zero_q15 == mz_roll);
     assert((calib.calib_flags & SENSOR_CALIB_FLAG_JOINT_ZERO) != 0U);
     assert(fabsf(calib.joint_zero_rad - (0.5f * PLAT_PI)) < 1e-4f);
+
+    /* 验证 AT32 单二进制（默认 DUAL_MULTITURN）在直驱老 schema14 板上不覆盖 SINGLE_ROTOR 且不误报 Hall */
+    static AxisRuntime roll_axis;
+    SimAxisPlant *rp = SimMcu_GetPlant(0U);
+    rp->pole_pairs = 21U;
+    rp->gear_ratio = 1.0f;
+    rp->rotor_angle_rad = 2.0f;
+    AxisInitOptions roll_opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_LINEAR_HALL,
+        .default_fusion_mode = FUSION_MODE_DUAL_MULTITURN,
+        .preset_fn = YgRobotV1_ApplyJointPreset,
+    };
+    assert(Axis_Init(&roll_axis, &roll_opt) == PLAT_OK);
+    assert(roll_axis.fusion.mode == FUSION_MODE_SINGLE_ROTOR);
+    run_sim_ticks(&roll_axis, 1U, 200U);
+    AxisTelemetry roll_tel;
+    Axis_ReadTelemetry(&roll_axis, &roll_tel);
+    assert(roll_axis.fusion.multiturn_locked);
+    assert(roll_tel.output_flags == 0x0EU && !isfinite(roll_tel.output_hall_rad));
+    assert(fabsf(roll_tel.joint_pos_rad - (2.0f - 0.5f * PLAT_PI)) < 0.01f);
     puts("[PASS] Test 9: Legacy schema14 + OEN3 zero-RAM XIP import (CAN bitrate/0x70 CRC/Roll zero) "
          "+ Page B coexistence");
 }

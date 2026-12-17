@@ -1552,7 +1552,9 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
         {
             /* 严格对齐现役 16B ProtocolCaps 线格式（无 4B 状态头） */
 #if CFG_ENABLE_LEGACY_HOST_COMPAT
-            uint32_t feats = PROTOCOL_FEATURE_MOTION_LEASE | PROTOCOL_FEATURE_PARAMETER_SERVICE |
+            /* 必须包含 0x1D00 (bit8/10/11/12)，供 5 号机现役 motord yg_esc_identity_compatible() 验签通过 */
+            uint32_t feats = (1UL << 8U) | (1UL << 10U) | (1UL << 11U) | (1UL << 12U) |
+                             PROTOCOL_FEATURE_MOTION_LEASE | PROTOCOL_FEATURE_PARAMETER_SERVICE |
                              PROTOCOL_FEATURE_JOB_STATUS | PROTOCOL_FEATURE_OUTPUT_FEEDBACK |
                              (1UL << 18U) | PROTOCOL_FEATURE_OUTPUT_COORDINATES |
                              PROTOCOL_FEATURE_MOTOR_AXIS_SPEED |

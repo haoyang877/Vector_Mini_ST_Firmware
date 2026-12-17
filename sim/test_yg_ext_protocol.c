@@ -556,7 +556,8 @@ int main(void)
     rep = expect_yg_reply(&tx, 2U);
     uint32_t caps_f = YgProtocol_ReadU32Le(rep.payload);
     assert(rep.payload_length == 16U);
-    assert(caps_f == (PROTOCOL_FEATURE_MOTION_LEASE | PROTOCOL_FEATURE_PARAMETER_SERVICE |
+    assert((caps_f & 0x1D00UL) == 0x1D00UL);
+    assert(caps_f == (0x1D00UL | PROTOCOL_FEATURE_MOTION_LEASE | PROTOCOL_FEATURE_PARAMETER_SERVICE |
                       PROTOCOL_FEATURE_JOB_STATUS | PROTOCOL_FEATURE_OUTPUT_FEEDBACK |
                       (1UL << 18U) | PROTOCOL_FEATURE_OUTPUT_COORDINATES |
                       PROTOCOL_FEATURE_MOTOR_AXIS_SPEED | PROTOCOL_FEATURE_FEEDBACK_METADATA |

@@ -303,4 +303,70 @@ typedef struct
     uint16_t sample_rate_hz;
 } AxisScopeStatus;
 
+/* 现役 5 轴向日葵周期位置 / MIT v1 (Type 200~204, CAPS bit29/30/31) 跨层值对象 */
+#define CYCLIC_OP_STATUS 0U
+#define CYCLIC_OP_ARM_SHADOW 1U
+#define CYCLIC_OP_ARM_ACTIVE 2U
+#define CYCLIC_OP_DISARM 3U
+#define CYCLIC_OP_ARM_MIT 4U
+
+#define CYCLIC_FLAG_SYNCED (1U << 0)
+#define CYCLIC_FLAG_APPLIED (1U << 1)
+#define CYCLIC_FLAG_MIT_TERMINAL (1U << 2)
+#define CYCLIC_DETAIL_WAIT_SETTLED 1U
+
+typedef struct
+{
+    uint32_t kp_unm_per_rad;
+    uint32_t kd_unm_per_rad_s;
+    uint32_t torque_per_amp_unm_per_a;
+    uint32_t current_slew_ua_per_s;
+    uint32_t terminal_ki_unm_per_rad_s;
+    uint32_t terminal_limit_unm;
+    bool terminal;
+} CyclicMitGains;
+
+typedef struct
+{
+    uint8_t mode;
+    uint8_t flags;
+    uint16_t last_sequence;
+    uint32_t session;
+    uint32_t last_execute_tick_ms;
+    uint32_t received;
+    uint32_t applied;
+    uint32_t rejected;
+    uint32_t missing;
+    uint32_t max_late_us;
+    int32_t captured_reference_output_urad;
+    int32_t captured_iq_ma;
+    uint16_t detail;
+} CyclicStatusSnap;
+
+typedef struct
+{
+    int32_t position_urad;
+    int32_t speed_urad_s;
+    int32_t dynamics_u; /* Type202: acceleration_urad_s2; Type203: feedforward_unm */
+} CyclicAxisPoint;
+
+typedef struct
+{
+    uint32_t session;
+    uint32_t execute_tick_ms;
+    uint16_t sequence;
+    uint16_t settled_mask;
+    bool mit;
+    CyclicAxisPoint axes[3];
+} CyclicBroadcastPoint;
+
+typedef struct
+{
+    uint32_t session;
+    uint32_t sample_ms;
+    int32_t position_urad;
+    int16_t speed_mrads;
+    uint16_t current_budget_ma;
+} CyclicMitFeedbackFrame;
+
 #endif /* PLATFORM_TYPES_H */

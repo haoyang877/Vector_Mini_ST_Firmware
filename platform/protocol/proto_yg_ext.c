@@ -49,6 +49,15 @@
 #define YG_EXT_MSG_CALIBRATION 160U
 #define YG_EXT_MSG_JOB_STATUS 161U
 #define YG_EXT_MSG_JOB_CANCEL 162U
+#define YG_EXT_MSG_CYCLIC_CONTROL 200U
+#define YG_EXT_MSG_CYCLIC_SYNC 201U
+#define YG_EXT_MSG_CYCLIC_POINT 202U
+#define YG_EXT_MSG_CYCLIC_MIT_POINT 203U
+#define YG_EXT_MSG_CYCLIC_MIT_FEEDBACK 204U
+
+#define YG_FEATURE_CYCLIC_POSITION (1UL << 29U)
+#define YG_FEATURE_CYCLIC_MIT (1UL << 30U)
+#define YG_FEATURE_CYCLIC_MIT_TERMINAL (1UL << 31U)
 
 #define YG_MASTER_NODE_ID 2U
 #define YG_V5_STATE_SELECTOR 0x80U
@@ -344,16 +353,17 @@ static uint8_t align_can_fd_len(size_t len)
     return 0U;
 }
 
-static void send_yg_frame(const ProtocolBusLink *link,
-                          uint8_t flags,
-                          uint8_t dst_node,
-                          uint16_t msg_type,
-                          uint16_t seq,
-                          const uint8_t *payload,
-                          uint32_t payload_len)
+static void send_yg_frame_prio(const ProtocolBusLink *link,
+                               uint8_t priority,
+                               uint8_t flags,
+                               uint8_t dst_node,
+                               uint16_t msg_type,
+                               uint16_t seq,
+                               const uint8_t *payload,
+                               uint32_t payload_len)
 {
     yg_protocol_can_id_fields_t idf = {
-        .priority = 3U,
+        .priority = priority,
         .source_node = s_node_id,
         .destination_node = dst_node,
     };
@@ -389,6 +399,17 @@ static void send_yg_frame(const ProtocolBusLink *link,
     tx.dlc = aligned;
     tx.flags = CAN_FRAME_FLAG_EXT_ID | CAN_FRAME_FLAG_FDF | CAN_FRAME_FLAG_BRS;
     tx_queue_enqueue(link, &tx);
+}
+
+static void send_yg_frame(const ProtocolBusLink *link,
+                          uint8_t flags,
+                          uint8_t dst_node,
+                          uint16_t msg_type,
+                          uint16_t seq,
+                          const uint8_t *payload,
+                          uint32_t payload_len)
+{
+    send_yg_frame_prio(link, 3U, flags, dst_node, msg_type, seq, payload, payload_len);
 }
 
 static void send_yg_reply(const ProtocolBusLink *link,
@@ -1211,6 +1232,161 @@ fill_job_status:
         return 12U;
     }
 }
+
+static bool cyclic_caps_enabled(const DriveService *svc)
+{
+    return svc != NULL && svc->cyclic_control != NULL && s_node_id >= 5U && s_node_id <= 7U;
+}
+
+static void handle_cyclic_broadcast(const DriveService *svc, const yg_protocol_frame_view_t *req)
+{
+    if (!cyclic_caps_enabled(svc) || req->source_node != YG_MASTER_NODE_ID || req->flags != 0U ||
+        req->reserved != 0U)
+    {
+        return;
+    }
+    const uint8_t *d = req->payload;
+    if (req->message_type == YG_EXT_MSG_CYCLIC_SYNC && svc->cyclic_sync != NULL)
+    {
+        if (req->payload_length != 8U)
+        {
+            return;
+        }
+        uint32_t session = YgProtocol_ReadU32Le(d);
+        if (session == 0U)
+        {
+            return;
+        }
+        svc->cyclic_sync(svc->user_ctx, 0U, session, YgProtocol_ReadU32Le(d + 4U));
+        return;
+    }
+    bool is_mit = (req->message_type == YG_EXT_MSG_CYCLIC_MIT_POINT);
+    if ((req->message_type != YG_EXT_MSG_CYCLIC_POINT && !is_mit) || svc->cyclic_point == NULL ||
+        req->payload_length != 46U)
+    {
+        return;
+    }
+    CyclicBroadcastPoint pt;
+    pt.session = YgProtocol_ReadU32Le(d);
+    pt.execute_tick_ms = YgProtocol_ReadU32Le(d + 4U);
+    pt.sequence = req->sequence;
+    pt.settled_mask = YgProtocol_ReadU16Le(d + 8U);
+    pt.mit = is_mit;
+    if (pt.session == 0U || pt.settled_mask > 7U)
+    {
+        return;
+    }
+    for (unsigned i = 0U; i < 3U; ++i)
+    {
+        const uint8_t *ax = d + 10U + 12U * i;
+        pt.axes[i].position_urad = (int32_t)YgProtocol_ReadU32Le(ax);
+        pt.axes[i].speed_urad_s = (int32_t)YgProtocol_ReadU32Le(ax + 4U);
+        pt.axes[i].dynamics_u = (int32_t)YgProtocol_ReadU32Le(ax + 8U);
+    }
+    svc->cyclic_point(svc->user_ctx, 0U, &pt);
+}
+
+static uint32_t
+handle_cyclic_control(const DriveService *svc, const yg_protocol_frame_view_t *req, uint8_t rep[64])
+{
+    const uint8_t *p = req->payload;
+    CyclicStatusSnap st;
+    memset(&st, 0, sizeof(st));
+    uint16_t code = YG_RES_OK;
+    bool terminal = (req->payload_length == 32U);
+
+    if (req->source_node != YG_MASTER_NODE_ID)
+    {
+        code = YG_RES_FORBIDDEN;
+    }
+    else if (!cyclic_caps_enabled(svc))
+    {
+        code = YG_RES_UNSUPPORTED;
+    }
+    else if (req->payload_length != 8U && req->payload_length != 24U && !terminal)
+    {
+        code = YG_RES_BAD_LENGTH;
+    }
+    else if (p[0] > CYCLIC_OP_ARM_MIT ||
+             (p[0] == CYCLIC_OP_ARM_MIT ? req->payload_length == 8U : req->payload_length != 8U) ||
+             p[1] != 0U || YgProtocol_ReadU16Le(p + 2U) != 0U ||
+             (p[0] != CYCLIC_OP_STATUS && YgProtocol_ReadU32Le(p + 4U) == 0U))
+    {
+        code = YG_RES_BAD_FIELD;
+    }
+    else if (p[0] == CYCLIC_OP_ARM_MIT)
+    {
+        CyclicMitGains gains;
+        gains.kp_unm_per_rad = YgProtocol_ReadU32Le(p + 8U);
+        gains.kd_unm_per_rad_s = YgProtocol_ReadU32Le(p + 12U);
+        gains.torque_per_amp_unm_per_a = YgProtocol_ReadU32Le(p + 16U);
+        gains.current_slew_ua_per_s = YgProtocol_ReadU32Le(p + 20U);
+        gains.terminal_ki_unm_per_rad_s = terminal ? YgProtocol_ReadU32Le(p + 24U) : 0U;
+        gains.terminal_limit_unm = terminal ? YgProtocol_ReadU32Le(p + 28U) : 0U;
+        gains.terminal = terminal;
+        code = svc->cyclic_control(
+            svc->user_ctx, 0U, p[0], YgProtocol_ReadU32Le(p + 4U), &gains, &st);
+    }
+    else
+    {
+        code = svc->cyclic_control(svc->user_ctx, 0U, p[0], YgProtocol_ReadU32Le(p + 4U), NULL, &st);
+    }
+
+    YgProtocol_WriteU16Le(rep + 0U, code);
+    YgProtocol_WriteU16Le(rep + 2U, st.detail);
+    if (code != YG_RES_OK)
+    {
+        return 4U;
+    }
+    rep[4] = st.mode;
+    rep[5] = st.flags;
+    YgProtocol_WriteU16Le(rep + 6U, st.last_sequence);
+    YgProtocol_WriteU32Le(rep + 8U, st.session);
+    YgProtocol_WriteU32Le(rep + 12U, st.last_execute_tick_ms);
+    YgProtocol_WriteU32Le(rep + 16U, st.received);
+    YgProtocol_WriteU32Le(rep + 20U, st.applied);
+    YgProtocol_WriteU32Le(rep + 24U, st.rejected);
+    YgProtocol_WriteU32Le(rep + 28U, st.missing);
+    YgProtocol_WriteU32Le(rep + 32U, st.max_late_us);
+    uint32_t rep_len = 36U;
+    if (p[0] == CYCLIC_OP_ARM_ACTIVE || p[0] == CYCLIC_OP_ARM_MIT)
+    {
+        YgProtocol_WriteU32Le(rep + 36U, (uint32_t)st.captured_reference_output_urad);
+        rep_len = 40U;
+        if (p[0] == CYCLIC_OP_ARM_MIT)
+        {
+            YgProtocol_WriteU32Le(rep + 40U, (uint32_t)st.captured_iq_ma);
+            rep_len = 44U;
+        }
+    }
+    return rep_len;
+}
+
+static void poll_cyclic_mit_feedback(const DriveService *svc, const ProtocolBusLink *link)
+{
+    if (!cyclic_caps_enabled(svc) || svc->cyclic_pop_feedback == NULL)
+    {
+        return;
+    }
+    CyclicMitFeedbackFrame fb;
+    while (s_tx_count < YG_TX_QUEUE_CAP && svc->cyclic_pop_feedback(svc->user_ctx, 0U, &fb))
+    {
+        uint8_t data[16];
+        YgProtocol_WriteU32Le(data + 0U, fb.session);
+        YgProtocol_WriteU32Le(data + 4U, fb.sample_ms);
+        YgProtocol_WriteU32Le(data + 8U, (uint32_t)fb.position_urad);
+        YgProtocol_WriteU16Le(data + 12U, (uint16_t)fb.speed_mrads);
+        YgProtocol_WriteU16Le(data + 14U, fb.current_budget_ma);
+        send_yg_frame_prio(link,
+                           2U,
+                           0U,
+                           YG_MASTER_NODE_ID,
+                           YG_EXT_MSG_CYCLIC_MIT_FEEDBACK,
+                           (uint16_t)fb.sample_ms,
+                           data,
+                           sizeof(data));
+    }
+}
 #endif
 
 PlatformStatus
@@ -1298,6 +1474,13 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
         {
             continue;
         }
+        if (req.destination_node == YG_PROTOCOL_BROADCAST_NODE_ID)
+        {
+#if CFG_ENABLE_LEGACY_HOST_COMPAT
+            handle_cyclic_broadcast(service, &req);
+#endif
+            continue;
+        }
 
         uint8_t rep[YG_PROTOCOL_MAX_PAYLOAD_SIZE];
         memset(rep, 0, sizeof(rep));
@@ -1373,7 +1556,12 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
                              PROTOCOL_FEATURE_JOB_STATUS | PROTOCOL_FEATURE_OUTPUT_FEEDBACK |
                              (1UL << 18U) | PROTOCOL_FEATURE_OUTPUT_COORDINATES |
                              PROTOCOL_FEATURE_MOTOR_AXIS_SPEED |
-                             PROTOCOL_FEATURE_FEEDBACK_METADATA | (1UL << 29U);
+                             PROTOCOL_FEATURE_FEEDBACK_METADATA;
+            if (cyclic_caps_enabled(service))
+            {
+                feats |= YG_FEATURE_CYCLIC_POSITION | YG_FEATURE_CYCLIC_MIT |
+                         YG_FEATURE_CYCLIC_MIT_TERMINAL;
+            }
             YgProtocol_WriteU32Le(rep, feats);
             YgProtocol_WriteU16Le(rep + 4U, 0x000EU);
             YgProtocol_WriteU16Le(rep + 6U, 64U);
@@ -2090,6 +2278,10 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
         case YG_EXT_MSG_JOB_CANCEL:
             rep_len = handle_legacy_job_cmd(service, &req, now_ms, rep);
             break;
+
+        case YG_EXT_MSG_CYCLIC_CONTROL:
+            rep_len = handle_cyclic_control(service, &req, rep);
+            break;
 #endif
 
         default:
@@ -2098,5 +2290,8 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
 
         send_yg_reply(link, &req, rep, rep_len);
     }
+#if CFG_ENABLE_LEGACY_HOST_COMPAT
+    poll_cyclic_mit_feedback(service, link);
+#endif
     tx_queue_flush(link);
 }

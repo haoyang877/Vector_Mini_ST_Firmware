@@ -73,6 +73,77 @@ typedef struct
     bool observer_valid;
 } FocKernelState;
 
+#define CYCLIC_STREAM_CAPACITY 8U
+#define CYCLIC_STREAM_TICKS_PER_MS 4U
+
+typedef struct
+{
+    float pos_rad;
+    float vel_rad_s;
+    float acc_rad_s2;
+    float ff_nm;
+    uint32_t tick;
+    uint32_t master_ms;
+    bool settled;
+} CyclicStreamPoint;
+
+typedef struct
+{
+    uint32_t tick;
+    uint32_t master_ms;
+    float pos_rad;
+    float vel_rad_s;
+} CyclicFeedbackSnap;
+
+typedef struct
+{
+    CyclicStreamPoint points[CYCLIC_STREAM_CAPACITY];
+    CyclicStreamPoint previous;
+    float ref_pos_rad;
+    float ref_vel_rad_s;
+    float ref_acc_rad_s2;
+    float ref_ff_nm;
+    uint32_t session;
+    uint32_t epoch;
+    uint32_t master_ms;
+    uint32_t local_tick;
+    uint32_t last_ms;
+    uint32_t applied_ms;
+    uint32_t sync_observed_ms;
+    uint32_t received;
+    uint32_t applied;
+    uint32_t rejected;
+    uint32_t missing;
+    uint32_t max_late_us;
+    uint16_t sequence;
+    uint8_t mode;
+    uint8_t head;
+    uint8_t count;
+    uint8_t period_ms;
+    bool synchronized;
+    bool braking;
+    bool brake_started;
+    bool settled;
+    bool disarming;
+    int8_t sync_error_ticks;
+    float origin_out_rad;
+    int32_t captured_output_urad;
+    int32_t captured_iq_ma;
+    float kp_nm_per_rad;
+    float kd_nm_per_rad_s;
+    float iq_per_nm;
+    float slew_a_per_tick;
+    bool terminal_integral;
+    bool terminal_handback;
+    float ki_a_per_out_rad_s;
+    float integral_limit_a;
+    float integral_a;
+    float out_vel_lpf_rad_s;
+    CyclicFeedbackSnap feedback[2];
+    uint8_t feedback_head;
+    uint8_t feedback_count;
+} CyclicStreamState;
+
 typedef struct
 {
     float speed_integral_effort; /* 输出端广义出力积分器（N·m 或 N） */
@@ -183,6 +254,11 @@ typedef struct AxisRuntime
     volatile uint16_t scope_write_idx;
     int16_t scope_trig_ma;
     float scope_pos_anchor_rad;
+
+#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+    /* 现役 5 轴向日葵周期位置 / 4 kHz MIT 实时点队列（仅声明式启用时占 RAM） */
+    CyclicStreamState cyclic;
+#endif
 } AxisRuntime;
 
 typedef struct
@@ -243,5 +319,16 @@ void Axis_ReadParamStatus(const AxisRuntime *axis,
 bool Axis_ReadCoordinateCrc(const AxisRuntime *axis,
                             bool saved_only,
                             uint32_t *out_crc); /* [SERVICE] */
+
+#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+uint16_t Axis_CyclicControl(AxisRuntime *axis,
+                            uint8_t operation,
+                            uint32_t session,
+                            const CyclicMitGains *gains,
+                            CyclicStatusSnap *out_status); /* [SERVICE] */
+void Axis_CyclicSync(AxisRuntime *axis, uint32_t session, uint32_t master_ms); /* [SERVICE] */
+void Axis_CyclicPoint(AxisRuntime *axis, const CyclicBroadcastPoint *point);   /* [SERVICE] */
+bool Axis_CyclicPopFeedback(AxisRuntime *axis, CyclicMitFeedbackFrame *out_fb); /* [SERVICE] */
+#endif
 
 #endif /* AXIS_RUNTIME_H */

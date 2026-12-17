@@ -22,4 +22,37 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
                            float dt_s,
                            float effective_current_limit_a); /* [CTRL_ISR] 返回电机轴 iq_ref_a */
 
+#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+void MotionCtrl_BeginOtgBrake(MotionKernelState *motion,
+                              float pos_rad,
+                              float vel_rad_s,
+                              float acc_rad_s2,
+                              float max_accel,
+                              float max_jerk);
+bool MotionCtrl_StepOtgBrake(MotionKernelState *motion,
+                             float max_speed,
+                             float max_accel,
+                             float max_jerk,
+                             float dt_s);
+float MotionCtrl_StepCyclicCascade(MotionKernelState *motion,
+                                   LoadFilterBank *filters,
+                                   const MotorConfig *cfg,
+                                   const LoadModel *load,
+                                   float ref_pos_rad,
+                                   float ref_vel_rad_s,
+                                   float ref_acc_rad_s2,
+                                   const AxisFeedback *fb,
+                                   float dob_comp_effort,
+                                   float dt_s,
+                                   float effective_current_limit_a);
+float MotionCtrl_StepCyclicMit(CyclicStreamState *stream,
+                               MotionKernelState *motion,
+                               const MotorConfig *cfg,
+                               const LoadModel *load,
+                               const AxisFeedback *fb,
+                               float prev_iq_a,
+                               float dt_s,
+                               float effective_current_limit_a);
+#endif
+
 #endif /* MOTION_CTRL_H */

@@ -151,6 +151,47 @@ static bool svc_read_coord_crc(void *ctx, uint8_t axis, bool saved_only, uint32_
     return axis < PRODUCT_AXIS_COUNT && Axis_ReadCoordinateCrc(&axes[axis], saved_only, out_crc);
 }
 
+#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+static uint16_t svc_cyclic_control(void *ctx,
+                                   uint8_t axis,
+                                   uint8_t operation,
+                                   uint32_t session,
+                                   const CyclicMitGains *gains,
+                                   CyclicStatusSnap *out_status)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis >= PRODUCT_AXIS_COUNT)
+    {
+        return 5U;
+    }
+    return Axis_CyclicControl(&axes[axis], operation, session, gains, out_status);
+}
+
+static void svc_cyclic_sync(void *ctx, uint8_t axis, uint32_t session, uint32_t master_ms)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis < PRODUCT_AXIS_COUNT)
+    {
+        Axis_CyclicSync(&axes[axis], session, master_ms);
+    }
+}
+
+static void svc_cyclic_point(void *ctx, uint8_t axis, const CyclicBroadcastPoint *point)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis < PRODUCT_AXIS_COUNT)
+    {
+        Axis_CyclicPoint(&axes[axis], point);
+    }
+}
+
+static bool svc_cyclic_pop_feedback(void *ctx, uint8_t axis, CyclicMitFeedbackFrame *out_fb)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    return axis < PRODUCT_AXIS_COUNT && Axis_CyclicPopFeedback(&axes[axis], out_fb);
+}
+#endif
+
 static PlatformStatus svc_request_bootloader(void *ctx, uint8_t axis, uint32_t arg)
 {
     AxisRuntime *axes = (AxisRuntime *)ctx;
@@ -336,6 +377,12 @@ int main(void)
         .read_saved_param = svc_read_saved_param,
         .read_param_status = svc_read_param_status,
         .read_coord_crc = svc_read_coord_crc,
+#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+        .cyclic_control = svc_cyclic_control,
+        .cyclic_sync = svc_cyclic_sync,
+        .cyclic_point = svc_cyclic_point,
+        .cyclic_pop_feedback = svc_cyclic_pop_feedback,
+#endif
     };
     const ProtocolBusLink link = {
         .bus_index = 0U,

@@ -144,10 +144,20 @@ static bool validate_user_page(uint32_t page_addr,
 #define LEGACY_S14_OFF_REVERSE 41U
 #define LEGACY_S14_OFF_ROTOR_LUT 44U
 #define LEGACY_S14_ROTOR_LUT_LEN 1024U
+#define LEGACY_S14_OFF_SPEED_KP 2116U
+#define LEGACY_S14_OFF_SPEED_KI 2120U
+#define LEGACY_S14_OFF_POS_ACCEL 2124U
+#define LEGACY_S14_OFF_POS_DECEL 2128U
+#define LEGACY_S14_OFF_POS_MAX_SPD 2132U
 #define LEGACY_S14_OFF_CRC32 2140U
+#define LEGACY_S14_OFF_CALIB_CUR 2144U
+#define LEGACY_S14_OFF_CUR_LIMIT 2148U
+#define LEGACY_S14_OFF_SPD_LIMIT 2152U
 #define LEGACY_S14_OFF_SCHEMA 2160U
 #define LEGACY_S14_OFF_MAGIC 2164U
 #define LEGACY_S14_OFF_CAN_BITRATE 2168U
+#define LEGACY_S14_OFF_POS_KP 2180U
+#define LEGACY_S14_OFF_POS_KD 2184U
 #define LEGACY_S14_OFF_HALL_SIN_OFF 2188U
 #define LEGACY_S14_OFF_HALL_COS_OFF 2192U
 #define LEGACY_S14_OFF_HALL_SIN_AMP 2196U
@@ -178,12 +188,9 @@ static bool validate_user_page(uint32_t page_addr,
 typedef struct
 {
     bool valid;
+    const uint8_t *s14_base;
     uint32_t node_id;
     uint32_t pole_pairs;
-    float rs_ohm;
-    float ld_h;
-    float lq_h;
-    float flux_wb;
     bool has_gear_ratio;
     float gear_ratio;
     bool has_can_bitrate;
@@ -255,6 +262,7 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
         out_calib->rotor_lut_q15_xip = (const int16_t *)(base + LEGACY_S14_OFF_ROTOR_LUT);
     }
 
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
     /* 恢复线性霍尔零偏/幅值（仅当带 Hall v1 成功标签时采用） */
     uint32_t hall_sts = read_le_u32(base + LEGACY_S14_OFF_HALL_STATUS);
     bool hall_restored = false;
@@ -274,19 +282,17 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
             hall_restored = true;
         }
     }
+#endif
 
     if (out_seed != NULL)
     {
         static const uint16_t s_legacy_data_kbps[6] = {2000U, 500U, 1000U, 3000U, 4000U, 5000U};
         float node_f = read_le_f32(base + LEGACY_S14_OFF_NODE);
         out_seed->valid = true;
+        out_seed->s14_base = base;
         out_seed->node_id =
-            (isfinite(node_f) && node_f >= 1.0f && node_f <= 127.0f) ? (uint32_t)node_f : 1U;
+            (node_f >= 1.0f && node_f <= 127.0f) ? (uint32_t)node_f : 1U;
         out_seed->pole_pairs = seed_pp;
-        out_seed->rs_ohm = read_le_f32(base + LEGACY_S14_OFF_RS);
-        out_seed->ld_h = read_le_f32(base + LEGACY_S14_OFF_LD);
-        out_seed->lq_h = read_le_f32(base + LEGACY_S14_OFF_LQ);
-        out_seed->flux_wb = read_le_f32(base + LEGACY_S14_OFF_FLUX);
         out_seed->has_gear_ratio = false;
         out_seed->gear_ratio = 1.0f;
         out_seed->mech_zero_q15 = mz_mech;
@@ -303,6 +309,7 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
 
     /* 可选恢复 OEN1 / OEN2 / OEN3 双编输出相位与 1024/128 点 Hall LUT（零 RAM 拷贝 XIP） */
     bool oen_loaded = false;
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
     if (page_bytes >= LEGACY_OEN3_TOTAL_BYTES)
     {
         const uint8_t *oen = base + LEGACY_OEN_OFF_BASE;
@@ -373,6 +380,7 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
             }
         }
     }
+#endif
     if (!oen_loaded && (cflag & LEGACY_CALIB_FLAG_MECH_ZERO) != 0U)
     {
         /* 直驱轴（如 Roll 0x05）无 OEN3 时，继承 schema14 基础段机械零位 */
@@ -628,6 +636,107 @@ PlatformStatus ParamStore_ExportModels(const ParamStoreContext *store,
     return MotorModel_ResolveAndClamp(out_cfg, board->abs_max_phase_current_a, max_load_motor_i_a);
 }
 
+static float pick_s14_min(const uint8_t *base, uint16_t oa, uint16_t ob, float gear)
+{
+    float a = read_le_f32(base + oa);
+    float b = read_le_f32(base + ob);
+    if (!(a > 0.0f && a <= 1e7f))
+    {
+        a = b;
+    }
+    else if (b > 0.0f && b < a)
+    {
+        a = b;
+    }
+    return a / gear;
+}
+
+typedef struct
+{
+    uint16_t s14_off; /* bit15=1 表示乘以 gain_scale (Kt * G^2) */
+    uint16_t ram_off;
+    float lo;
+    float hi;
+} LegacyFloatRule;
+
+/* 统一将现役 schema14 (+OEN3) 电磁模型、定制限流与外环整定折算到 5D 输出轴参数空间 */
+static void apply_legacy_seed(UserParamRam *ram,
+                              MotorPresetApplyFn preset_fn,
+                              const LegacyS14Seed *seed,
+                              const SensorCalibView *calib)
+{
+    static const LegacyFloatRule s_rules[] = {
+        {LEGACY_S14_OFF_RS, (uint16_t)offsetof(UserParamRam, motor_rs_ohm), 0.005f, 50.0f},
+        {LEGACY_S14_OFF_LD, (uint16_t)offsetof(UserParamRam, motor_ld_h), 5e-6f, 0.1f},
+        {LEGACY_S14_OFF_LQ, (uint16_t)offsetof(UserParamRam, motor_lq_h), 5e-6f, 0.1f},
+        {LEGACY_S14_OFF_FLUX, (uint16_t)offsetof(UserParamRam, motor_flux_wb), 1e-4f, 0.5f},
+        {LEGACY_S14_OFF_CUR_LIMIT, (uint16_t)offsetof(UserParamRam, current_limit_a), 0.2f, 200.0f},
+        {LEGACY_S14_OFF_CALIB_CUR, (uint16_t)offsetof(UserParamRam, calib_current_a), 0.5f, 15.0f},
+        {(uint16_t)(LEGACY_S14_OFF_SPEED_KP | 0x8000U),
+         (uint16_t)offsetof(UserParamRam, speed_kp),
+         1e-6f,
+         10000.0f},
+        {(uint16_t)(LEGACY_S14_OFF_SPEED_KI | 0x8000U),
+         (uint16_t)offsetof(UserParamRam, speed_ki),
+         1e-6f,
+         50000.0f},
+    };
+    const uint8_t *base = seed->s14_base;
+    uint8_t *ram_bytes = (uint8_t *)ram;
+    ram->can_node_id = seed->node_id;
+    ram->motor_preset_id = seed->node_id;
+    if (preset_fn != NULL)
+    {
+        (void)preset_fn(seed->node_id, ram);
+    }
+    ram->motor_pole_pairs = seed->pole_pairs;
+    if (seed->has_gear_ratio && seed->gear_ratio >= 1.0f)
+    {
+        ram->load_trans_ratio = seed->gear_ratio;
+        ram->load_output_direction = calib->output_direction;
+    }
+    if (seed->has_can_bitrate)
+    {
+        ram->can_nominal_bps = seed->can_nominal_bps;
+        ram->can_data_bps = seed->can_data_bps;
+    }
+    float gear = ram->load_trans_ratio >= 1.0f ? ram->load_trans_ratio : 1.0f;
+    for (size_t i = 0U; i < sizeof(s_rules) / sizeof(s_rules[0]); ++i)
+    {
+        uint16_t off = (uint16_t)(s_rules[i].s14_off & 0x7FFFU);
+        float v = read_le_f32(base + off);
+        if ((s_rules[i].s14_off & 0x8000U) != 0U)
+        {
+            v *= 1.5f * (float)ram->motor_pole_pairs * ram->motor_flux_wb * gear * gear;
+        }
+        if (v >= s_rules[i].lo && v <= s_rules[i].hi)
+        {
+            memcpy(ram_bytes + s_rules[i].ram_off, &v, sizeof(v));
+        }
+    }
+    float pkp = read_le_f32(base + LEGACY_S14_OFF_POS_KP);
+    if (pkp > 0.0f && pkp <= 500.0f)
+    {
+        ram->pos_kp = pkp;
+        float pkd = read_le_f32(base + LEGACY_S14_OFF_POS_KD);
+        if (pkd >= 0.0f && pkd <= 50.0f)
+        {
+            ram->pos_kd = pkd;
+        }
+    }
+    float out_spd = pick_s14_min(base, LEGACY_S14_OFF_POS_MAX_SPD, LEGACY_S14_OFF_SPD_LIMIT, gear);
+    if (out_spd >= 0.01f && out_spd <= 2000.0f)
+    {
+        ram->max_speed = out_spd;
+    }
+    float out_acc = pick_s14_min(base, LEGACY_S14_OFF_POS_ACCEL, LEGACY_S14_OFF_POS_DECEL, gear);
+    if (out_acc >= 0.05f && out_acc <= 10000.0f)
+    {
+        ram->max_accel = out_acc;
+        ram->max_jerk = out_acc * 10.0f;
+    }
+}
+
 PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
                                   uint8_t axis,
                                   const BoardSpec *board,
@@ -655,41 +764,7 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
     /* 若检测到现役已标定 schema14 记录，先按其节点与电机模型初始化（Page B 若已存新参数仍优先覆盖） */
     if (store->legacy_calib_loaded && legacy_seed.valid)
     {
-        store->ram.can_node_id = legacy_seed.node_id;
-        store->ram.motor_preset_id = legacy_seed.node_id;
-        if (preset_fn != NULL)
-        {
-            (void)preset_fn(legacy_seed.node_id, &store->ram);
-        }
-        store->ram.motor_pole_pairs = legacy_seed.pole_pairs;
-        if (isfinite(legacy_seed.rs_ohm) && legacy_seed.rs_ohm >= 0.005f &&
-            legacy_seed.rs_ohm <= 50.0f)
-        {
-            store->ram.motor_rs_ohm = legacy_seed.rs_ohm;
-        }
-        if (isfinite(legacy_seed.ld_h) && legacy_seed.ld_h >= 5e-6f && legacy_seed.ld_h <= 0.1f)
-        {
-            store->ram.motor_ld_h = legacy_seed.ld_h;
-        }
-        if (isfinite(legacy_seed.lq_h) && legacy_seed.lq_h >= 5e-6f && legacy_seed.lq_h <= 0.1f)
-        {
-            store->ram.motor_lq_h = legacy_seed.lq_h;
-        }
-        if (isfinite(legacy_seed.flux_wb) && legacy_seed.flux_wb >= 1e-4f &&
-            legacy_seed.flux_wb <= 0.5f)
-        {
-            store->ram.motor_flux_wb = legacy_seed.flux_wb;
-        }
-        if (legacy_seed.has_gear_ratio && legacy_seed.gear_ratio >= 1.0f)
-        {
-            store->ram.load_trans_ratio = legacy_seed.gear_ratio;
-            store->ram.load_output_direction = out_calib->output_direction;
-        }
-        if (legacy_seed.has_can_bitrate)
-        {
-            store->ram.can_nominal_bps = legacy_seed.can_nominal_bps;
-            store->ram.can_data_bps = legacy_seed.can_data_bps;
-        }
+        apply_legacy_seed(&store->ram, preset_fn, &legacy_seed, out_calib);
         store->legacy_mech_zero_q15 = legacy_seed.mech_zero_q15;
         store->legacy_oen3_valid = legacy_seed.has_oen3;
     }
@@ -1035,39 +1110,7 @@ PlatformStatus ParamStore_ReadSaved(const ParamStoreContext *store,
     }
     UserParamRam tmp;
     apply_platform_defaults(&tmp);
-    tmp.can_node_id = seed.node_id;
-    tmp.motor_preset_id = seed.node_id;
-    if (preset_fn != NULL)
-    {
-        (void)preset_fn(seed.node_id, &tmp);
-    }
-    tmp.motor_pole_pairs = seed.pole_pairs;
-    if (isfinite(seed.rs_ohm) && seed.rs_ohm >= 0.005f && seed.rs_ohm <= 50.0f)
-    {
-        tmp.motor_rs_ohm = seed.rs_ohm;
-    }
-    if (isfinite(seed.ld_h) && seed.ld_h >= 5e-6f && seed.ld_h <= 0.1f)
-    {
-        tmp.motor_ld_h = seed.ld_h;
-    }
-    if (isfinite(seed.lq_h) && seed.lq_h >= 5e-6f && seed.lq_h <= 0.1f)
-    {
-        tmp.motor_lq_h = seed.lq_h;
-    }
-    if (isfinite(seed.flux_wb) && seed.flux_wb >= 1e-4f && seed.flux_wb <= 0.5f)
-    {
-        tmp.motor_flux_wb = seed.flux_wb;
-    }
-    if (seed.has_gear_ratio && seed.gear_ratio >= 1.0f)
-    {
-        tmp.load_trans_ratio = seed.gear_ratio;
-        tmp.load_output_direction = dummy_calib.output_direction;
-    }
-    if (seed.has_can_bitrate)
-    {
-        tmp.can_nominal_bps = seed.can_nominal_bps;
-        tmp.can_data_bps = seed.can_data_bps;
-    }
+    apply_legacy_seed(&tmp, preset_fn, &seed, &dummy_calib);
     *out_type = (ParamType)meta->type;
     *out_raw_bits = read_field_bits(&tmp, meta);
     return PLAT_OK;

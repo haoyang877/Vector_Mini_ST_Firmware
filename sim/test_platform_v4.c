@@ -790,9 +790,25 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     {
         rotor_lut[i] = (int16_t)(i - 256);
     }
+    float s_kp = 0.048f;
+    float s_ki = 0.50f;
+    float p_acc = 83.776f; /* 5号机 Pitch/Yaw 定制电机轴加速度 (83.776/40 = 2.0944 rad/s^2) */
+    float p_spd = 251.3274f;
+    float c_lim = 3.0f;    /* 5号机 Pitch/Yaw 定制 3.0 A 限流 */
+    float p_kp = 2.5f;
+    float p_kd = 0.1f;
+    memcpy(s14_blob + 2116U, &s_kp, 4U);
+    memcpy(s14_blob + 2120U, &s_ki, 4U);
+    memcpy(s14_blob + 2124U, &p_acc, 4U);
+    memcpy(s14_blob + 2128U, &p_acc, 4U);
+    memcpy(s14_blob + 2132U, &p_spd, 4U);
+    memcpy(s14_blob + 2148U, &c_lim, 4U);
+    memcpy(s14_blob + 2152U, &p_spd, 4U);
     memcpy(s14_blob + 2160U, &schema, 4U);
     memcpy(s14_blob + 2164U, &magic, 4U);
     memcpy(s14_blob + 2168U, &can_br_rec, 4U);
+    memcpy(s14_blob + 2180U, &p_kp, 4U);
+    memcpy(s14_blob + 2184U, &p_kd, 4U);
     memcpy(s14_blob + 2188U, &h_sin_off, 4U);
     memcpy(s14_blob + 2192U, &h_cos_off, 4U);
     memcpy(s14_blob + 2196U, &h_sin_amp, 4U);
@@ -854,6 +870,18 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     assert(store.factory_calib_valid && store.legacy_calib_loaded && store.legacy_oen3_valid);
     assert(store.ram.can_node_id == 6U);
     assert(store.ram.can_nominal_bps == 1000000U && store.ram.can_data_bps == 3000000U);
+    assert(fabsf(cfg.limits.current_limit_a - 3.0f) < 1e-4f);
+    assert(fabsf(cfg.limits.max_accel - (83.776f / 40.0f)) < 1e-3f);
+    assert(fabsf(cfg.tuning.pos_kp - 2.5f) < 1e-4f && fabsf(cfg.tuning.pos_kd - 0.1f) < 1e-4f);
+    {
+        ParamType saved_t = PARAM_TYPE_U32;
+        uint32_t saved_bits = 0U;
+        assert(ParamStore_ReadSaved(&store, YgRobotV1_ApplyJointPreset, 0x0501U, &saved_t,
+                                    &saved_bits) == PLAT_OK);
+        float saved_clim = 0.0f;
+        memcpy(&saved_clim, &saved_bits, 4U);
+        assert(saved_t == PARAM_TYPE_F32 && fabsf(saved_clim - 3.0f) < 1e-4f);
+    }
     assert(fabsf(load.transmission.trans_ratio_rad_per_unit - 40.0f) < 1e-4f);
     uint16_t expected_ez = (uint16_t)(4321U * 14U + 32768U);
     assert(calib.elec_zero_q15 == expected_ez && calib.direction == -1);

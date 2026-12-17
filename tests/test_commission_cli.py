@@ -305,6 +305,68 @@ class TestCommissionCliOffline(unittest.TestCase):
         self.assertTrue(res["dob_rejection"]["passed"])
         self.assertTrue(res["dob_collision"]["passed"])
 
+    def test_bode_step_sine_auto_notch_and_safety_gate(self) -> None:
+        """bode 须精确求取一阶电流环 -3 dB 带宽、步进正弦相位、自动推荐 Notch 峰并强制安全确认。"""
+        with self.assertRaises(RuntimeError):
+            cli.main(["bode", "--node", "7"])
+
+        # 1. 解析一阶电流环 H(s)=1/(1+s/w0), fc=800 Hz -> 阶跃响应 y(t)=1-exp(-w0*t)
+        fs = 20000
+        fc = 800.0
+        w0 = 2.0 * math.pi * fc
+        cap = [
+            {
+                "iq_ref_a": 1.0,
+                "iq_meas_a": 1.0 - math.exp(-w0 * (i / fs)),
+            }
+            for i in range(384)
+        ]
+        bode = cli.compute_step_bode([cap], fs)
+        self.assertIsNotNone(bode["bandwidth_3db_hz"])
+        self.assertAlmostEqual(float(bode["bandwidth_3db_hz"]), fc, delta=40.0)
+        # ZOH 离散一阶滞后在 800 Hz @ 20 kHz 含半拍相位 (-45° - 0.5*800/20000*360° = -52.2°)
+        self.assertAlmostEqual(float(bode["phase_at_bw_deg"]), -52.2, delta=2.0)
+
+        # 2. 步进正弦相干解调 (60 Hz, 增益 2.5, 相位 -35°) + 谐振峰自动推荐 Notch
+        f_test = 60.0
+        fs_sine = 2000
+        ph_rad = math.radians(-35.0)
+        sine_samples = [
+            {
+                "iq_meas_a": 0.4 * math.sin(2.0 * math.pi * f_test * i / fs_sine),
+                "vel_rad_s": 1.0 * math.sin(2.0 * math.pi * f_test * i / fs_sine + ph_rad),
+            }
+            for i in range(384)
+        ]
+        pt = cli.analyze_stepped_sine_point(sine_samples, fs_sine, f_test)
+        self.assertAlmostEqual(pt["mag_linear"], 2.5, delta=0.08)
+        self.assertAlmostEqual(pt["phase_deg"], -35.0, delta=2.0)
+
+        synth_pts = [
+            {"freq_hz": 10.0, "mag_db": 10.0, "phase_deg": -85.0},
+            {"freq_hz": 20.0, "mag_db": 4.0, "phase_deg": -90.0},
+            {"freq_hz": 40.0, "mag_db": -2.0, "phase_deg": -95.0},
+            {"freq_hz": 65.0, "mag_db": 6.5, "phase_deg": -140.0},  # +12.5 dB 谐振峰
+            {"freq_hz": 90.0, "mag_db": -9.0, "phase_deg": -175.0},
+            {"freq_hz": 130.0, "mag_db": -12.0, "phase_deg": -180.0},
+        ]
+        notches = cli.recommend_notch_from_bode(synth_pts, min_freq_hz=15.0, prominence_db=4.0)
+        self.assertEqual(len(notches), 1)
+        self.assertAlmostEqual(notches[0]["freq_hz"], 65.0, places=1)
+        self.assertGreaterEqual(notches[0]["q"], 1.5)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            html_path = Path(tmp) / "bode.html"
+            cli.render_bode_html(
+                {"loop": "current", "bode": {**bode, "recommended_notches": notches}},
+                html_path,
+                title="Unit Test Bode",
+            )
+            txt = html_path.read_text(encoding="utf-8")
+            self.assertIn("Unit Test Bode", txt)
+            self.assertIn("load_notch", txt)
+            self.assertEqual(notches[0]["slot"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -61,6 +61,7 @@ typedef struct
 {
     float id_integral_v;
     float iq_integral_v;
+    float fw_id_ref_a;
     float id_filtered_a;
     float iq_filtered_a;
     float vbus_filtered_v;

@@ -544,6 +544,9 @@ PlatformStatus ParamStore_ExportModels(const ParamStoreContext *store,
     out_cfg->tuning.mit_effort_max = r->mit_effort_max;
     out_cfg->tuning.observer_gamma = r->observer_gamma;
     out_cfg->tuning.cogging_comp_gain = r->cogging_comp_gain;
+    out_cfg->tuning.deadtime_comp_gain = r->deadtime_comp_gain;
+    out_cfg->tuning.fw_max_id_a = r->fw_max_id_a;
+    out_cfg->tuning.overmod_max_ratio = r->overmod_max_ratio;
     out_cfg->tuning.sensorless_align_current_a = fminf(2.0f, r->current_limit_a);
     out_cfg->tuning.sensorless_open_current_a = fminf(1.5f, r->current_limit_a);
     out_cfg->tuning.sensorless_handoff_speed_rad_s = 12.0f;

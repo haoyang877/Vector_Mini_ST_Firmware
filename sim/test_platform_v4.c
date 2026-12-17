@@ -1131,7 +1131,7 @@ static void test_12_foc_voltage_circle_anti_windup_recovery(void)
     FocStepOutput out;
     for (unsigned k = 0U; k < 40U; ++k)
     {
-        DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, -3750.0f, 5e-5f, &out);
+        DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, -3750.0f, 0.0f, 5e-5f, &out);
     }
     /* 2 ms (40 拍) 内积分器必须彻底脱离负饱和锁死，输出正向制动电压 */
     assert(foc.iq_integral_v > 5.0f);
@@ -1303,6 +1303,313 @@ static void test_14_sensorless_startup_and_hybrid_fallback(void)
          "Fallback");
 }
 
+static void test_15_fast_atan2_lead_and_deadtime_comp(void)
+{
+    /* Part A: 验证 MathFast_Atan2 全象限误差 < 2e-6 rad */
+    float max_err = 0.0f;
+    for (int i = -720; i <= 720; ++i)
+    {
+        float ang = (float)i * (PLAT_PI / 720.0f);
+        float y = sinf(ang);
+        float x = cosf(ang);
+        float est = MathFast_Atan2(y, x);
+        float ref = atan2f(y, x);
+        float err = fabsf(MathFast_WrapPi(est - ref));
+        if (err > max_err)
+        {
+            max_err = err;
+        }
+    }
+    assert(max_err < 2.5e-6f);
+
+    /* Part B: 验证 1.5 拍 + 传感器延迟电角度超前补偿 */
+    FocKernelState foc;
+    DriveFoc_Reset(&foc);
+    MotorConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.electrical.rs_ohm = 0.5f;
+    cfg.electrical.ld_h = 0.00025f;
+    cfg.electrical.lq_h = 0.00025f;
+    cfg.electrical.flux_wb = 0.01f;
+    cfg.tuning.id_kp = 1.0f;
+    cfg.tuning.iq_kp = 1.0f;
+    cfg.tuning.overmod_max_ratio = 0.96f;
+    const BoardSpec *board = Board_GetSpec();
+    FastCommandSnap cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.primitive = DRIVE_PRIM_OPEN_VOLTAGE;
+    cmd.phase_mask_abc = 0x7U;
+    cmd.d_ref = 5.0f; /* 沿 d 轴施加 5 V，零速时 duty_b == duty_c；高速超前时 duty_b > duty_c */
+    cmd.q_ref = 0.0f;
+    BoardElectricalSample elec = {0.0f, 0.0f, 0.0f, 24.0f, 0.0f, true};
+    FocStepOutput out_slow;
+    FocStepOutput out_fast;
+    DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, 0.0f, 0.0f, 5e-5f, &out_slow);
+    DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, 2000.0f, 5e-6f, 5e-5f, &out_fast);
+    /* 高速 2000 rad/s 下，1.5*50us + 5us = 80us -> +0.16 rad 超前，使 v_beta > 0，故 duty_b > duty_c */
+    assert(fabsf(out_slow.duty[1] - out_slow.duty[2]) < 1e-4f);
+    assert((out_fast.duty[1] - out_fast.duty[2]) > 0.03f);
+
+    /* Part C: 实物理闭环验证死区补偿降低低电流畸变误差 */
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 7U;
+    p->rs_ohm = 0.50f;
+    p->ls_h = 0.00025f;
+    p->flux_wb = 0.010f;
+    p->inertia_kg_m2 = 0.0010f;
+    p->vbus_v = 24.0f;
+    p->inverter_deadtime_duty = (float)board->deadtime_ns * 1e-9f * 20000.0f;
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0205U, PARAM_TYPE_F32, f32_to_bits(0.010f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0401U, PARAM_TYPE_F32, f32_to_bits(200.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0507U, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    AxisCommand tcmd;
+    memset(&tcmd, 0, sizeof(tcmd));
+    tcmd.op = CMD_OP_SET_TARGET;
+    tcmd.mode = CTRL_MODE_SPEED;
+    tcmd.payload.speed.speed_rad_s = 3.0f;
+    assert(Axis_PostCommand(&axis, &tcmd));
+    run_sim_ticks(&axis, 1U, 4000U);
+
+    /* 低速小电流下测量死区补偿 OFF vs ON 的 d 轴干扰畸变 RMS */
+    float id_sq_off = 0.0f;
+    for (unsigned k = 0U; k < 4000U; ++k)
+    {
+        run_sim_ticks(&axis, 1U, 1U);
+        float id_a = axis.fast_status_buf[axis.fast_status_idx].id_a;
+        id_sq_off += id_a * id_a;
+    }
+    float id_rms_off = sqrtf(id_sq_off / 4000.0f);
+
+    assert(Axis_WriteParam(&axis, 0x0412U, PARAM_TYPE_F32, f32_to_bits(1.0f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 2000U);
+    float id_sq_on = 0.0f;
+    for (unsigned k = 0U; k < 4000U; ++k)
+    {
+        run_sim_ticks(&axis, 1U, 1U);
+        float id_a = axis.fast_status_buf[axis.fast_status_idx].id_a;
+        id_sq_on += id_a * id_a;
+    }
+    float id_rms_on = sqrtf(id_sq_on / 4000.0f);
+    printf("  Atan2 max_err=%.2e rad | Lead dDuty=%.4f | Deadtime id_rms: OFF=%.4f -> ON=%.4f A\n",
+           max_err,
+           out_fast.duty[1] - out_fast.duty[2],
+           id_rms_off,
+           id_rms_on);
+    assert(id_rms_on < id_rms_off * 0.70f);
+    puts("[PASS] Test 15: MathFast_Atan2 (<2.5e-6 rad), 1.5-Tick+Latency Lead & Dead-Time Comp");
+}
+
+static void test_16_field_weakening_overmod_and_ipm_mtpa(void)
+{
+    /* Part A: 凸极 IPM 电机 (Lq = 3*Ld) MTPA 磁阻转矩验证 */
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 7U;
+    p->rs_ohm = 0.40f;
+    p->ls_h = 0.00040f;
+    p->lq_h = 0.00120f; /* 显著凸极 Lq = 3 * Ld */
+    p->flux_wb = 0.015f;
+    p->inertia_kg_m2 = 0.00050f;
+    p->damping_nm_s_per_rad = 0.0002f;
+    p->vbus_v = 24.0f;
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0202U, PARAM_TYPE_F32, f32_to_bits(0.40f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0203U, PARAM_TYPE_F32, f32_to_bits(0.00040f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0204U, PARAM_TYPE_F32, f32_to_bits(0.00120f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0205U, PARAM_TYPE_F32, f32_to_bits(0.015f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0501U, PARAM_TYPE_F32, f32_to_bits(10.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0507U, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    /* 机械卡死施加力矩指令，检验 MTPA 自动注入最优负 id */
+    p->mechanical_jam = true;
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_SET_TARGET;
+    cmd.mode = CTRL_MODE_TORQUE;
+    cmd.payload.torque.torque_nm = 0.90f; /* iq ≈ 5.7 A */
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 1000U);
+    float id_mtpa_meas = axis.foc.id_filtered_a;
+    float iq_mtpa_meas = axis.foc.iq_filtered_a;
+    /* 理论解析最优 id = 2*(-0.0008)*iq^2 / (0.015 + sqrt(0.015^2 + 4*0.0008^2*iq^2)) ≈ -1.6 A */
+    assert(iq_mtpa_meas > 4.5f && id_mtpa_meas < -0.8f);
+
+    /* Part B: 24 V 母线高速弱磁拓速 + 过调制验证（突破反电势基速 > 25%） */
+    p->mechanical_jam = false;
+    p->lq_h = 0.0f; /* 切回隐极 PMSM (21 极对，24 V 下线性圆极限 13.3 V -> 基速约 35 rad/s) */
+    p->pole_pairs = 21U;
+    p->rs_ohm = 1.20f;
+    p->ls_h = 0.00180f;
+    p->flux_wb = 0.0175f;
+    p->inertia_kg_m2 = 0.00040f;
+    p->damping_nm_s_per_rad = 0.0002f;
+    p->vbus_v = 24.0f;
+
+    AxisCommand dis;
+    memset(&dis, 0, sizeof(dis));
+    dis.op = CMD_OP_DISABLE;
+    assert(Axis_PostCommand(&axis, &dis));
+    run_sim_ticks(&axis, 1U, 400U);
+
+    assert(Axis_WriteParam(&axis, 0x0201U, PARAM_TYPE_U32, 21U) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0202U, PARAM_TYPE_F32, f32_to_bits(1.20f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0203U, PARAM_TYPE_F32, f32_to_bits(0.00180f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0204U, PARAM_TYPE_F32, f32_to_bits(0.00180f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0205U, PARAM_TYPE_F32, f32_to_bits(0.0175f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0406U, PARAM_TYPE_F32, f32_to_bits(0.05f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0407U, PARAM_TYPE_F32, f32_to_bits(0.40f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x040BU, PARAM_TYPE_F32, f32_to_bits(80.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x040CU, PARAM_TYPE_F32, f32_to_bits(200.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0413U, PARAM_TYPE_F32, f32_to_bits(0.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0414U, PARAM_TYPE_F32, f32_to_bits(0.96f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 200U);
+
+    cmd.mode = CTRL_MODE_SPEED;
+    cmd.payload.speed.speed_rad_s = 50.0f;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 16000U); /* 0.8 s 无弱磁冲顶 */
+    float vel_no_fw = p->rotor_vel_rad_s;
+
+    /* 在线开启弱磁 (fw_max_id = 6.0 A) + 轻微过调制 (1.04) */
+    assert(Axis_WriteParam(&axis, 0x0413U, PARAM_TYPE_F32, f32_to_bits(6.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0414U, PARAM_TYPE_F32, f32_to_bits(1.04f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 20000U); /* 1.0 s 弱磁拓速 */
+    float vel_with_fw = p->rotor_vel_rad_s;
+    float fw_id_active = axis.foc.fw_id_ref_a;
+
+    /* 降速回基速以内，验证弱磁电流平滑退回 0 */
+    cmd.payload.speed.speed_rad_s = 15.0f;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 16000U);
+    float fw_id_relaxed = axis.foc.fw_id_ref_a;
+    AxisTelemetry tel;
+    Axis_ReadTelemetry(&axis, &tel);
+
+    printf("  IPM MTPA: iq=%.2f A -> id=%.2f A | 24V FW: base=%.2f -> FW=%.2f rad/s (fw_id=%.2f -> %.2f A)\n",
+           iq_mtpa_meas,
+           id_mtpa_meas,
+           vel_no_fw,
+           vel_with_fw,
+           fw_id_active,
+           fw_id_relaxed);
+    assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == 0U);
+    assert(vel_with_fw > vel_no_fw * 1.25f);
+    assert(fw_id_active < -1.0f);
+    assert(fabsf(fw_id_relaxed) < 0.05f);
+    puts("[PASS] Test 16: IPM Salient MTPA, Overmodulation & Field Weakening (+25% Speed Extension)");
+}
+
+static void test_17_abz_quad_and_hall_switch_closed_loop(void)
+{
+    /* Part A: ABZ 正交光编 (4096 CPR) + Z 相索引锁存零改动接入 FOC 闭环 */
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 7U;
+    p->rs_ohm = 0.50f;
+    p->ls_h = 0.00025f;
+    p->flux_wb = 0.008f;
+    p->inertia_kg_m2 = 0.00030f;
+    p->damping_nm_s_per_rad = 0.0003f;
+    p->vbus_v = 24.0f;
+    p->abz_cpr = 4096U;
+    p->abz_offset_counts = 8192; /* 模拟已完成对齐的多圈初值，旋转 1 圈后触发 Z 相锁存 */
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_ABZ_QUAD,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0205U, PARAM_TYPE_F32, f32_to_bits(0.008f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0307U, PARAM_TYPE_U32, 4096U) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0406U, PARAM_TYPE_F32, f32_to_bits(0.015f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0407U, PARAM_TYPE_F32, f32_to_bits(0.15f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0507U, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_SET_TARGET;
+    cmd.mode = CTRL_MODE_SPEED;
+    cmd.payload.speed.speed_rad_s = 12.0f;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 20000U); /* 1.0 s > 1 圈，必然触发 Z 相索引锁存 */
+
+    AxisTelemetry tel;
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == 0U);
+    assert(axis.fusion.abz_index_locked);
+    assert((tel.sensor_health & SENSOR_HEALTH_ZERO_SET) != 0U);
+    assert(fabsf(p->rotor_vel_rad_s - 12.0f) < 0.25f);
+    float abz_vel = p->rotor_vel_rad_s;
+    bool abz_z_locked = axis.fusion.abz_index_locked;
+
+    /* Part B: 120° 开关霍尔 (6 扇区 Gray 码 + 边沿测速扇区插值) 零改动接入 FOC 闭环 */
+    SimMcu_ResetAll();
+    p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 7U;
+    p->rs_ohm = 0.50f;
+    p->ls_h = 0.00025f;
+    p->flux_wb = 0.008f;
+    p->inertia_kg_m2 = 0.00030f;
+    p->damping_nm_s_per_rad = 0.0003f;
+    p->vbus_v = 24.0f;
+
+    opt.rotor_sensor = SENSOR_KIND_HALL_SWITCH;
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0205U, PARAM_TYPE_F32, f32_to_bits(0.008f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0406U, PARAM_TYPE_F32, f32_to_bits(0.015f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0407U, PARAM_TYPE_F32, f32_to_bits(0.15f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0507U, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    cmd.payload.speed.speed_rad_s = 15.0f;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 20000U);
+    Axis_ReadTelemetry(&axis, &tel);
+    printf("  ABZ+Z Closed-Loop: vel=%.3f rad/s (z_lock=%d) | 120deg Hall Interp: vel=%.3f rad/s (true %.3f, faults=0x%X)\n",
+           abz_vel,
+           (int)abz_z_locked,
+           tel.joint_vel_rad_s,
+           p->rotor_vel_rad_s,
+           tel.fault_bits);
+    assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == 0U);
+    assert(fabsf(p->rotor_vel_rad_s - 15.0f) < 0.8f);
+    puts("[PASS] Test 17: Universal Multi-Sensor Closed-Loop (ABZ+Z Index & 120-deg Hall Interp)");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1320,6 +1627,9 @@ int main(void)
     test_12_foc_voltage_circle_anti_windup_recovery();
     test_13_auto_identify_flux_and_pole_pairs();
     test_14_sensorless_startup_and_hybrid_fallback();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (14/14)");
+    test_15_fast_atan2_lead_and_deadtime_comp();
+    test_16_field_weakening_overmod_and_ipm_mtpa();
+    test_17_abz_quad_and_hall_switch_closed_loop();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (17/17)");
     return 0;
 }

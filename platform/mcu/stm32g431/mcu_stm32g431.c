@@ -55,10 +55,11 @@ static volatile uint32_t s_time_ms = 0U;
 static volatile uint16_t s_vrefint_raw = 0U;
 static uint32_t s_trial_started_ms = 0U;
 
-/* SPI2 重叠传输状态（兼容 TLE5012B 2 字节半双工与多字节全双工） */
+/* SPI2 重叠传输状态（兼容 TLE5012B 2 字节半双工与多字节 4 线 DMA1 全双工） */
 static uint8_t s_spi_pending_len = 0U;
 static bool s_spi_half_duplex = false;
-static uint8_t s_spi_rx_buf[6];
+static uint16_t s_spi_tx_words[3];
+static uint16_t s_spi_rx_words[3];
 
 /* FDCAN1 接收无锁单生产/单消费环形缓冲（FDCAN1_IT0_IRQ 写，Protocol_Poll 读） */
 static CanFrame s_can_rx_ring[G431_CAN_RX_RING_SIZE];
@@ -323,6 +324,21 @@ static G431_COLD void spi_encoder_init(void)
     SPI2->CR1 = SPI_CR1_MSTR | SPI_CR1_SSM | SPI_CR1_SSI | SPI_CR1_CPHA | SPI_CR1_BR_2;
     SPI2->CR2 = SPI_CR2_DS; /* 16-bit */
     SPI2->CR1 |= SPI_CR1_SPE;
+
+    /* 预配 DMA1 Ch1(SPI2_RX, req=12) + Ch2(SPI2_TX, req=13)，供 4 线全双工磁编零等待异步重叠 */
+    RCC->AHB1ENR |= RCC_AHB1ENR_DMA1EN | RCC_AHB1ENR_DMAMUX1EN;
+    (void)RCC->AHB1ENR;
+    DMA1_Channel1->CCR = 0U;
+    DMA1_Channel2->CCR = 0U;
+    DMAMUX1_Channel0->CCR = 12U; /* DMA_REQUEST_SPI2_RX */
+    DMAMUX1_Channel1->CCR = 13U; /* DMA_REQUEST_SPI2_TX */
+    DMA1_Channel1->CPAR = (uint32_t)&SPI2->DR;
+    DMA1_Channel1->CMAR = (uint32_t)s_spi_rx_words;
+    DMA1_Channel1->CCR = DMA_CCR_MINC | DMA_CCR_PSIZE_0 | DMA_CCR_MSIZE_0; /* 16-bit P->M */
+    DMA1_Channel2->CPAR = (uint32_t)&SPI2->DR;
+    DMA1_Channel2->CMAR = (uint32_t)s_spi_tx_words;
+    DMA1_Channel2->CCR =
+        DMA_CCR_DIR | DMA_CCR_MINC | DMA_CCR_PSIZE_0 | DMA_CCR_MSIZE_0; /* 16-bit M->P */
 }
 
 static G431_COLD bool fdcan_configure_internal(uint32_t nominal_bps, uint32_t data_bps)
@@ -649,11 +665,15 @@ void Mcu_AdcReadFast(uint8_t axis, uint16_t raw_out[MCU_ADC_CH_COUNT])
     {
         return;
     }
-    memset(raw_out, 0, sizeof(uint16_t) * (size_t)MCU_ADC_CH_COUNT);
     raw_out[MCU_ADC_IA] = (uint16_t)ADC2->JDR1;
     raw_out[MCU_ADC_IB] = (uint16_t)ADC2->JDR2;
     raw_out[MCU_ADC_IC] = (uint16_t)ADC2->JDR3;
     raw_out[MCU_ADC_VBUS] = (uint16_t)ADC2->JDR4;
+    raw_out[MCU_ADC_IBUS] = 0U;
+    raw_out[MCU_ADC_TEMP_MOSFET] = 0U;
+    raw_out[MCU_ADC_TEMP_MOTOR] = 0U;
+    raw_out[MCU_ADC_AUX_SIN] = 0U;
+    raw_out[MCU_ADC_AUX_COS] = 0U;
 }
 
 uint16_t Mcu_AdcReadSlow(uint8_t axis, McuAdcChannel channel)
@@ -703,25 +723,21 @@ void Mcu_SpiBeginXfer(uint8_t bus, const uint8_t *tx, uint8_t len)
     }
     else
     {
-        /* 通用 4 线全双工 16-bit 连续收发（支持 MT6835 / MA730 等外接磁编） */
-        for (uint8_t i = 0U; i < len; i += 2U)
+        /* 通用 4 线全双工 DMA1 16-bit 异步重叠收发（与后续 ADC/换算并行，零轮询阻塞） */
+        uint8_t words = (uint8_t)(len >> 1U);
+        for (uint8_t i = 0U; i < words; ++i)
         {
-            uint16_t out_w = (uint16_t)(((uint16_t)tx[i] << 8U) | tx[i + 1U]);
-            while ((SPI2->SR & SPI_SR_TXE) == 0U)
-            {
-            }
-            *(__IO uint16_t *)&SPI2->DR = out_w;
-            while ((SPI2->SR & SPI_SR_RXNE) == 0U)
-            {
-            }
-            uint16_t in_w = *(__IO uint16_t *)&SPI2->DR;
-            s_spi_rx_buf[i] = (uint8_t)(in_w >> 8U);
-            s_spi_rx_buf[i + 1U] = (uint8_t)(in_w & 0xFFU);
+            s_spi_tx_words[i] = (uint16_t)(((uint16_t)tx[i * 2U] << 8U) | tx[i * 2U + 1U]);
         }
-        while ((SPI2->SR & SPI_SR_BSY) != 0U)
-        {
-        }
-        GPIOB->BSRR = (1UL << 12U);
+        DMA1_Channel1->CCR &= ~DMA_CCR_EN;
+        DMA1_Channel2->CCR &= ~DMA_CCR_EN;
+        DMA1->IFCR = 0xFFU;
+        DMA1_Channel1->CNDTR = words;
+        DMA1_Channel2->CNDTR = words;
+        __DMB();
+        DMA1_Channel1->CCR |= DMA_CCR_EN;
+        DMA1_Channel2->CCR |= DMA_CCR_EN;
+        SPI2->CR2 |= SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN;
     }
 }
 
@@ -749,9 +765,23 @@ bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
         s_spi_pending_len = 0U;
         return guard > 0U;
     }
-    memcpy(rx, s_spi_rx_buf, len);
+    uint32_t guard = 4000U;
+    while ((DMA1_Channel1->CNDTR != 0U || (SPI2->SR & SPI_SR_BSY) != 0U) && guard-- > 0U)
+    {
+    }
+    SPI2->CR2 &= ~(SPI_CR2_RXDMAEN | SPI_CR2_TXDMAEN);
+    DMA1_Channel1->CCR &= ~DMA_CCR_EN;
+    DMA1_Channel2->CCR &= ~DMA_CCR_EN;
+    GPIOB->BSRR = (1UL << 12U);
+    uint8_t words = (uint8_t)(len >> 1U);
+    for (uint8_t i = 0U; i < words; ++i)
+    {
+        uint16_t w = s_spi_rx_words[i];
+        rx[i * 2U] = (uint8_t)(w >> 8U);
+        rx[i * 2U + 1U] = (uint8_t)(w & 0xFFU);
+    }
     s_spi_pending_len = 0U;
-    return true;
+    return guard > 0U;
 }
 
 uint32_t Mcu_AbzReadCounter(uint8_t axis)

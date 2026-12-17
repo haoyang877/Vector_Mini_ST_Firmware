@@ -43,25 +43,25 @@ flowchart TD
   1. **快环 `FAST_ISR`（20 kHz，`ADC1_2_IRQHandler`，优先级 0）**：同步采集相电流/母线/编码器 → `SensorFusion` → `Safety_EvalFast` → 齿槽前馈叠加与 `DriveFoc_StepFast`（或 `Commissioning_StepFast`）；全程 O(1) 零除法，热路径函数放进 `ER_FAST` SRAM 消除 Flash 等待。
   2. **外环 `CTRL_ISR`（4 kHz，`PendSV_Handler`，优先级 2）**：消费前台单向命令、唯一推进五态主状态机（`OFF / RUN / CALIBRATE / FAULT / BOOTLOAD`）、执行广义负载空间速度/位置 OTG/MIT 控制律、双 Notch 陷波与 DOB 扰动/碰撞/堵转判定，并发布只读 `AxisTelemetry` 快照。
   3. **前台 `SERVICE`（主循环，CAN/SysTick 优先级 3）**：运行 `Axis_ServicePoll`（关波后标定后处理与 Flash 落盘、OTA 邮箱交接）、`Protocol_Poll` 与 CAN 异常恢复。
-- **AT32F456 `yg_robot_v1_at32` 构建与资源约束**（Keil AC6 全局 `-Oz` + MicroLIB，7 个 20 kHz 快环热路径文件同步 `-O2` 并放进 `ER_FAST` SRAM，冷路径标记 `minsize`）：
-  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，含 `+0x200` OTA 描述符与 8 B 对齐尾段，槽位 96 KiB）镜像门禁 `< 56,000 B`（实测 `53,404 / 53,552 B`、`ER_FAST = 8,156 B <= 12,288 B`、总 SRAM `22,304 B <= 32,768 B`）；
+- **AT32F456 `yg_robot_v1_at32` 构建与资源约束**（Keil AC6 全局 `-Oz` + MicroLIB，7 个 20 kHz 快环热路径文件同步 `-O2` 并放进 `ER_FAST` SRAM，冷路径标记 `minsize`，按 `product.yaml` 声明式零字节裁剪未启用传感器）：
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，含 `+0x200` OTA 描述符与 8 B 对齐尾段，槽位 96 KiB）镜像门禁 `< 56,000 B`（含 1.5 拍+延迟超前、死区、弱磁/过调制/MTPA 与 `MathFast_Atan2` 全功能实测 `53,952 / 54,088 B`、`ER_FAST = 8,448 B <= 12,288 B`、总 SRAM `22,696 B <= 32,768 B`）；
   - 6 关节产品预设集中在 [joint_presets.c](../../products/yg_robot_v1_at32/joint_presets.c)：`0x03/0x04` 左右轮（HT8115-4 直驱）、`0x05` Roll（HT8115-4 直驱）、`0x06/0x07` Pitch/Yaw（YQ-5708 40:1 双编，已校准空载动力学基线 `J_eq=0.018 / B=0.30 / Fc=0.25`）、`0x08` Lift（YQ-5708 40:1 ±30° 行程软限位）。
-- **STM32G431 `vector_mini_g431` 构建与资源约束**（纯 CMSIS 寄存器驱动，零 HAL `.c` 链接开销，7 个 20 kHz 热路径文件 `-O2` 并放进 10 KiB 零等待 `CCM-SRAM (0x10000000)`，冷路径标记 `minsize`）：
-  - 时钟 170 MHz（8 MHz HSE），`TIM1` 20 kHz 中心对齐互补 PWM，`ADC2` 4x 硬件过采样右移 2 位直出 12-bit 均值，`SPI2` 支持 TLE5012B 15-bit 3 线半双工重叠采样与通用 4 线磁编，`FDCAN1` 支持 `500K/2M`（G431 Loader 默认）与 `1M/5M`；
-  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，兼容 `vector_mini_st_g431` Bootloader，邮箱 `0x20007FE0`）门禁 `< 48,000 B`、`ER_CCM <= 10,208 B`（严格止于 `0x100027E0`，绝不触碰 `0x20007FE0` 物理别名邮箱）、主 SRAM `<= 22,528 B`（严格留在 SRAM1+SRAM2 `0x20000000..0x200057FF`）、静态最大栈 `<= 2,048 B`（双目标实测 `47,780 / 47,896 B`、`ER_CCM = 7,916 B`、SRAM `13,112 B`、最大栈 `1,520 B`）；
+- **STM32G431 `vector_mini_g431` 构建与资源约束**（纯 CMSIS 寄存器驱动，零 HAL `.c` 链接开销，7 个 20 kHz 热路径文件 `-O2` 并放进 10 KiB 零等待 `CCM-SRAM (0x10000000)`，冷路径标记 `minsize`，声明式按需裁剪单编外无关传感器与双编标定）：
+  - 时钟 170 MHz（8 MHz HSE），`TIM1` 20 kHz 中心对齐互补 PWM，`ADC2` 4x 硬件过采样右移 2 位直出 12-bit 均值，`SPI2` 支持 TLE5012B 15-bit 3 线半双工重叠采样与通用 4 线磁编 DMA1/DMAMUX1 零阻塞异步重叠，`FDCAN1` 支持 `500K/2M`（G431 Loader 默认）与 `1M/5M`；
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，兼容 `vector_mini_st_g431` Bootloader，邮箱 `0x20007FE0`）门禁 `< 48,000 B`、`ER_CCM <= 10,208 B`（严格止于 `0x100027E0`，绝不触碰 `0x20007FE0` 物理别名邮箱）、主 SRAM `<= 22,528 B`（严格留在 SRAM1+SRAM2 `0x20000000..0x200057FF`）、静态最大栈 `<= 2,048 B`（含高阶 FOC 全功能双目标实测 **`45,196 / 45,304 B`**、`ER_CCM = 8,632 B`、SRAM `13,216 B`、最大栈 `1,520 B`）；
   - 硬件触发与持久化关键契约：`TIM1->CR2.MMS = 111`（`OC4REF -> TIM1_TRGO`）不依赖 `BDTR.MOE` 在关波与运行态稳定 20 kHz 触发 `ADC2`（`JQDIS = 1` 静态注入序列），`Mcu_FlashErasePage` 按 `Page A = 6 KiB` 三页完整擦除并刷新 `FLASH_ACR_DCRST` 数据缓存；
   - 产品预设见 [motor_presets.c](../../products/vector_mini_g431/motor_presets.c)，板级模拟链路（`6 mΩ × 10x`，Vbus `10k/1k`，相电流 12 A 硬红线）见 [board_mini_g431_v1.c](../../platform/boards/mini_g431_v1/board_mini_g431_v1.c)。
 
 ## 参数分仓、四级覆盖链与 Flash 布局
 
-单一数据源 [params.def](../../platform/runtime/params.def) 定义全部 65 项按 ID 升序排列的 5D 参数，固件内以只读 `.rodata` 二分查找（0 B RAM 元数据），并由 [gen_product.py](../../tools/gen_product.py) 同步导出上位机 Schema：
+单一数据源 [params.def](../../platform/runtime/params.def) 定义全部 69 项按 ID 升序排列的 5D 参数，固件内以只读 `.rodata` 二分查找（0 B RAM 元数据），并由 [gen_product.py](../../tools/gen_product.py) 同步导出上位机 Schema：
 
 | 分组 | 范围 | 覆盖内容 | 典型权限 |
 | --- | --- | --- | --- |
 | 系统与通信 | `0x0101..0x0104` | CAN 节点号、仲裁/数据波特率、关节预设编号 | `RW_IDLE` |
 | 电机电磁本体 | `0x0201..0x0206` | 极对数、Rs/Ld/Lq、永磁磁链、齿槽前馈增益 `cogging_comp_gain` | `RW_IDLE`（`0x0206` 支持 `RW_LIVE`） |
-| 传感与限位 | `0x0301..0x0306` | 融合模式、PLL 带宽、广义软限位、持久化关节机械零位 `joint_zero_offset_rad` | `RW_IDLE` / `RW_LIVE` |
-| 控制环整定 | `0x0401..0x0411` | 电流环带宽与 PI、速度/位置/OTG/MIT 增益与上限、观测器增益 | 多数支持 `RW_LIVE` 无扰热调 |
+| 传感与限位 | `0x0301..0x0307` | 融合模式、PLL 带宽、广义软限位、持久化关节机械零位 `joint_zero_offset_rad`、ABZ 每转计数 `abz_cpr` | `RW_IDLE` / `RW_LIVE` |
+| 控制环整定 | `0x0401..0x0414` | 电流环带宽与 PI、速度/位置/OTG/MIT 增益与上限、观测器增益、死区电压补偿 `deadtime_comp_gain`、弱磁最大负 `id` (`fw_max_id_a`) 与过调制上限 (`overmod_max_ratio`) | 多数支持 `RW_LIVE` 无扰热调 |
 | 电流热与看门狗 | `0x0501..0x0508` | 电流上限、额定/峰值电流、I²t 热常数、过温阈值、通信看门狗 | 电流上限强制受板级硬钳位 |
 | 负载与保护 | `0x0601..0x0619` | 运动形态、传动比与正反驱效率、惯量/阻尼/库仑摩擦/偏置/重力、双 Notch、DOB、碰撞与堵转 | 动力学与滤波器支持 `RW_LIVE` |
 
@@ -113,17 +113,17 @@ AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套
 ## 当前已验证范围与待实现边界
 
 - **已实现并验证**：
-  - 离线门禁（[verify.py](../../tools/verify.py)）：9 项门禁全部通过，包含架构边界与 11 头 DAG、3 产品生成、14 项全平台闭环仿真（新增 `Test 13` 未知电机 `id-flux` 极对数与磁链自辨识、`Test 14` 纯无感 I/F→Ortega 起动与运行中编码器掉线热降级）+ Mini G431 TLE5012B 15-bit + YG 扩展 CAN-FD 协议（含 `CMD 129/130`）与自检仿真、ARMClang 体积审计、AT32F456/STM32G431 双目标全量链接与官方 Bootloader OTA 打包复检、13 项 Python 单元测试（含减速关节与直驱双档位 `verify-motion` 自适应）、Ruff 静态检查及文档链接与仓库卫生校验；
+  - 离线门禁（[verify.py](../../tools/verify.py)）：9 项门禁全部通过，包含架构边界与 11 头 DAG、3 产品生成、17 项全平台闭环仿真（涵盖 `Test 13` 未知电机 `id-flux`、`Test 14` 纯无感 I/F→Ortega 起动与热降级、`Test 15` 定周期 `MathFast_Atan2` + 1.5 拍+传感延迟超前 + 死区补偿、`Test 16` 凸极 IPM MTPA + 过调制 + 弱磁拓速 `+50%`、`Test 17` ABZ+Z 相锁存与 120° 开关霍尔 6 扇区插值闭环）+ Mini G431 TLE5012B 15-bit + YG 扩展 CAN-FD 协议仿真、ARMClang 体积审计及声明式零字节最小裁剪验证（`minimal_foc_prune` 仅 `21,437 B`）、AT32F456/STM32G431 双目标全量链接与官方 Bootloader OTA 打包复检、14 项 Python 单元测试（含减速关节与直驱自适应 `verify-motion` 及 `bode` 扫频/Notch 自整定）、Ruff 静态检查及文档链接与仓库卫生校验；
   - Keil MDK 双芯片工程（[ESC-V5-AT32F456.uvprojx](../../products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) 与 [ESC-V5-STM32G431.uvprojx](../../products/vector_mini_g431/ESC-V5-STM32G431.uvprojx)）挂载于顶层工作区 [YG-ESC-V5.uvmpw](../../YG-ESC-V5.uvmpw)，四目标全部通过 `UV4.exe` `0 Error(s), 0 Warning(s)` 编译；
   - AT32F456 `yg_robot_v1_at32` 实机验证（空载 40:1 关节样机）：官方 `UpgradeClient` CAN-FD OTA 升级与确认、多停角 8/8 首板安全自检（`task_id=8`）、分段 DWT 耗时审计与 SRAM vs Flash 对照验证（`-O2 + ER_FAST` 实测 20 kHz 快环 IDLE `14.23 us` / LIVE RUN `18.47 us` avg `18.81 us` max，其中传感 `9.16 us` + 控制 `9.55 us`；4 kHz 外环 `20.61 us` avg、`overrun=0`）、20 kHz 片上高速示波器实测阶跃上升 `0.55 ms`、4 kHz Biquad Notch 实测双音 75 Hz 相电流抑制 `-31.5 dB`（15 Hz 通带偏差 `-0.31 dB`）与 24 槽物理谐波 `-9.4 dB`、全套角度/双编/持久化零位/2 圈齿槽标定与 3-LUT 断电 XIP 复载、`ID_LOAD` 负载自辨识，以及正式 CLI `verify-motion` 全链路闭环验收（OTG 超调 `0.00%` / 静差 `0.0000 rad`、MIT 正弦 RMS `0.0065 rad` / `kp=45` `0.0050 rad`、DOB 抗扰静差 `-81.6%`、无传感碰撞 `37.7 ms` 急停 + 64 B 黑匣子解码恢复）；
   - STM32G431 `vector_mini_g431` 实机验证（空载 HT8115-4 21 极对直驱 + 板载 TLE5012B 15-bit 3 线半双工，CAN-FD `500K/2M` 通道 1 + 现役 `0xA55A` G431 Bootloader v2.2.0）：
-    - **双次 CAN-FD OTA 闭环**：冷救砖 OTA（`4.04 s`）与运行态热切入 `0x20007FE0` 邮箱复位二次 OTA（`4.38 s`）均一次完成 `Type 57 CONFIRM`（`role=1, boot_state=1, CRC32=0x9C8520D3`），冷复位自动进 APP 且 `Page A/B` XIP 无损；
-    - **`CCM-SRAM (0x10000000)` 实机提速**：`Fast20k` IDLE `19.36 → 12.94 µs`（`-33.2%`），带载闭环 `24.26 → 16.01~16.05 µs`（`-33.9%`，占空 `32.1%`，抖动 `0.04 µs`，其中 `sensor 8.77 µs + ctrl 7.29 µs`），`Outer4k` `12.7~13.8 µs`（`overrun=0`）；
-    - **全套 7 项 5D 标定与自检**：8/8 首板安全自检（`mask=0x00FF`）、`id-rl`（`Rs=1.989 Ω / L=0.727 mH`）、`id-flux`（故意破坏为 `pp=7 / flux=0.005 Wb` 后 `3.64 s` 自动识别 `pp=21 / flux=0.018191 Wb` 并冷复位持久化）、`elec-zero`、`1024` 点 `0.698°` 转子 LUT、`512` 点齿槽表（42 阶实机闭环抑制 `13.9 dB (-79.9%) / RMS -32.9%`）、`id-load`（`J_eq=0.000485 kg·m² / Fc=0.031 N·m`）与 `set-zero`；
-    - **示波器、陷波与跨机型自适应 `verify-motion`**：20 kHz 阶跃录波（`0.400 ms` 上升、`id_rms=7.3 mA`）、4 kHz Notch 双音 75 Hz `-40.0 dB`；`verify-motion` 自动匹配 `direct_drive` 一次全过（OTG 超调 `0.0%` / `0.003 rad`、MIT RMS `0.0059 rad` / 锁定 `0.001 rad`、DOB `-77.1%`、无传感碰撞 `31.4 ms` 急停 + 黑匣子恢复）；
-    - **安全保护边界与纯无感闭环**：程控电源实测欠压 UV（`8.99 V` 跳闸 `0x00000008` + 活跃期拒清 + 恢复）、过压 OV（`34.50 V` 跳闸 `0x00000004` + 恢复）、通信看门狗断连（`250 ms` 锁存 `0x00000400` + 低侧阻尼刹停 + 恢复）；纯无感 `FUSION_MODE_SENSORLESS=2` 零速 I/F 起动无扰切入 Ortega 闭环（`10.0 → 10.002 rad/s`、`15.0 → 15.037 rad/s`，零故障，含 `Ortega + atan2f` 快环仅 `17.21 µs`）；`HYBRID_FALLBACK=3` 并行双算快环 `17.89 µs`；
+    - **CAN-FD OTA 闭环**：冷救砖 OTA（`4.04 s`）与多次运行态热切入 `0x20007FE0` 邮箱复位 OTA（`4.10~4.38 s`）均一次完成 `Type 57 CONFIRM`（最新 `45,304 B`, `CRC32=0x67946EA1`, `role=1, boot_state=1`），冷复位自动进 APP 且 `Page A/B` XIP 无损；
+    - **`CCM-SRAM (0x10000000)` + 定周期 `MathFast_Atan2` + 4-FMA 超前实机提速**：`Fast20k` IDLE `19.36 → 13.03 µs`（`-32.7%`），有感带全套高阶 FOC 闭环 `24.26 → 16.99 µs`（`-30.0%`，`34.0%` 预算，抖动 `0.03 µs`）；纯无感模式跳过空闲 SPI + 替换 `libm atan2f` 后，快环从 `17.21 µs avg / 20.58 µs max`（抖动 `3.37 µs`）骤降至 **`12.324 µs avg / 12.329 µs max`（`-40.1%` 峰值，抖动 `0.005 µs`）**；
+    - **全套 7 项 5D 标定与自检**：8/8 首板安全自检（`mask=0x00FF`）、`id-rl`、`id-flux`（`3.64 s` 自动识别 `pp=21 / flux=0.018191 Wb` 并冷复位持久化）、`elec-zero`、`1024` 点转子 LUT、`512` 点齿槽表（42 阶抑制 `13.9 dB (-79.9%) / RMS -32.9%`）、`id-load` 与 `set-zero`；
+    - **高阶 FOC、Bode 扫频与跨机型自适应 `verify-motion`**：18 V 母线实机弱磁 + 过调制（`26.18 → 27.19 rad/s`, `id -0.245 → -0.000 A` 零锁死退饱和）、低速死区补偿验证、CLI `bode` 实测 20 kHz 电流环宽带 `-3 dB` 带宽 **`919.2 Hz`**（`peaking +0.77 dB`）与 `5..80 Hz` 机械刚体 `-20 dB/dec` 频响（`notches=[]` 无误报）；`verify-motion` 自动匹配 `direct_drive` 一次全过（OTG `0.55%` 超调 / `0.01 rad`、MIT RMS `0.0058 rad`、DOB `-78.7%`、碰撞 `31.4 ms` 急停 + 黑匣子恢复）；
+    - **安全保护边界与纯无感闭环**：程控电源实测欠压 UV（`8.99 V` 跳闸 `0x00000008` + 活跃期拒清 + 恢复）、过压 OV（`34.50 V` 跳闸 `0x00000004` + 恢复）、通信看门狗断连（`250 ms` 锁存 `0x00000400` + 低侧阻尼刹停 + 恢复）；纯无感 `FUSION_MODE_SENSORLESS=2` 零速 I/F 起动无扰切入 Ortega 闭环（`10.004 rad/s`, 0 故障）；
   - 产线一键 CLI 工具见[5D 产线标定与验收 CLI 指南](../guides/commission_cli.md)。
-- **尚未覆盖实机验证与后续深度提速路线（明确标识）**：
-  - AT32F456 / STM32G431 带载大电流工况下的热保护、I²t 降额、硬件刹车 `BKIN` 与长期温升实机验收；
-  - 双轴或多轴产品（`axes > 1`）的真机并发调度验证；
-  - 面向 40 kHz 内环或同核双轴的后续深度提速备选：① LTO 跨文件内联与消除快环临时拷贝；② 定时器提前触发 SPI DMA 隐藏磁编通信延时；③ 预计算 `inv_vbus`。
+- **尚未覆盖实机验证与后续方向（明确标识）**：
+  - AT32F456 同步升级新固件实机回归及运行中断编热降级实机验证；
+  - 带载大电流工况下的热保护、I²t 降额、硬件刹车 `BKIN` 与长期温升实机验收；
+  - 双轴或多轴产品（`axes > 1`）的真机并发调度与多节点 `proto_mit_can` 高负载压测。

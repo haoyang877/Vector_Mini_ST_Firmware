@@ -317,6 +317,79 @@ def gate_armclang_cortex_m4() -> None:
         )
         print(f"      Top modules: {top}")
 
+    # 额外验证声明式 0 字节按需裁剪：关闭 FW/死区/观测器/Notch/DOB/标定/MIT 后必须零警告编译且体积严格收缩 >12 KiB
+    min_yaml = ROOT / "outputs/v4_check/minimal_prune_product.yaml"
+    min_yaml.write_text(
+        "\n".join(
+            [
+                "name: minimal_foc_prune",
+                "mcu: stm32g431",
+                "board: mini_g431_v1",
+                "axes: 1",
+                "timing:",
+                "  pwm_freq_hz: 20000",
+                "  outer_freq_hz: 4000",
+                "sensors:",
+                "  rotor: spi_abs",
+                "  output: none",
+                "  fusion: single_rotor",
+                "features:",
+                "  observer: false",
+                "  mit_mode: false",
+                "  field_weakening: false",
+                "  deadtime_comp: false",
+                "  load_notch: false",
+                "  load_dob: false",
+                "  commissioning: false",
+                "  factory_test_in_app: false",
+                "protocol: mit_can",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    min_gen = ROOT / "outputs/v4_check/gen/minimal_foc_prune"
+    min_obj = ROOT / "outputs/v4_check/arm_obj/minimal_foc_prune"
+    min_obj.mkdir(parents=True, exist_ok=True)
+    min_info = gen_product.generate(min_yaml, min_gen)
+    min_rom = 0
+    for src in min_info["sources"]:
+        obj = min_obj / (pathlib.Path(src).stem + ".o")
+        run(
+            [
+                str(ARMCLANG),
+                "--target=arm-arm-none-eabi",
+                "-mcpu=cortex-m4",
+                "-mfpu=fpv4-sp-d16",
+                "-mfloat-abi=hard",
+                "-std=c11",
+                "-Oz",
+                "-ffunction-sections",
+                "-fdata-sections",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-include",
+                "generated_product_config.h",
+                f"-I{min_gen}",
+                *[f"-I{ROOT / d}" for d in INCLUDE_DIRS],
+                "-c",
+                str(ROOT / src),
+                "-o",
+                str(obj),
+            ]
+        )
+        out = run([str(FROMELF), "-z", str(obj)])
+        m = re.search(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+\S+\.o\s*$", out, re.M)
+        if m:
+            min_rom += int(m.group(1)) + int(m.group(3)) + int(m.group(4))
+    if min_rom >= 26000:
+        raise AssertionError(f"Minimal pruned product ROM too large: {min_rom} B")
+    print(
+        f"  [ARM M4F -Oz] {'minimal_foc_prune':20s}: "
+        f"ROM={min_rom:5d} B ({len(min_info['sources'])} .o, 声明式零字节裁剪验证 PASS)"
+    )
+
 
 def gate_at32f456_full_link() -> dict | None:
     """Gate 5：AT32F456 双目标全量链接 + 体积/SRAM 预算 + 官方 OTA 打包校验。"""

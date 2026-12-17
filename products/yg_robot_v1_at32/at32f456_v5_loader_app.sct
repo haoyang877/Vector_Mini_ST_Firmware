@@ -20,6 +20,7 @@ LR_APP 0x08004000 0x00018000 {
     sensor_fusion.o (.text.SensorFusion_EvalCoggingCurrentA)
     safety_guard.o (.text.Safety_EvalFast)
     math_fast.o (.text.MathFast_SinCosQ15)
+    math_fast.o (.text.MathFast_Atan2)
     math_fast.o (.text.MathFast_Wrap2Pi)
     math_fast.o (.text.MathFast_WrapPi)
     math_fast.o (.text.MathFast_Clamp)
@@ -47,9 +48,7 @@ LR_APP 0x08004000 0x00018000 {
     at32f45x_tmr.o (.text.tmr_flag_clear)
     at32f45x_spi.o (.text.spi_enable)
     memcpya.o (+RO)
-    memseta.o (+RO)
     ffltl.o (+RO)
-    atan2f.o (+RO)
   }
   RW_IRAM1 AlignExpr(ImageLimit(ER_FAST), 8) 0x0000F000 {
     .ANY (+RW)

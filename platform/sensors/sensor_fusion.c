@@ -12,6 +12,19 @@
 #define SENSOR_COLD
 #endif
 
+#ifndef CFG_ENABLE_SENSOR_SPI_ABS
+#define CFG_ENABLE_SENSOR_SPI_ABS 1
+#endif
+#ifndef CFG_ENABLE_SENSOR_ABZ
+#define CFG_ENABLE_SENSOR_ABZ 1
+#endif
+#ifndef CFG_ENABLE_SENSOR_HALL_SWITCH
+#define CFG_ENABLE_SENSOR_HALL_SWITCH 1
+#endif
+#ifndef CFG_ENABLE_SENSOR_LINEAR_HALL
+#define CFG_ENABLE_SENSOR_LINEAR_HALL 1
+#endif
+
 /* 通用 SPI 绝对编码器默认描述（示例：16-bit 高 14 位有效，支持替换任意芯片表） */
 static const SpiAbsChipProfile s_default_spi_profile = {
     .tx_bytes = {0x83U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U},
@@ -20,6 +33,7 @@ static const SpiAbsChipProfile s_default_spi_profile = {
     .angle_bits = 14U,
     .parity_mode = 0U,
     .mag_warn_mask = 0x02U,
+    .sample_latency_s = 2.0e-6f,
 };
 
 /* MT6835 21-bit 磁编连续读帧描述：TX=0xA003+4B dummy，RX=[skip2][ANGLE20:5][ANGLE4:0|STS2:0][CRC8] */
@@ -30,6 +44,7 @@ static const SpiAbsChipProfile s_mt6835_spi_profile = {
     .angle_bits = 16U,
     .parity_mode = 4U,
     .mag_warn_mask = 0x02U,
+    .sample_latency_s = 2.5e-6f,
 };
 
 /* TLE5012B 15-bit 磁编半双工读帧描述：TX=0x8021（读角度寄存器），RX=16-bit 低 15 位有效 */
@@ -40,6 +55,7 @@ static const SpiAbsChipProfile s_tle5012_spi_profile = {
     .angle_bits = 15U,
     .parity_mode = 0U,
     .mag_warn_mask = 0U,
+    .sample_latency_s = 4.5e-6f,
 };
 
 static uint8_t mt6835_crc8_frame(uint32_t frame)
@@ -70,10 +86,42 @@ void SensorFusion_SetSpiProfile(SensorFusionContext *ctx, const SpiAbsChipProfil
     if (ctx != NULL && profile != NULL)
     {
         ctx->spi_profile = profile;
+        if (ctx->rotor_kind == SENSOR_KIND_SPI_ABS)
+        {
+            ctx->sensor_latency_s = profile->sample_latency_s;
+        }
     }
 }
 
-/* 3 路开关霍尔扇区中心角查表（1..6 有效） */
+SENSOR_COLD void SensorFusion_SetPllBandwidth(SensorFusionContext *ctx,
+                                              float speed_pll_hz,
+                                              float fast_dt_s)
+{
+    if (ctx == NULL)
+    {
+        return;
+    }
+    float hz = speed_pll_hz > 10.0f ? speed_pll_hz : 300.0f;
+    float dt = fast_dt_s > 1e-6f ? fast_dt_s : 5e-5f;
+    float omega = PLAT_TWO_PI * hz;
+    ctx->speed_pll_hz = hz;
+    ctx->pll_kp_dt = 2.0f * omega * dt;
+    ctx->pll_ki_dt = omega * omega * dt;
+}
+
+SENSOR_COLD void SensorFusion_SetAbzCpr(SensorFusionContext *ctx, uint32_t abz_cpr)
+{
+    if (ctx == NULL)
+    {
+        return;
+    }
+    uint32_t cpr = abz_cpr >= 64U ? abz_cpr : 4096U;
+    ctx->abz_cpr = cpr;
+    ctx->abz_q15_per_count = 65536.0f / (float)cpr;
+}
+
+#if CFG_ENABLE_SENSOR_HALL_SWITCH
+/* 3 路开关霍尔扇区中心角与 Gray 序号查表（1..6 有效：1->3->2->6->4->5） */
 static const uint16_t s_hall_sector_q15[8] = {
     0U,
     0U,
@@ -84,7 +132,10 @@ static const uint16_t s_hall_sector_q15[8] = {
     32768U,
     0U,
 };
+static const int8_t s_hall_sector_idx[8] = {-1, 0, 2, 1, 4, 5, 3, -1};
+#endif
 
+#if CFG_ENABLE_SENSOR_SPI_ABS
 static uint16_t parse_spi_abs_raw(const SpiAbsChipProfile *profile,
                                   const uint8_t rx[6],
                                   bool spi_ok,
@@ -131,6 +182,7 @@ static uint16_t parse_spi_abs_raw(const SpiAbsChipProfile *profile,
     uint32_t code = shifted & mask;
     return (uint16_t)(code << (16U - profile->angle_bits));
 }
+#endif
 
 /* 统一 XIP 分段线性插值（供转子表、霍尔表与齿槽前馈表共用，0 B RAM） */
 static int32_t lut_interp_i16(const int16_t *lut, uint32_t lut_n, uint16_t angle_q15)
@@ -144,6 +196,7 @@ static int32_t lut_interp_i16(const int16_t *lut, uint32_t lut_n, uint16_t angle
     return c0 + (((c1 - c0) * (int32_t)frac) >> 16U);
 }
 
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
 static SENSOR_COLD bool compute_linear_hall_angle(const SensorCalibView *calib,
                                       uint16_t sin_raw,
                                       uint16_t cos_raw,
@@ -162,7 +215,7 @@ static SENSOR_COLD bool compute_linear_hall_angle(const SensorCalibView *calib,
     }
     s = MathFast_Clamp(s, -1.0f, 1.0f);
     c = MathFast_Clamp(c, -1.0f, 1.0f);
-    float raw_rad = atan2f(s, c);
+    float raw_rad = MathFast_Atan2(s, c);
     if ((calib->calib_flags & SENSOR_CALIB_FLAG_HALL_INVERTED) != 0U)
     {
         raw_rad = -raw_rad;
@@ -178,6 +231,7 @@ static SENSOR_COLD bool compute_linear_hall_angle(const SensorCalibView *calib,
     *out_angle_rad = angle;
     return true;
 }
+#endif
 
 uint16_t SensorFusion_LinearizeQ15(const SensorCalibView *calib, uint16_t directed_q15)
 {
@@ -222,11 +276,14 @@ SENSOR_COLD void SensorFusion_Init(SensorFusionContext *ctx,
     ctx->rotor_kind = rotor_kind;
     ctx->output_kind = output_kind;
     ctx->pole_pairs = pole_pairs > 0U ? pole_pairs : 1U;
+    ctx->inv_pole_pairs = 1.0f / (float)ctx->pole_pairs;
     ctx->gear_ratio = gear_ratio >= 1.0f ? gear_ratio : 1.0f;
     ctx->inv_gear_ratio = 1.0f / ctx->gear_ratio;
-    ctx->speed_pll_hz = speed_pll_hz > 10.0f ? speed_pll_hz : 300.0f;
-    ctx->abz_cpr = 4096U;
+    SensorFusion_SetPllBandwidth(ctx, speed_pll_hz, 5e-5f);
+    SensorFusion_SetAbzCpr(ctx, 4096U);
     ctx->spi_profile = &s_default_spi_profile;
+    ctx->sensor_latency_s =
+        (rotor_kind == SENSOR_KIND_SPI_ABS) ? ctx->spi_profile->sample_latency_s : 0.0f;
     if (calib != NULL)
     {
         ctx->calib = *calib;
@@ -242,10 +299,16 @@ SENSOR_COLD void SensorFusion_Init(SensorFusionContext *ctx,
 
 void SensorFusion_BeginFast(SensorFusionContext *ctx, uint8_t axis)
 {
-    if (ctx->rotor_kind == SENSOR_KIND_SPI_ABS && ctx->spi_profile != NULL)
+#if CFG_ENABLE_SENSOR_SPI_ABS
+    if (ctx->mode != FUSION_MODE_SENSORLESS && ctx->rotor_kind == SENSOR_KIND_SPI_ABS &&
+        ctx->spi_profile != NULL)
     {
         Mcu_SpiBeginXfer(axis, ctx->spi_profile->tx_bytes, ctx->spi_profile->xfer_len);
     }
+#else
+    (void)ctx;
+    (void)axis;
+#endif
 }
 
 void SensorFusion_StepFast(SensorFusionContext *ctx,
@@ -257,47 +320,156 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
                            float observer_elec_vel_rad_s,
                            AxisFeedback *out_fb)
 {
-    SensorRaw rotor_raw;
-    memset(&rotor_raw, 0, sizeof(rotor_raw));
-    rotor_raw.kind = ctx->rotor_kind;
+    out_fb->elec_angle_q15 = 0U;
+    out_fb->rotor_mech_q15 = 0U;
+    out_fb->elec_vel_rad_s = 0.0f;
+    out_fb->rotor_pos_rad = 0.0f;
+    out_fb->rotor_vel_rad_s = 0.0f;
+    out_fb->joint_pos_rad = 0.0f;
+    out_fb->joint_vel_rad_s = 0.0f;
+    out_fb->sensor_latency_s = 0.0f;
+    out_fb->active_source = SENSOR_KIND_NONE;
+    out_fb->health_flags = 0U;
 
-    if (ctx->rotor_kind == SENSOR_KIND_SPI_ABS)
+    SensorRaw rotor_raw;
+    rotor_raw.kind = ctx->rotor_kind;
+    rotor_raw.angle_q15 = 0U;
+    rotor_raw.delta_counts = 0;
+    rotor_raw.sin_raw = 0U;
+    rotor_raw.cos_raw = 0U;
+    rotor_raw.edge_period_cycles = 0U;
+    rotor_raw.diag_flags = 0U;
+    rotor_raw.valid = false;
+
+    if (ctx->mode == FUSION_MODE_SENSORLESS)
+    {
+        rotor_raw.kind = SENSOR_KIND_FLUX_OBSERVER;
+        rotor_raw.angle_q15 = (uint16_t)(MathFast_Wrap2Pi(observer_elec_rad) * PLAT_RAD_TO_Q15);
+        rotor_raw.valid = observer_valid;
+    }
+#if CFG_ENABLE_SENSOR_SPI_ABS
+    else if (ctx->rotor_kind == SENSOR_KIND_SPI_ABS)
     {
         uint8_t rx[6] = {0};
         bool ok = Mcu_SpiFinishXfer(axis, rx, ctx->spi_profile->xfer_len);
         rotor_raw.angle_q15 = parse_spi_abs_raw(ctx->spi_profile, rx, ok, &rotor_raw.diag_flags);
         rotor_raw.valid = ok && ((rotor_raw.diag_flags & SENSOR_DIAG_CRC_ERR) == 0U);
     }
+#endif
+#if CFG_ENABLE_SENSOR_ABZ
     else if (ctx->rotor_kind == SENSOR_KIND_ABZ_QUAD)
     {
         uint32_t cnt = Mcu_AbzReadCounter(axis);
         uint32_t z_cap = 0U;
+        bool z_just_locked = false;
         if (Mcu_AbzPollIndexCapture(axis, &z_cap))
         {
+            z_just_locked = !ctx->abz_index_locked;
+            ctx->abz_index_count = z_cap;
+            ctx->abz_index_locked = true;
             rotor_raw.diag_flags |= SENSOR_DIAG_INDEX_CAPTURED;
         }
         rotor_raw.delta_counts = (int32_t)(cnt - ctx->prev_abz_count);
         ctx->prev_abz_count = cnt;
-        uint32_t mod = cnt % ctx->abz_cpr;
-        rotor_raw.angle_q15 = (uint16_t)((mod * 65536U) / ctx->abz_cpr);
+        int32_t cpr = (int32_t)(ctx->abz_cpr >= 64U ? ctx->abz_cpr : 4096U);
+        int32_t rel = (int32_t)(cnt - (ctx->abz_index_locked ? ctx->abz_index_count : 0U));
+        int32_t mod = rel % cpr;
+        if (mod < 0)
+        {
+            mod += cpr;
+        }
+        float scale = ctx->abz_q15_per_count > 0.0f ? ctx->abz_q15_per_count : (65536.0f / (float)cpr);
+        rotor_raw.angle_q15 = (uint16_t)(uint32_t)((float)mod * scale);
         rotor_raw.valid = true;
+        if (z_just_locked && ctx->initialized)
+        {
+            /* 首次捕获 Z 相索引时重对齐单圈基准，防止 PLL 产生虚假转速跳变 */
+            uint16_t dq = ctx->calib.direction < 0 ? (uint16_t)(0U - rotor_raw.angle_q15)
+                                                   : rotor_raw.angle_q15;
+            ctx->prev_rotor_q15 = SensorFusion_LinearizeQ15(&ctx->calib, dq);
+        }
     }
+#endif
+#if CFG_ENABLE_SENSOR_HALL_SWITCH
     else if (ctx->rotor_kind == SENSOR_KIND_HALL_SWITCH)
     {
         uint32_t period = 0U;
         uint8_t state = Mcu_HallReadState(axis, &period);
         rotor_raw.edge_period_cycles = period;
-        rotor_raw.valid = (state >= 1U && state <= 6U);
-        rotor_raw.angle_q15 = rotor_raw.valid ? s_hall_sector_q15[state] : 0U;
+        int8_t sec = (state < 8U) ? s_hall_sector_idx[state] : -1;
+        rotor_raw.valid = (sec >= 0);
+        if (rotor_raw.valid)
+        {
+            uint16_t center_q15 = s_hall_sector_q15[state];
+            int8_t prev_sec = (ctx->hall_prev_state < 8U) ? s_hall_sector_idx[ctx->hall_prev_state] : -1;
+            if (prev_sec >= 0 && sec != prev_sec)
+            {
+                int8_t step = (int8_t)((sec - prev_sec + 6) % 6);
+                if (step == 1)
+                {
+                    ctx->hall_dir = 1;
+                }
+                else if (step == 5)
+                {
+                    ctx->hall_dir = -1;
+                }
+                float edge_dt_s = 0.0f;
+                uint32_t cpu_us = Mcu_CyclesPerUs();
+                if (period > 0U && cpu_us > 0U)
+                {
+                    edge_dt_s = (float)period / ((float)cpu_us * 1e6f);
+                }
+                else if (ctx->hall_ticks_since_edge > 0U)
+                {
+                    edge_dt_s = (float)ctx->hall_ticks_since_edge * dt_s;
+                }
+                if (edge_dt_s > 1e-5f && ctx->hall_dir != 0)
+                {
+                    float raw_vel = (float)ctx->hall_dir * (PLAT_PI / 3.0f) / edge_dt_s;
+                    ctx->hall_elec_vel_rad_s += 0.35f * (raw_vel - ctx->hall_elec_vel_rad_s);
+                }
+                ctx->hall_ticks_since_edge = 0U;
+            }
+            else
+            {
+                ctx->hall_ticks_since_edge++;
+                if ((float)ctx->hall_ticks_since_edge * dt_s > 0.05f)
+                {
+                    ctx->hall_elec_vel_rad_s *= 0.95f;
+                    if (fabsf(ctx->hall_elec_vel_rad_s) < 1.0f)
+                    {
+                        ctx->hall_elec_vel_rad_s = 0.0f;
+                        ctx->hall_dir = 0;
+                    }
+                }
+            }
+            ctx->hall_prev_state = state;
+
+            int32_t offset_q15 = 0;
+            if (ctx->hall_dir != 0)
+            {
+                float elapsed_s = (float)ctx->hall_ticks_since_edge * dt_s;
+                float raw_off = (float)(-ctx->hall_dir) * 5461.0f +
+                                ctx->hall_elec_vel_rad_s * elapsed_s * PLAT_RAD_TO_Q15;
+                offset_q15 = (int32_t)MathFast_Clamp(raw_off, -5461.0f, 5461.0f);
+            }
+            rotor_raw.angle_q15 = (uint16_t)((int32_t)center_q15 + offset_q15);
+        }
     }
+#endif
     else if (ctx->rotor_kind == SENSOR_KIND_FLUX_OBSERVER)
     {
         rotor_raw.angle_q15 = (uint16_t)(MathFast_Wrap2Pi(observer_elec_rad) * PLAT_RAD_TO_Q15);
         rotor_raw.valid = observer_valid;
     }
+    else
+    {
+        (void)axis;
+    }
 
     ctx->last_rotor_raw = rotor_raw;
 
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
     /* 同步采样输出轴线性霍尔原码供外环双编融合 */
     if (ctx->output_kind == SENSOR_KIND_LINEAR_HALL && raw_adc != NULL)
     {
@@ -306,6 +478,9 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
         ctx->last_output_raw.cos_raw = raw_adc[MCU_ADC_AUX_COS];
         ctx->last_output_raw.valid = true;
     }
+#else
+    (void)raw_adc;
+#endif
 
     uint16_t health = 0U;
     if (ctx->mode != FUSION_MODE_SENSORLESS)
@@ -321,19 +496,24 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
         }
     }
 
+    float inv_pp = ctx->inv_pole_pairs > 0.0f ? ctx->inv_pole_pairs : (1.0f / (float)ctx->pole_pairs);
+
     /* 主传感连续追踪、XIP LUT 线性化与二阶 PLL 测速 */
     if (ctx->mode != FUSION_MODE_SENSORLESS && rotor_raw.valid &&
         ctx->rotor_kind != SENSOR_KIND_FLUX_OBSERVER)
     {
         uint16_t directed_q15 =
             ctx->calib.direction < 0 ? (uint16_t)(0U - rotor_raw.angle_q15) : rotor_raw.angle_q15;
-        uint16_t lin_q15 = SensorFusion_LinearizeQ15(&ctx->calib, directed_q15);
+        uint16_t lin_q15 = (ctx->rotor_kind == SENSOR_KIND_HALL_SWITCH)
+                               ? directed_q15
+                               : SensorFusion_LinearizeQ15(&ctx->calib, directed_q15);
 
         if (!ctx->initialized)
         {
             ctx->prev_rotor_q15 = lin_q15;
             ctx->rotor_accum_q15 = (int64_t)lin_q15;
-            ctx->pll_pos_rad = (float)lin_q15 * PLAT_Q15_TO_RAD;
+            ctx->pll_pos_rad = (float)lin_q15 * PLAT_Q15_TO_RAD *
+                               ((ctx->rotor_kind == SENSOR_KIND_HALL_SWITCH) ? inv_pp : 1.0f);
             ctx->pll_vel_rad_s = 0.0f;
             ctx->initialized = true;
         }
@@ -344,36 +524,69 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
             ctx->rotor_accum_q15 += (int64_t)delta_q15;
         }
 
-        float rotor_pos_rad = (float)(int32_t)ctx->rotor_accum_q15 * PLAT_Q15_TO_RAD;
-        /* 二阶临界阻尼 PLL：兼顾低速噪声抑制与高速零相位滞后 */
-        float omega = PLAT_TWO_PI * ctx->speed_pll_hz;
-        float kp_pll = 2.0f * omega;
-        float ki_pll = omega * omega;
-        float err_rad = rotor_pos_rad - ctx->pll_pos_rad;
-        ctx->pll_pos_rad += (ctx->pll_vel_rad_s + kp_pll * err_rad) * dt_s;
-        ctx->pll_vel_rad_s += ki_pll * err_rad * dt_s;
+#if CFG_ENABLE_SENSOR_HALL_SWITCH
+        if (ctx->rotor_kind == SENSOR_KIND_HALL_SWITCH)
+        {
+            /* 120° 开关霍尔直接输出电角度，机械位置与转速按极对数折算 */
+            float rotor_pos_rad = (float)(int32_t)ctx->rotor_accum_q15 * PLAT_Q15_TO_RAD * inv_pp;
+            float elec_vel =
+                (ctx->calib.direction < 0) ? -ctx->hall_elec_vel_rad_s : ctx->hall_elec_vel_rad_s;
+            float rotor_vel = elec_vel * inv_pp;
+            ctx->pll_pos_rad = rotor_pos_rad;
+            ctx->pll_vel_rad_s = rotor_vel;
+            out_fb->elec_angle_q15 = (uint16_t)(lin_q15 - ctx->calib.elec_zero_q15);
+            out_fb->rotor_mech_q15 = (uint16_t)(int32_t)(MathFast_Wrap2Pi(rotor_pos_rad) * PLAT_RAD_TO_Q15);
+            out_fb->rotor_pos_rad = rotor_pos_rad;
+            out_fb->rotor_vel_rad_s = rotor_vel;
+            out_fb->elec_vel_rad_s = elec_vel;
+            out_fb->sensor_latency_s = 0.0f;
+            out_fb->active_source = SENSOR_KIND_HALL_SWITCH;
+        }
+        else
+#endif
+        {
+            float rotor_pos_rad = (float)(int32_t)ctx->rotor_accum_q15 * PLAT_Q15_TO_RAD;
+            /* 二阶临界阻尼 PLL（系数已按 fast_dt 预计算，零 20 kHz 乘法开销） */
+            float kp_dt = ctx->pll_kp_dt;
+            float ki_dt = ctx->pll_ki_dt;
+            if (kp_dt <= 0.0f)
+            {
+                float omega = PLAT_TWO_PI * ctx->speed_pll_hz;
+                kp_dt = 2.0f * omega * dt_s;
+                ki_dt = omega * omega * dt_s;
+            }
+            float err_rad = rotor_pos_rad - ctx->pll_pos_rad;
+            ctx->pll_pos_rad += ctx->pll_vel_rad_s * dt_s + kp_dt * err_rad;
+            ctx->pll_vel_rad_s += ki_dt * err_rad;
 
-        uint16_t elec_q15 =
-            (uint16_t)(((uint32_t)lin_q15 * (uint32_t)ctx->pole_pairs) - ctx->calib.elec_zero_q15);
+            uint16_t elec_q15 = (uint16_t)(((uint32_t)lin_q15 * (uint32_t)ctx->pole_pairs) -
+                                           ctx->calib.elec_zero_q15);
 
-        out_fb->elec_angle_q15 = elec_q15;
-        out_fb->rotor_mech_q15 = lin_q15;
-        out_fb->rotor_pos_rad = rotor_pos_rad;
-        out_fb->rotor_vel_rad_s = ctx->pll_vel_rad_s;
-        out_fb->elec_vel_rad_s = ctx->pll_vel_rad_s * (float)ctx->pole_pairs;
-        out_fb->active_source = ctx->rotor_kind;
+            out_fb->elec_angle_q15 = elec_q15;
+            out_fb->rotor_mech_q15 = lin_q15;
+            out_fb->rotor_pos_rad = rotor_pos_rad;
+            out_fb->rotor_vel_rad_s = ctx->pll_vel_rad_s;
+            out_fb->elec_vel_rad_s = ctx->pll_vel_rad_s * (float)ctx->pole_pairs;
+            out_fb->sensor_latency_s = ctx->sensor_latency_s;
+            out_fb->active_source = ctx->rotor_kind;
+            if (ctx->rotor_kind == SENSOR_KIND_ABZ_QUAD && ctx->abz_index_locked)
+            {
+                health |= SENSOR_HEALTH_ZERO_SET;
+            }
+        }
     }
     else if ((ctx->mode == FUSION_MODE_SENSORLESS || ctx->mode == FUSION_MODE_HYBRID_FALLBACK) &&
              observer_valid)
     {
         /* 纯无感或主编掉线降级到磁链观测器 */
-        float obs_rotor_vel = observer_elec_vel_rad_s / (float)ctx->pole_pairs;
+        float obs_rotor_vel = observer_elec_vel_rad_s * inv_pp;
         ctx->pll_vel_rad_s = obs_rotor_vel;
         ctx->pll_pos_rad += obs_rotor_vel * dt_s;
         out_fb->elec_angle_q15 = (uint16_t)(MathFast_Wrap2Pi(observer_elec_rad) * PLAT_RAD_TO_Q15);
         out_fb->elec_vel_rad_s = observer_elec_vel_rad_s;
         out_fb->rotor_vel_rad_s = obs_rotor_vel;
         out_fb->rotor_pos_rad = ctx->pll_pos_rad;
+        out_fb->sensor_latency_s = 0.0f;
         out_fb->active_source = SENSOR_KIND_FLUX_OBSERVER;
         health |= SENSOR_HEALTH_ROTOR_ONLINE;
         if (ctx->mode == FUSION_MODE_HYBRID_FALLBACK)
@@ -386,7 +599,8 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
     float dir_inv_g =
         (float)ctx->calib.output_direction *
         (ctx->inv_gear_ratio > 0.0f ? ctx->inv_gear_ratio : (1.0f / ctx->gear_ratio));
-    if (ctx->multiturn_locked && out_fb->active_source != SENSOR_KIND_FLUX_OBSERVER)
+    if (ctx->multiturn_locked && out_fb->active_source != SENSOR_KIND_FLUX_OBSERVER &&
+        ctx->rotor_kind != SENSOR_KIND_HALL_SWITCH)
     {
         float delta_rotor_rad =
             (float)(int32_t)(ctx->rotor_accum_q15 - ctx->joint_anchor_rotor_q15) * PLAT_Q15_TO_RAD;
@@ -421,7 +635,8 @@ SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
 
     if (ctx->mode != FUSION_MODE_DUAL_MULTITURN || ctx->output_kind != SENSOR_KIND_LINEAR_HALL)
     {
-        if (!ctx->multiturn_locked && ctx->gear_ratio == 1.0f)
+        if (!ctx->multiturn_locked && ctx->gear_ratio == 1.0f &&
+            ctx->rotor_kind != SENSOR_KIND_HALL_SWITCH)
         {
             ctx->joint_anchor_rad = MathFast_Wrap2Pi((float)ctx->prev_rotor_q15 * PLAT_Q15_TO_RAD -
                                                      ctx->calib.joint_zero_rad);
@@ -432,6 +647,7 @@ SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
         return;
     }
 
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
     float hall_angle_rad = 0.0f;
     bool hall_ok = compute_linear_hall_angle(
         &ctx->calib, ctx->last_output_raw.sin_raw, ctx->last_output_raw.cos_raw, &hall_angle_rad);
@@ -467,6 +683,7 @@ SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
         inout_fb->joint_pos_rad = abs_joint_rad;
         inout_fb->health_flags |= SENSOR_HEALTH_MULTITURN_READY;
     }
+#endif
 }
 
 SENSOR_COLD void SensorFusion_ReadLastRaw(const SensorFusionContext *ctx,

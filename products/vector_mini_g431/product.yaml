@@ -16,7 +16,7 @@ sensors:
 features:
   observer: true
   mit_mode: true
-  field_weakening: false
+  field_weakening: true
   deadtime_comp: true
   load_notch: true
   load_dob: true

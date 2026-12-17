@@ -15,14 +15,16 @@ typedef struct
     uint8_t pole_pairs;
     float rs_ohm;
     float ls_h;
+    float lq_h; /* >0 时启用凸极 IPM d/q 轴物理仿真（含磁阻转矩），0=隐极 Lq=Ld=ls_h */
     float flux_wb;
     float inertia_kg_m2;
     float damping_nm_s_per_rad;
     float coulomb_friction_nm; /* 真实物理库仑静摩擦（电机轴） */
     float cogging_torque_nm;   /* 24 槽定子齿槽力矩幅值（保守势场，电机轴） */
     float gear_ratio;
-    float load_torque_nm; /* 外部静态/碰撞负载力矩（电机轴） */
-    bool mechanical_jam;  /* 模拟机械卡死/堵转 */
+    float load_torque_nm;         /* 外部静态/碰撞负载力矩（电机轴） */
+    float inverter_deadtime_duty; /* >0 时模拟逆变器死区占空比损失 (例如 0.01 = 500ns @ 20kHz) */
+    bool mechanical_jam;          /* 模拟机械卡死/堵转 */
 
     /* 动态物理状态 */
     float i_alpha_a;
@@ -50,6 +52,16 @@ typedef struct
     float rotor_nonlinear_amp_rad;
     bool hall_invert_polarity;
     float hall_nonlinear_amp_rad;
+
+    /* ABZ 光编与 120° 开关霍尔仿真状态 */
+    uint32_t abz_cpr;
+    int32_t abz_offset_counts;
+    int32_t abz_prev_rev;
+    bool abz_z_pending;
+    uint32_t abz_z_captured;
+    uint8_t hall_last_state;
+    uint32_t hall_last_edge_cycles;
+    uint32_t hall_edge_period_cycles;
 } SimAxisPlant;
 
 void SimMcu_ResetAll(void);

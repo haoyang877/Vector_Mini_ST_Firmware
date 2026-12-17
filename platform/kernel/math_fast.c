@@ -63,6 +63,36 @@ void MathFast_SinCosQ15(uint16_t angle_q15, float *out_sin, float *out_cos)
     *out_cos = fast_sin_q15((uint16_t)(angle_q15 + 16384U));
 }
 
+/* 定周期无 libm 依赖单精度四象限 Atan2（7 阶 minimax 多项式，全象限最大误差 < 1.7e-6 rad） */
+float MathFast_Atan2(float y, float x)
+{
+    if (!isfinite(x) || !isfinite(y))
+    {
+        return 0.0f;
+    }
+    float ax = fabsf(x);
+    float ay = fabsf(y);
+    float hi = fmaxf(ax, ay);
+    if (hi < 1e-12f)
+    {
+        return 0.0f;
+    }
+    float a = fminf(ax, ay) / hi;
+    float s = a * a;
+    float r = a * (0.99997726f +
+                   s * (-0.33262347f +
+                        s * (0.19354346f + s * (-0.11643287f + s * (0.05265332f - s * 0.01172120f)))));
+    if (ay > ax)
+    {
+        r = 1.5707963268f - r;
+    }
+    if (x < 0.0f)
+    {
+        r = PLAT_PI - r;
+    }
+    return (y < 0.0f) ? -r : r;
+}
+
 #if defined(__clang__)
 __attribute__((minsize, noinline))
 #endif

@@ -29,6 +29,7 @@ void DriveFoc_StepFast(FocKernelState *foc,
                        const BoardElectricalSample *elec,
                        uint16_t elec_angle_q15,
                        float elec_vel_rad_s,
+                       float sensor_latency_s,
                        float dt_s,
                        FocStepOutput *out); /* [FAST_ISR] */
 

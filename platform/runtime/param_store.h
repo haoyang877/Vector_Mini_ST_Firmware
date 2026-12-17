@@ -117,6 +117,7 @@ typedef struct
     float pos_min;
     float pos_max;
     float joint_zero_offset_rad;
+    uint32_t abz_cpr;
 
     /* 0x04xx 控制环整定 */
     float current_bandwidth_hz;
@@ -135,6 +136,9 @@ typedef struct
     float mit_kd_max;
     float mit_effort_max;
     float observer_gamma;
+    float deadtime_comp_gain;
+    float fw_max_id_a;
+    float overmod_max_ratio;
 
     /* 0x05xx 通用电流、热与通信看门狗保护 */
     float current_limit_a;

@@ -6,6 +6,10 @@
 #include <stddef.h>
 #include <string.h>
 
+#ifndef CFG_ENABLE_SENSOR_LINEAR_HALL
+#define CFG_ENABLE_SENSOR_LINEAR_HALL 1
+#endif
+
 PlatformStatus Commissioning_Start(CommissioningRunner *runner,
                                    CommissioningTaskId task_id,
                                    ServiceScratch *scratch,
@@ -958,6 +962,7 @@ static CommissioningStepStatus step_calib_rotor_lut(CommissioningRunner *runner,
     return COMM_STEP_RUNNING;
 }
 
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
 /* 输出轴双编联标（闭环匀速扫输出轴 1.05 圈均匀分桶采 512 点，后处理在 Service 域完成） */
 static CommissioningStepStatus step_calib_dual_output(CommissioningRunner *runner,
                                                       float dt_s,
@@ -1049,6 +1054,7 @@ static CommissioningStepStatus step_calib_dual_output(CommissioningRunner *runne
     }
     return COMM_STEP_RUNNING;
 }
+#endif
 
 /*
  * 正反各 2 圈慢速高刚度闭环齿槽转矩标定（0.25 rev/s，512 点转子机械角分箱）：
@@ -1228,6 +1234,7 @@ static bool finalize_rotor_lut(CommissioningRunner *runner)
     return true;
 }
 
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
 typedef struct
 {
     float sin_off;
@@ -1245,7 +1252,7 @@ static float hall_raw_rad_from_sample(const DualCalibSample *smp,
 {
     float s = MathFast_Clamp(((float)smp->sin_raw - hp->sin_off) / hp->sin_amp, -1.0f, 1.0f);
     float c = MathFast_Clamp(((float)smp->cos_raw - hp->cos_off) / hp->cos_amp, -1.0f, 1.0f);
-    float a = atan2f(s, c);
+    float a = MathFast_Atan2(s, c);
     return MathFast_Wrap2Pi((use_invert && hp->inverted) ? -a : a);
 }
 
@@ -1523,12 +1530,13 @@ static bool finalize_dual_output(CommissioningRunner *runner)
     runner->result.hall_sin_amp = hp.sin_amp;
     runner->result.hall_cos_amp = hp.cos_amp;
     runner->result.hall_inverted = hp.inverted;
-    runner->result.dual_phase_offset_rad = MathFast_Wrap2Pi(atan2f(sum_sin, sum_cos));
+    runner->result.dual_phase_offset_rad = MathFast_Wrap2Pi(MathFast_Atan2(sum_sin, sum_cos));
     runner->result.output_direction = hp.dir;
     runner->result.output_lut_ptr = lut_out;
     runner->result.output_lut_count = COMM_LUT_OUTPUT_LEN;
     return true;
 }
+#endif
 
 static bool finalize_cogging_lut(CommissioningRunner *runner)
 {
@@ -1591,10 +1599,12 @@ bool Commissioning_Finalize(CommissioningRunner *runner)
     {
         return finalize_rotor_lut(runner);
     }
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
     if (runner->completed_task == COMM_TASK_CALIB_DUAL_OUTPUT)
     {
         return finalize_dual_output(runner);
     }
+#endif
     if (runner->completed_task == COMM_TASK_CALIB_COGGING)
     {
         return finalize_cogging_lut(runner);
@@ -1807,10 +1817,14 @@ CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
     {
         return step_calib_rotor_lut(runner, rotor_raw, out_drive, out_fault_bit);
     }
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
     if (runner->active_task == COMM_TASK_CALIB_DUAL_OUTPUT)
     {
         return step_calib_dual_output(runner, dt_s, rotor_raw, output_raw, fb, out_drive, out_fault_bit);
     }
+#else
+    (void)output_raw;
+#endif
     if (runner->active_task == COMM_TASK_FACTORY_HW_CHECK)
     {
         return step_factory_hw_check(runner, ia_a, ib_a, ic_a, vbus_v, rotor_raw, out_drive);

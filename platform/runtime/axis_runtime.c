@@ -186,14 +186,17 @@ static AXIS_COLD void sync_safety_and_filters(AxisRuntime *axis)
     lim.comm_timeout_action = (CommTimeoutAction)axis->param_store.ram.comm_timeout_action;
     axis->safety.limits = lim;
 
-    /* 同步广义传动比、方向、传感融合模式及测速 PLL 到传感器融合层 */
+    /* 同步广义传动比、方向、传感融合模式、ABZ 分辨率及测速 PLL 到传感器融合层 */
     axis->fusion.mode = (SensorFusionMode)axis->param_store.ram.sensor_fusion_mode;
     axis->fusion.pole_pairs = axis->active_cfg.electrical.pole_pairs;
+    axis->fusion.inv_pole_pairs =
+        axis->fusion.pole_pairs > 0U ? (1.0f / (float)axis->fusion.pole_pairs) : 1.0f;
     axis->fusion.gear_ratio = axis->active_load.transmission.trans_ratio_rad_per_unit;
     axis->fusion.inv_gear_ratio =
         axis->fusion.gear_ratio > 1e-6f ? (1.0f / axis->fusion.gear_ratio) : 1.0f;
     axis->fusion.calib.output_direction = axis->active_load.transmission.output_direction;
-    axis->fusion.speed_pll_hz = axis->param_store.ram.speed_pll_hz;
+    SensorFusion_SetPllBandwidth(&axis->fusion, axis->param_store.ram.speed_pll_hz, axis->fast_dt_s);
+    SensorFusion_SetAbzCpr(&axis->fusion, axis->param_store.ram.abz_cpr);
 
     /* 按电流环带宽预计算齿槽超前时间与高速渐出区间（0 ISR 除法，通用适配任意槽数与带宽） */
     float bw_hz = axis->active_cfg.tuning.current_bandwidth_hz;
@@ -405,7 +408,6 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     Board_ConvertElectrical(axis->axis_index, raw_adc, axis->foc.last_duty, &axis->offsets, &elec);
 
     AxisFeedback fb;
-    memset(&fb, 0, sizeof(fb));
     SensorFusion_StepFast(&axis->fusion,
                           axis->axis_index,
                           axis->fast_dt_s,
@@ -543,6 +545,7 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
                       &elec,
                       fb.elec_angle_q15,
                       cmd.override_elec_angle ? 0.0f : fb.elec_vel_rad_s,
+                      cmd.override_elec_angle ? 0.0f : fb.sensor_latency_s,
                       axis->fast_dt_s,
                       &foc_out);
 
@@ -1139,12 +1142,14 @@ static AXIS_COLD bool save_factory_calib_merged(AxisRuntime *axis, const Commiss
 }
 #endif
 
+#if CFG_ENABLE_COMMISSIONING
 static AXIS_COLD void write_f32_param(AxisRuntime *axis, uint16_t param_id, float value)
 {
     uint32_t bits = 0U;
     memcpy(&bits, &value, 4U);
     (void)Axis_WriteParam(axis, param_id, PARAM_TYPE_F32, bits);
 }
+#endif
 
 AXIS_COLD void Axis_ServicePoll(AxisRuntime *axis)
 {

@@ -110,6 +110,8 @@ void SimMcu_ResetAll(void)
         s_plants[a].duty[1] = 0.5f;
         s_plants[a].duty[2] = 0.5f;
         s_plants[a].phase_mask_abc = 0x7U;
+        s_plants[a].abz_cpr = 4096U;
+        s_plants[a].hall_last_state = 1U;
     }
 }
 
@@ -137,10 +139,20 @@ void SimMcu_StepPhysics(uint8_t axis, float dt_s)
         float vc = 0.0f;
         if (p->pwm_enabled)
         {
-            float v_mean = (p->duty[0] + p->duty[1] + p->duty[2]) / 3.0f;
-            va = (p->duty[0] - v_mean) * p->vbus_v;
-            vb = (p->duty[1] - v_mean) * p->vbus_v;
-            vc = (p->duty[2] - v_mean) * p->vbus_v;
+            float d0 = p->duty[0];
+            float d1 = p->duty[1];
+            float d2 = p->duty[2];
+            if (p->inverter_deadtime_duty > 0.0f)
+            {
+                /* 模拟死区非线性压降：正向电流期间下管续流造成实际占空比损失 */
+                d0 -= p->inverter_deadtime_duty * (p->ia_a / (fabsf(p->ia_a) + 0.02f));
+                d1 -= p->inverter_deadtime_duty * (p->ib_a / (fabsf(p->ib_a) + 0.02f));
+                d2 -= p->inverter_deadtime_duty * (p->ic_a / (fabsf(p->ic_a) + 0.02f));
+            }
+            float v_mean = (d0 + d1 + d2) / 3.0f;
+            va = (d0 - v_mean) * p->vbus_v;
+            vb = (d1 - v_mean) * p->vbus_v;
+            vc = (d2 - v_mean) * p->vbus_v;
         }
         else if (p->brake_lowside)
         {
@@ -169,21 +181,40 @@ void SimMcu_StepPhysics(uint8_t axis, float dt_s)
         float sin_e = sinf(theta_e);
         float cos_e = cosf(theta_e);
 
-        /* 反电动势 e_alpha = -we * flux * sin(theta_e), e_beta = +we * flux * cos(theta_e) */
-        float emf_alpha = -we * p->flux_wb * sin_e;
-        float emf_beta = we * p->flux_wb * cos_e;
+        float torque_em = 0.0f;
+        if (p->lq_h > 0.0f && fabsf(p->lq_h - p->ls_h) > 1e-7f)
+        {
+            /* 凸极 IPM 电机 d/q 旋转坐标系精确积分（含 Ld/Lq 交叉耦合与磁阻转矩） */
+            float vd = v_alpha * cos_e + v_beta * sin_e;
+            float vq = -v_alpha * sin_e + v_beta * cos_e;
+            float id = p->i_alpha_a * cos_e + p->i_beta_a * sin_e;
+            float iq = -p->i_alpha_a * sin_e + p->i_beta_a * cos_e;
+            float did = (vd - p->rs_ohm * id + we * p->lq_h * iq) / p->ls_h;
+            float diq = (vq - p->rs_ohm * iq - we * (p->ls_h * id + p->flux_wb)) / p->lq_h;
+            id += did * sub_dt;
+            iq += diq * sub_dt;
+            p->i_alpha_a = id * cos_e - iq * sin_e;
+            p->i_beta_a = id * sin_e + iq * cos_e;
+            torque_em =
+                1.5f * (float)p->pole_pairs * (p->flux_wb * iq + (p->ls_h - p->lq_h) * id * iq);
+        }
+        else
+        {
+            /* 反电动势 e_alpha = -we * flux * sin(theta_e), e_beta = +we * flux * cos(theta_e) */
+            float emf_alpha = -we * p->flux_wb * sin_e;
+            float emf_beta = we * p->flux_wb * cos_e;
 
-        float di_alpha = (v_alpha - p->rs_ohm * p->i_alpha_a - emf_alpha) / p->ls_h;
-        float di_beta = (v_beta - p->rs_ohm * p->i_beta_a - emf_beta) / p->ls_h;
-        p->i_alpha_a += di_alpha * sub_dt;
-        p->i_beta_a += di_beta * sub_dt;
+            float di_alpha = (v_alpha - p->rs_ohm * p->i_alpha_a - emf_alpha) / p->ls_h;
+            float di_beta = (v_beta - p->rs_ohm * p->i_beta_a - emf_beta) / p->ls_h;
+            p->i_alpha_a += di_alpha * sub_dt;
+            p->i_beta_a += di_beta * sub_dt;
+            float iq_a = -p->i_alpha_a * sin_e + p->i_beta_a * cos_e;
+            torque_em = 1.5f * (float)p->pole_pairs * p->flux_wb * iq_a;
+        }
 
         p->ia_a = p->i_alpha_a;
         p->ib_a = -0.5f * p->i_alpha_a + sqrt3_half * p->i_beta_a;
         p->ic_a = -0.5f * p->i_alpha_a - sqrt3_half * p->i_beta_a;
-
-        float iq_a = -p->i_alpha_a * sin_e + p->i_beta_a * cos_e;
-        float torque_em = 1.5f * (float)p->pole_pairs * p->flux_wb * iq_a;
         if (p->mechanical_jam)
         {
             p->rotor_vel_rad_s = 0.0f;
@@ -205,7 +236,32 @@ void SimMcu_StepPhysics(uint8_t axis, float dt_s)
         p->rotor_angle_rad += p->rotor_vel_rad_s * sub_dt;
     }
 
-    s_cycles += 12000U;
+    s_cycles += (uint32_t)(dt_s * 1e6f * (float)Mcu_CyclesPerUs() + 0.5f);
+
+    /* 更新 ABZ Z 相过零锁存与 120° 开关霍尔 6 扇区边沿时间戳 */
+    uint32_t cpr = p->abz_cpr >= 64U ? p->abz_cpr : 4096U;
+    int32_t cur_rev = (int32_t)floorf(p->rotor_angle_rad / PLAT_TWO_PI);
+    if (cur_rev != p->abz_prev_rev)
+    {
+        p->abz_prev_rev = cur_rev;
+        p->abz_z_captured = (uint32_t)(p->abz_offset_counts + cur_rev * (int32_t)cpr);
+        p->abz_z_pending = true;
+    }
+
+    static const uint8_t s_sector_to_hall[6] = {1U, 3U, 2U, 6U, 4U, 5U};
+    float te = MathFast_Wrap2Pi(p->rotor_angle_rad * (float)p->pole_pairs + (PLAT_PI / 6.0f));
+    unsigned sec = (unsigned)(te / (PLAT_PI / 3.0f)) % 6U;
+    uint8_t h_state = s_sector_to_hall[sec];
+    if (h_state != p->hall_last_state)
+    {
+        uint32_t delta_cyc = s_cycles - p->hall_last_edge_cycles;
+        if (p->hall_last_edge_cycles != 0U && delta_cyc > 0U)
+        {
+            p->hall_edge_period_cycles = delta_cyc;
+        }
+        p->hall_last_edge_cycles = s_cycles;
+        p->hall_last_state = h_state;
+    }
 }
 
 void SimMcu_AdvanceTimeMs(uint32_t delta_ms)
@@ -528,24 +584,38 @@ uint32_t Mcu_AbzReadCounter(uint8_t axis)
     {
         return 0U;
     }
-    return (uint32_t)(MathFast_Wrap2Pi(p->rotor_angle_rad) * (4096.0f / PLAT_TWO_PI));
+    uint32_t cpr = p->abz_cpr >= 64U ? p->abz_cpr : 4096U;
+    int32_t counts = p->abz_offset_counts + (int32_t)floorf(p->rotor_angle_rad * ((float)cpr / PLAT_TWO_PI) + 0.5f);
+    return (uint32_t)counts;
 }
 
 bool Mcu_AbzPollIndexCapture(uint8_t axis, uint32_t *captured)
 {
-    (void)axis;
-    (void)captured;
-    return false;
+    SimAxisPlant *p = SimMcu_GetPlant(axis);
+    if (p == NULL || !p->abz_z_pending)
+    {
+        return false;
+    }
+    p->abz_z_pending = false;
+    if (captured != NULL)
+    {
+        *captured = p->abz_z_captured;
+    }
+    return true;
 }
 
 uint8_t Mcu_HallReadState(uint8_t axis, uint32_t *edge_cycles)
 {
-    (void)axis;
+    SimAxisPlant *p = SimMcu_GetPlant(axis);
+    if (p == NULL)
+    {
+        return 0U;
+    }
     if (edge_cycles != NULL)
     {
-        *edge_cycles = 10000U;
+        *edge_cycles = p->hall_edge_period_cycles;
     }
-    return 1U;
+    return p->hall_last_state;
 }
 
 PlatformStatus Mcu_CanConfigure(uint8_t bus, uint32_t nominal_bps, uint32_t data_bps)

@@ -54,8 +54,9 @@ typedef struct
     uint8_t xfer_len;      /* 传输字节数 (2..6) */
     uint8_t angle_shift;   /* 有效角右移位数 */
     uint8_t angle_bits;    /* 有效角位宽 (14 / 15 / 16) */
-    uint8_t parity_mode;   /* 0=无校验 1=偶校验 2=奇校验 3=高4位CRC 4=MT6835 6B CRC-8(0x07) */
-    uint8_t mag_warn_mask; /* 弱磁标志掩码 */
+    uint8_t parity_mode;    /* 0=无校验 1=偶校验 2=奇校验 3=高4位CRC 4=MT6835 6B CRC-8(0x07) */
+    uint8_t mag_warn_mask;  /* 弱磁标志掩码 */
+    float sample_latency_s; /* 传感器通信/采样固有延迟 (s)，供 FOC 1.5 拍+延迟统一超前补偿 */
 } SpiAbsChipProfile;
 
 /* 底层原子传感器原始输出（驱动 → 融合层） */
@@ -106,6 +107,7 @@ typedef struct
     float rotor_vel_rad_s;    /* 电机轴机械角速度 */
     float joint_pos_rad;      /* 关节输出轴连续角（已融合减速比与零位） */
     float joint_vel_rad_s;    /* 关节输出轴角速度 */
+    float sensor_latency_s;   /* 当前活跃传感源采样延迟 (s)，供 FOC 反 Park 超前补偿 */
     uint32_t sample_cycles;   /* 本拍采样时间戳 */
     SensorKind active_source; /* 当前主源（正常主编或观测器降级） */
     uint16_t health_flags;    /* SENSOR_HEALTH_* */
@@ -120,14 +122,20 @@ typedef struct
     uint8_t pole_pairs;
     float gear_ratio;
     float inv_gear_ratio;
+    float inv_pole_pairs;
     float speed_pll_hz;
+    float pll_kp_dt;
+    float pll_ki_dt;
+    float sensor_latency_s;
     uint32_t abz_cpr;
+    float abz_q15_per_count;
     const SpiAbsChipProfile *spi_profile;
     SensorCalibView calib;
 
     /* 运行时连续追踪状态 */
     bool initialized;
     bool multiturn_locked;
+    bool abz_index_locked;
     uint16_t prev_rotor_q15;
     int64_t rotor_accum_q15;
     float joint_anchor_rad;
@@ -135,6 +143,11 @@ typedef struct
     float pll_pos_rad;
     float pll_vel_rad_s;
     uint32_t prev_abz_count;
+    uint32_t abz_index_count;
+    uint8_t hall_prev_state;
+    int8_t hall_dir;
+    uint32_t hall_ticks_since_edge;
+    float hall_elec_vel_rad_s;
     uint32_t rotor_err_streak;
 
     /* 供标定包采样的最近原始快照 */
@@ -146,6 +159,12 @@ const SpiAbsChipProfile *SensorFusion_GetMt6835Profile(void);  /* [ATOMIC] MT683
 const SpiAbsChipProfile *SensorFusion_GetTle5012Profile(void); /* [ATOMIC] TLE5012B 15b SSC */
 void SensorFusion_SetSpiProfile(SensorFusionContext *ctx,
                                 const SpiAbsChipProfile *profile); /* [INIT] */
+
+void SensorFusion_SetPllBandwidth(SensorFusionContext *ctx,
+                                  float speed_pll_hz,
+                                  float fast_dt_s); /* [INIT/CTRL_ISR] */
+
+void SensorFusion_SetAbzCpr(SensorFusionContext *ctx, uint32_t abz_cpr); /* [INIT/CTRL_ISR] */
 
 void SensorFusion_Init(SensorFusionContext *ctx,
                        SensorFusionMode mode,

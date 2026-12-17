@@ -47,7 +47,10 @@ typedef struct
     float mit_kd_max;
     float mit_effort_max;
     float observer_gamma;
-    float cogging_comp_gain; /* 齿槽转矩前馈补偿增益（0=关闭，1=全补偿） */
+    float cogging_comp_gain;  /* 齿槽转矩前馈补偿增益（0=关闭，1=全补偿） */
+    float deadtime_comp_gain; /* 逆变器死区非线性电压补偿比例（0=关闭，1=标称死区） */
+    float fw_max_id_a;        /* 弱磁最大负 d 轴电流幅值（0=关闭） */
+    float overmod_max_ratio;  /* 电压圆调制上限比例（0.96=线性圆，>1.0=过调制） */
     float sensorless_align_current_a;
     float sensorless_open_current_a;
     float sensorless_handoff_speed_rad_s;

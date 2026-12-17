@@ -185,6 +185,12 @@ def render_header(manifest: dict[str, Any]) -> str:
     if pwm_hz % outer_hz != 0:
         raise ValueError(f"pwm_freq_hz ({pwm_hz}) must be divisible by outer_freq_hz ({outer_hz})")
 
+    all_sensors = bool(features.get("all_sensors", False))
+    en_spi = 1 if (all_sensors or sensors["rotor"] == "spi_abs") else 0
+    en_abz = 1 if (all_sensors or sensors["rotor"] == "abz") else 0
+    en_hall_sw = 1 if (all_sensors or sensors["rotor"] == "hall_switch") else 0
+    en_lin_hall = 1 if (all_sensors or sensors["output"] == "linear_hall") else 0
+
     lines = [
         "/* 自动生成文件，禁止手工修改。来源：products/<name>/product.yaml */",
         "#ifndef GENERATED_PRODUCT_CONFIG_H",
@@ -198,6 +204,10 @@ def render_header(manifest: dict[str, Any]) -> str:
         f"#define PRODUCT_OUTPUT_SENSOR {SENSOR_ENUM[sensors['output']]}",
         f"#define PRODUCT_FUSION_MODE {FUSION_ENUM[sensors['fusion']]}",
         "",
+        f"#define CFG_ENABLE_SENSOR_SPI_ABS {en_spi}",
+        f"#define CFG_ENABLE_SENSOR_ABZ {en_abz}",
+        f"#define CFG_ENABLE_SENSOR_HALL_SWITCH {en_hall_sw}",
+        f"#define CFG_ENABLE_SENSOR_LINEAR_HALL {en_lin_hall}",
         f"#define CFG_ENABLE_OBSERVER {1 if features.get('observer') else 0}",
         f"#define CFG_ENABLE_MIT_MODE {1 if features.get('mit_mode') else 0}",
         f"#define CFG_ENABLE_FIELD_WEAKENING {1 if features.get('field_weakening') else 0}",

@@ -72,12 +72,22 @@ python tools/commission_cli.py scope `
   --pulse-torque-nm 2.8 --pulse-ms 25 --confirm-motion-safe `
   --out outputs/scope_20k.json --html outputs/scope_20k.html
 
-# 8. 高阶运动闭环全链路验收（按传动比与负载动力学自动适配减速关节/直驱电机，OTG + MIT + 4 kHz DOB 抗扰 + 无传感碰撞/64B 黑匣子/清错恢复，自动还原参数）
+# 8. 依托 Type 130 示波器执行电流环 20 kHz 宽带阶跃 Bode 或机械 5..80 Hz 步进正弦 Bode 与 Notch 自动推荐
+python tools/commission_cli.py bode `
+  --dll <ControlCANFD.dll> --node 1 --channel 1 --arb-bps 500000 --data-bps 2000000 `
+  --loop current --repeats 3 --confirm-motion-safe `
+  --out outputs/bode_current.json --html outputs/bode_current.html
+python tools/commission_cli.py bode `
+  --dll <ControlCANFD.dll> --node 1 --channel 1 --arb-bps 500000 --data-bps 2000000 `
+  --loop plant --f-min 5 --f-max 80 --points 10 --confirm-motion-safe `
+  --out outputs/bode_plant.json --html outputs/bode_plant.html
+
+# 9. 高阶运动闭环全链路验收（按传动比与负载动力学自动适配减速关节/直驱电机，OTG + MIT + 4 kHz DOB 抗扰 + 无传感碰撞/64B 黑匣子/清错恢复，自动还原参数）
 python tools/commission_cli.py verify-motion `
   --dll <ControlCANFD.dll> --node 7 --clear-fault --confirm-motion-safe `
   --out outputs/verify_motion_node7.json
 
-# 9. 通过现役 Bootloader 协议执行 CAN-FD OTA 升级并核对 CRC32 与 boot_state=1
+# 10. 通过现役 Bootloader 协议执行 CAN-FD OTA 升级并核对 CRC32 与 boot_state=1
 python tools/commission_cli.py ota `
   --dll <ControlCANFD.dll> --node 7 --package <upgrade_package_dir> `
   --out outputs/ota_node7.json

@@ -502,6 +502,7 @@ def gate_python_style() -> None:
         "tools/build_at32f456.py",
         "tools/build_stm32g431.py",
         "tools/commission_cli.py",
+        "tools/servo_studio.py",
         "tools/verify.py",
         "tests",
     ]

@@ -11,6 +11,7 @@
 | [build_stm32g431.py](../../tools/build_stm32g431.py) | 使用 Keil AC6 构建 STM32G431 双目标并执行官方 `vector_mini_st_g431` OTA 离线打包校验 | 否 |
 | [verify.py](../../tools/verify.py) | 执行 9 项离线门禁（依赖边界、DAG、生成器、仿真、双 MCU 构建 + OTA、单元测试、Ruff、文档卫生） | 否 |
 | [commission_cli.py](../../tools/commission_cli.py) | 5D 产线一键巡检、参数管理、标定编排、齿槽闭环对比验收与 CAN-FD OTA 升级 | 仅显式传入 `--dll` 的实机子命令 |
+| [servo_studio.py](../../tools/servo_studio.py) | 零依赖本地 Web 可视化调试台（5D Servo Studio，搭配 [studio_ui.html](../../tools/studio_ui.html)） | 仅用户在网页点击实机「连接」后 |
 
 ## 离线构建与自检
 
@@ -104,6 +105,22 @@ python tools/commission_cli.py ota `
 | `full` | `id-rl -> id-flux -> elec-zero -> rotor-lut -> dual-output -> cogging -> id-load` | 完整电机 + 传感 + 齿槽 + 负载参数辨识 |
 
 也可通过 `--tasks id-rl,elec-zero,cogging` 自定义顺序，全部可用任务名与固件 `CommissioningTaskId` 一一对应：`id-rl (1)`、`id-flux (2)`、`id-load (3)`、`rotor-lut (4)`、`elec-zero (5)`、`dual-output (6)`、`set-zero (7)`、`self-test (8)`、`cogging (9)`。
+
+## 本地可视化 Web 调试台（5D Servo Studio）
+
+`tools/servo_studio.py` 与 `tools/studio_ui.html` 构成零第三方依赖的本地可视化伺服调试台，完全复用 `commission_cli.py` 协议栈，默认仅监听 `127.0.0.1:8765` 且启动时保持未连接：
+
+```powershell
+# 1. 启动本地调试台并自动打开浏览器（支持实机一键切换 G431 直驱 / AT32 Yaw 关节预设）
+python tools/servo_studio.py --open
+
+# 2. 零硬件离线仿真启动（内置 40:1 双编关节仿真，可直接体验全部 6 个功能页）
+python tools/servo_studio.py --mock --open
+```
+
+- **顶部一键硬件预设**：内置 `G431 直驱 (ch1 · 500K/2M · N1)`、`AT32 Yaw 关节 (ch0 · 1M/5M · N7)` 与 `离线仿真 Mock (40:1)`，自动探测 `ControlCANFD.dll` 与 `outputs/**/ota_pkg` 升级包；
+- **6 大交互标签页**：实时 20 Hz 多通道示波器与 4 模式运动控制 + DWT 耗时/8 项自检、69 项 5D 参数中心（读写/落盘/JSON 导入导出/恢复默认）、产线标定套件与齿槽/OTG/MIT/DOB/碰撞闭环验收、20 kHz 片上高速示波器与 DFT 频谱、Bode 扫频与一键 Notch 自整定、64B 黑匣子解码与 CAN-FD OTA 升级；
+- **强安全门禁**：所有运动控制、扫频与运动标定均需手动打开顶部「允许运动」开关；全局红色「急停关波」按钮（快捷键 `Space`）及 `Ctrl+C` 退出服务时自动中止在途任务并下发 `Type 110` 关波停机。
 
 ## JSON 证据报告契约
 

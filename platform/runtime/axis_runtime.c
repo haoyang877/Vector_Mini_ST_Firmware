@@ -803,6 +803,7 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
                     axis->fusion.joint_anchor_rad = 0.0f;
                     axis->fusion.joint_anchor_rotor_q15 = axis->fusion.rotor_accum_q15;
                     axis->fusion.multiturn_locked = true;
+                    axis->fusion.dual_mismatch_streak = 0U;
                     Mcu_CriticalExit(primask);
                     fb.joint_pos_rad = 0.0f;
                     fb.health_flags |= SENSOR_HEALTH_ZERO_SET | SENSOR_HEALTH_MULTITURN_READY;
@@ -1133,6 +1134,10 @@ static AXIS_COLD bool save_factory_calib_merged(AxisRuntime *axis, const Commiss
     }
     axis->fusion.calib = new_calib;
     axis->fusion.multiturn_locked = false;
+    axis->fusion.lock_sin_sum = 0U;
+    axis->fusion.lock_cos_sum = 0U;
+    axis->fusion.lock_sample_cnt = 0U;
+    axis->fusion.dual_mismatch_streak = 0U;
     if (res->has_elec_zero || res->has_rotor_lut)
     {
         axis->fusion.initialized = false;

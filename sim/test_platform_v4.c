@@ -270,8 +270,20 @@ static void test_2_dual_encoder_multiturn_fusion(void)
     AxisTelemetry tel;
     Axis_ReadTelemetry(&axis, &tel);
     assert((tel.sensor_health & SENSOR_HEALTH_MULTITURN_READY) != 0U);
+    assert((tel.sensor_health & SENSOR_HEALTH_OUTPUT_ONLINE) != 0U);
+    assert((tel.sensor_health & SENSOR_HEALTH_DUAL_MISMATCH) == 0U);
     assert(fabsf(tel.joint_pos_rad - 2.15f) < 0.02f);
-    puts("[PASS] Test 2: Dual-encoder multi-turn absolute location (10:1 gear ratio)");
+
+    /* 注入输出磁环松脱偏移 (0.28 rad > 0.75 * pi / 10 = 0.236 rad)，持续 60 ms 应置位 DUAL_MISMATCH */
+    p->hall_extra_offset_rad = 0.28f;
+    run_sim_ticks(&axis, 1U, 1200U);
+    Axis_ReadTelemetry(&axis, &tel);
+    assert((tel.sensor_health & SENSOR_HEALTH_DUAL_MISMATCH) != 0U);
+    p->hall_extra_offset_rad = 0.0f;
+    run_sim_ticks(&axis, 1U, 1500U);
+    Axis_ReadTelemetry(&axis, &tel);
+    assert((tel.sensor_health & SENSOR_HEALTH_DUAL_MISMATCH) == 0U);
+    puts("[PASS] Test 2: Dual-encoder 16-sample avg lock & mismatch guard (10:1 gear ratio)");
 }
 
 static void test_3_closed_loop_speed_otg_mit_and_dual_axis(void)
@@ -897,10 +909,11 @@ static void test_10_full_angle_calibration_and_zero_persistence(void)
     float h24_amp = (2.0f / 1024.0f) * sqrtf(c24 * c24 + s24 * s24);
     assert(h24_amp < 2.0f);
 
-    /* 2. 运行双编联合标定 (CALIB_DUAL_OUTPUT: 霍尔幅值/极性 + 1024 点霍尔 LUT + 双编相位，且保留转子表) */
+    /* 2. 运行双向双编联合标定 (注入 0.020 rad 2倍频方向迟滞，验证 CW+CCW 中心平均抵消 + 保留转子表) */
+    p->hall_hyst_amp_rad = 0.020f;
     cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_CALIB_DUAL_OUTPUT;
     assert(Axis_PostCommand(&axis, &cmd));
-    run_sim_ticks(&axis, 1U, 115000U);
+    run_sim_ticks(&axis, 1U, 260000U);
     Axis_ReadTelemetry(&axis, &tel);
     assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
     assert((axis.fusion.calib.calib_flags & SENSOR_CALIB_FLAG_DUAL_ALIGNED) != 0U);
@@ -912,15 +925,19 @@ static void test_10_full_angle_calibration_and_zero_persistence(void)
     /* 物理电机编码器相对物理转子偏移 +ez/pp，故双编真相位差 = dual_phase_offset + ez/pp */
     float expected_phase = MathFast_Wrap2Pi(1.85f + (12345.0f / 7.0f) * PLAT_Q15_TO_RAD);
     float phase_err = fabsf(MathFast_WrapPi(axis.fusion.calib.dual_phase_offset_rad - expected_phase));
-    printf("  Calib Dual Output: hall_inv=%d, amp=%.1f, phase=%.4f (true %.4f, err=%.4f rad), "
-           "out_lut[128]=%d\n",
+    printf("  Calib Dual Output (CW+CCW): hall_inv=%d, amp=%.1f, phase=%.4f (true %.4f, err=%.4f rad), "
+           "out_lut[128]=%d, hyst=%.4f rad\n",
            (axis.fusion.calib.calib_flags & SENSOR_CALIB_FLAG_HALL_INVERTED) != 0U,
            axis.fusion.calib.hall_sin_amp,
            axis.fusion.calib.dual_phase_offset_rad,
            expected_phase,
            phase_err,
-           axis.fusion.calib.output_lut_q15_xip[128]);
-    assert(phase_err < 0.02f);
+           axis.fusion.calib.output_lut_q15_xip[128],
+           axis.commissioning.result.dual_hysteresis_rad);
+    assert(phase_err < 0.025f);
+    assert(axis.commissioning.result.dual_hysteresis_rad > 0.025f &&
+           axis.commissioning.result.dual_hysteresis_rad < 0.060f);
+    p->hall_hyst_amp_rad = 0.0f;
     assert(axis.fusion.calib.output_lut_q15_xip[128] > 580 &&
            axis.fusion.calib.output_lut_q15_xip[128] < 670);
     /* 验证 1024 点圆周全程无缝闭合，无接缝台阶 */

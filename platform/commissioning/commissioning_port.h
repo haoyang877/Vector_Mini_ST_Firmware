@@ -40,6 +40,7 @@ typedef enum
 #define COMM_ROTOR_BINS 256U
 #define COMM_LUT_OUTPUT_LEN 1024U
 #define COMM_DUAL_SAMPLES 512U
+#define COMM_DUAL_HALF_SAMPLES (COMM_DUAL_SAMPLES / 2U)
 #define COMM_COGGING_BINS 512U
 
 typedef struct
@@ -118,6 +119,7 @@ typedef struct
     float hall_cos_amp;
     bool hall_inverted;
     float dual_phase_offset_rad;
+    float dual_hysteresis_rad; /* 双向标定测得的 CW/CCW 最大迟滞差（供产线装配质检） */
     int8_t output_direction;
     const int16_t *output_lut_ptr;
     uint16_t output_lut_count;
@@ -151,8 +153,9 @@ typedef struct
     uint16_t prev_raw_q15;
     int8_t detected_dir;
 
-    /* 双编输出轴联合标定采样状态 */
+    /* 双编输出轴双向联合标定采样状态 */
     float dual_start_rotor_rad;
+    float dual_stage_start_rad;
     uint16_t dual_start_rotor_q15;
     uint32_t dual_sin_sum;
     uint32_t dual_cos_sum;

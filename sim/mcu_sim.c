@@ -500,10 +500,18 @@ void Mcu_AdcReadFast(uint8_t axis, uint16_t raw_out[MCU_ADC_CH_COUNT])
         raw_out[MCU_ADC_TEMP_MOTOR] = clamp_adc(2048.0f + (p->motor_temp_c - 25.0f) / 0.05f);
     }
 
-    /* 模拟输出轴正余弦线性霍尔（由减速比后的真实输出轴角 + 可选极性翻转与非线性生成） */
+    /* 模拟输出轴正余弦线性霍尔（由减速比后的真实输出轴角 + 极性翻转 + 2倍频非线性 + 可选双向迟滞生成） */
     float output_rad =
         MathFast_Wrap2Pi((p->rotor_angle_rad - p->dual_phase_offset_rad) / p->gear_ratio);
-    float hall_distorted = output_rad - p->hall_nonlinear_amp_rad * sinf(2.0f * output_rad);
+    float hyst_bias = 0.0f;
+    if (p->hall_hyst_amp_rad > 0.0f && fabsf(p->rotor_vel_rad_s) > 0.1f)
+    {
+        float dir_s = (p->rotor_vel_rad_s > 0.0f) ? 0.5f : -0.5f;
+        hyst_bias = dir_s * p->hall_hyst_amp_rad * (1.0f + cosf(2.0f * output_rad));
+    }
+    float hall_distorted =
+        output_rad - p->hall_nonlinear_amp_rad * sinf(2.0f * output_rad) + hyst_bias +
+        p->hall_extra_offset_rad;
     float hall_phase = p->hall_invert_polarity ? -hall_distorted : hall_distorted;
     raw_out[MCU_ADC_AUX_SIN] = clamp_adc(2048.0f + 1200.0f * sinf(hall_phase));
     raw_out[MCU_ADC_AUX_COS] = clamp_adc(2048.0f + 1200.0f * cosf(hall_phase));

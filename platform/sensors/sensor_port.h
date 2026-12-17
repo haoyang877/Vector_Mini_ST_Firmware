@@ -39,6 +39,7 @@ typedef enum
 #define SENSOR_HEALTH_MULTITURN_READY (1U << 2)
 #define SENSOR_HEALTH_ZERO_SET (1U << 3)
 #define SENSOR_HEALTH_FALLBACK_ACTIVE (1U << 4)
+#define SENSOR_HEALTH_DUAL_MISMATCH (1U << 5) /* 双编残差持续超安全容限，提示磁环/游隙异常 */
 
 #define SENSOR_CALIB_FLAG_ROTOR_LUT (1U << 0)
 #define SENSOR_CALIB_FLAG_ELEC_ZERO (1U << 1)
@@ -150,11 +151,15 @@ typedef struct
     float hall_elec_vel_rad_s;
     uint32_t rotor_err_streak;
 
-    /* 供标定包与双编背隙计量采样的最近快照 */
+    /* 供标定包与双编背隙计量采样的最近快照及上电多帧平均定圈状态 */
     SensorRaw last_rotor_raw;
     SensorRaw last_output_raw;
     float last_output_angle_rad;
     bool last_output_valid;
+    uint32_t lock_sin_sum;
+    uint32_t lock_cos_sum;
+    uint8_t lock_sample_cnt;
+    uint16_t dual_mismatch_streak;
 } SensorFusionContext;
 
 const SpiAbsChipProfile *SensorFusion_GetMt6835Profile(void);  /* [ATOMIC] MT6835 21b CRC8 */

@@ -52,6 +52,8 @@ typedef struct
     float rotor_nonlinear_amp_rad;
     bool hall_invert_polarity;
     float hall_nonlinear_amp_rad;
+    float hall_hyst_amp_rad; /* 模拟正/反转大转角 2 倍频方向迟滞 (rad)，供双向双编标定仿真验证 */
+    float hall_extra_offset_rad; /* 故障注入：模拟磁环松脱触发 SENSOR_HEALTH_DUAL_MISMATCH */
 
     /* ABZ 光编与 120° 开关霍尔仿真状态 */
     uint32_t abz_cpr;

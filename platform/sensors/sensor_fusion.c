@@ -617,6 +617,14 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
     {
         health |= SENSOR_HEALTH_ZERO_SET;
     }
+    if (ctx->last_output_valid)
+    {
+        health |= SENSOR_HEALTH_OUTPUT_ONLINE;
+    }
+    if (ctx->dual_mismatch_streak >= 200U)
+    {
+        health |= SENSOR_HEALTH_DUAL_MISMATCH;
+    }
     out_fb->sample_cycles = Mcu_CyclesNow();
     out_fb->health_flags = health;
 }
@@ -654,15 +662,42 @@ SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
     if (!hall_ok)
     {
         ctx->last_output_valid = false;
+        if (!ctx->multiturn_locked)
+        {
+            ctx->lock_sin_sum = 0U;
+            ctx->lock_cos_sum = 0U;
+            ctx->lock_sample_cnt = 0U;
+        }
         return;
     }
     ctx->last_output_angle_rad = hall_angle_rad;
     ctx->last_output_valid = true;
     inout_fb->health_flags |= SENSOR_HEALTH_OUTPUT_ONLINE;
 
-    /* 首次上电用输出轴绝对角 + 减速比解算电机多圈整圈数，之后由高分辨率电机编连续追踪 */
+    /* 首次上电连续采集 16 帧（4 ms）线性霍尔均值后再解算多圈整圈数，将 12-bit 单拍噪底压低 4x */
     if (!ctx->multiturn_locked)
     {
+        const uint8_t avg_n = 16U;
+        ctx->lock_sin_sum += (uint32_t)ctx->last_output_raw.sin_raw;
+        ctx->lock_cos_sum += (uint32_t)ctx->last_output_raw.cos_raw;
+        ctx->lock_sample_cnt++;
+        if (ctx->lock_sample_cnt < avg_n)
+        {
+            return;
+        }
+        uint16_t avg_sin = (uint16_t)((ctx->lock_sin_sum + (uint32_t)(avg_n >> 1U)) / avg_n);
+        uint16_t avg_cos = (uint16_t)((ctx->lock_cos_sum + (uint32_t)(avg_n >> 1U)) / avg_n);
+        ctx->lock_sin_sum = 0U;
+        ctx->lock_cos_sum = 0U;
+        ctx->lock_sample_cnt = 0U;
+
+        float lock_hall_rad = hall_angle_rad;
+        if (!compute_linear_hall_angle(&ctx->calib, avg_sin, avg_cos, &lock_hall_rad))
+        {
+            return;
+        }
+        ctx->last_output_angle_rad = lock_hall_rad;
+
         uint32_t primask = Mcu_CriticalEnter();
         uint16_t snap_rotor_q15 = ctx->prev_rotor_q15;
         int64_t snap_accum_q15 = ctx->rotor_accum_q15;
@@ -670,7 +705,7 @@ SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
 
         float motor_rad = (float)snap_rotor_q15 * PLAT_Q15_TO_RAD;
         float dir = (float)ctx->calib.output_direction;
-        float est_turns = (dir * ctx->gear_ratio * hall_angle_rad +
+        float est_turns = (dir * ctx->gear_ratio * lock_hall_rad +
                            ctx->calib.dual_phase_offset_rad - motor_rad) /
                           PLAT_TWO_PI;
         float rounded_turns = floorf(est_turns + 0.5f);
@@ -682,9 +717,32 @@ SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
         ctx->joint_anchor_rad = abs_joint_rad;
         ctx->joint_anchor_rotor_q15 = snap_accum_q15;
         ctx->multiturn_locked = true;
+        ctx->dual_mismatch_streak = 0U;
         Mcu_CriticalExit(primask);
         inout_fb->joint_pos_rad = abs_joint_rad;
         inout_fb->health_flags |= SENSOR_HEALTH_MULTITURN_READY;
+    }
+    else
+    {
+        /* 运行期双编一致性连续监护：残差持续超过 75% 半圈定圈窗 (50 ms) 置位预警，防磁环松脱 */
+        float dual_err = fabsf(MathFast_WrapPi(
+            hall_angle_rad - MathFast_Wrap2Pi(inout_fb->joint_pos_rad + ctx->calib.joint_zero_rad)));
+        float warn_thr_rad = 0.75f * PLAT_PI / fmaxf(ctx->gear_ratio, 1.0f);
+        if (dual_err > warn_thr_rad)
+        {
+            if (ctx->dual_mismatch_streak < 400U)
+            {
+                ctx->dual_mismatch_streak++;
+            }
+        }
+        else if (ctx->dual_mismatch_streak > 0U)
+        {
+            ctx->dual_mismatch_streak--;
+        }
+        if (ctx->dual_mismatch_streak >= 200U)
+        {
+            inout_fb->health_flags |= SENSOR_HEALTH_DUAL_MISMATCH;
+        }
     }
 #endif
 }

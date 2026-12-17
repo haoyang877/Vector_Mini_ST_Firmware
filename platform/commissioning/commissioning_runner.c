@@ -963,7 +963,7 @@ static CommissioningStepStatus step_calib_rotor_lut(CommissioningRunner *runner,
 }
 
 #if CFG_ENABLE_SENSOR_LINEAR_HALL
-/* 输出轴双编联标（闭环匀速扫输出轴 1.05 圈均匀分桶采 512 点，后处理在 Service 域完成） */
+/* 输出轴双编双向联标（CW/CCW 各预转 1.8 rad 越过迟滞过渡区，再各采 1.05 圈 256 点中心平均，0 额外 RAM） */
 static CommissioningStepStatus step_calib_dual_output(CommissioningRunner *runner,
                                                       float dt_s,
                                                       const SensorRaw *rotor_raw,
@@ -984,44 +984,67 @@ static CommissioningStepStatus step_calib_dual_output(CommissioningRunner *runne
     }
 
     float g = runner->load_copy.transmission.trans_ratio_rad_per_unit;
-    float v_ref = fminf(1.5f, 40.0f / (g >= 1.0f ? g : 1.0f));
-    drive_output_vel_pi(runner, v_ref, fb->joint_vel_rad_s, dt_s, out_drive);
+    float g_safe = g >= 1.0f ? g : 1.0f;
+    float v_mag = fminf(1.5f, 40.0f / g_safe);
+    bool is_ccw = (runner->stage >= 2U);
+    drive_output_vel_pi(runner, is_ccw ? -v_mag : v_mag, fb->joint_vel_rad_s, dt_s, out_drive);
 
-    if (runner->stage == 0U)
+    const float preload_rotor_rad = 1.8f * g_safe; /* 输出轴预转 ~103°，充分跨越齿隙与大转角迟滞过渡区 */
+    const uint32_t min_warmup_ticks = 4000U;       /* 至少 200 ms 稳速 */
+
+    if (runner->stage == 0U || runner->stage == 2U)
     {
-        const uint32_t warmup_ticks = 8000U; /* 400 ms 消除减速机背隙并充分稳速 */
-        runner->stage_ticks++;
-        runner->progress_pct = (uint8_t)((runner->stage_ticks * 5U) / warmup_ticks);
-        if (runner->stage_ticks >= warmup_ticks)
+        if (runner->stage_ticks == 0U)
         {
-            runner->dual_start_rotor_rad = fb->rotor_pos_rad;
-            runner->dual_start_rotor_q15 =
-                (uint16_t)(MathFast_Wrap2Pi(fb->rotor_pos_rad) * PLAT_RAD_TO_Q15);
+            runner->dual_stage_start_rad = fb->rotor_pos_rad;
+        }
+        runner->stage_ticks++;
+        float moved = fabsf(fb->rotor_pos_rad - runner->dual_stage_start_rad);
+        float frac = MathFast_Clamp(moved / fmaxf(preload_rotor_rad, 0.5f), 0.0f, 1.0f);
+        uint32_t base_pct = (runner->stage == 0U) ? 0U : 50U;
+        runner->progress_pct = (uint8_t)(base_pct + (uint32_t)(frac * 8.0f));
+
+        if (moved >= preload_rotor_rad && runner->stage_ticks >= min_warmup_ticks)
+        {
+            if (runner->stage == 0U)
+            {
+                runner->dual_start_rotor_rad = fb->rotor_pos_rad;
+                runner->dual_start_rotor_q15 =
+                    (uint16_t)(MathFast_Wrap2Pi(fb->rotor_pos_rad) * PLAT_RAD_TO_Q15);
+                runner->dual_sample_idx = 0U;
+            }
+            runner->dual_stage_start_rad = fb->rotor_pos_rad;
             runner->dual_sin_sum = 0U;
             runner->dual_cos_sum = 0U;
             runner->dual_motor_sum = 0;
             runner->dual_bucket_cnt = 0U;
-            runner->dual_sample_idx = 0U;
-            runner->stage = 1U;
+            runner->stage = (runner->stage == 0U) ? 1U : 3U;
             runner->stage_ticks = 0U;
+        }
+        if (runner->stage_ticks > 200000U)
+        {
+            *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+            return COMM_STEP_FAILED;
         }
         return COMM_STEP_RUNNING;
     }
 
-    int32_t rel_q15 =
+    int32_t rel_from_origin_q15 =
         round_i32((fb->rotor_pos_rad - runner->dual_start_rotor_rad) * PLAT_RAD_TO_Q15);
     runner->dual_sin_sum += (uint32_t)output_raw->sin_raw;
     runner->dual_cos_sum += (uint32_t)output_raw->cos_raw;
-    runner->dual_motor_sum += (int64_t)rel_q15;
+    runner->dual_motor_sum += (int64_t)rel_from_origin_q15;
     runner->dual_bucket_cnt++;
 
-    /* 扫 1.05 圈（18° 重叠区），且从 idx+1 起均匀分桶确保 samples[0..511] 全部充分均值去噪 */
-    int64_t total_counts = (int64_t)(g * 65536.0f * 1.05f);
-    int64_t abs_rel = rel_q15 >= 0 ? (int64_t)rel_q15 : -(int64_t)rel_q15;
-    int64_t target_rel =
-        ((int64_t)(runner->dual_sample_idx + 1U) * total_counts) / (int64_t)COMM_DUAL_SAMPLES;
+    /* 单向扫 1.05 圈均匀分 256 桶，CW 填 [0..255]、CCW 填 [256..511] */
+    uint16_t half_start = is_ccw ? COMM_DUAL_HALF_SAMPLES : 0U;
+    uint16_t local_idx = (uint16_t)(runner->dual_sample_idx - half_start);
+    float total_stage_rad = g_safe * PLAT_TWO_PI * 1.05f;
+    float abs_stage_moved = fabsf(fb->rotor_pos_rad - runner->dual_stage_start_rad);
+    float target_moved =
+        ((float)(local_idx + 1U) * total_stage_rad) / (float)COMM_DUAL_HALF_SAMPLES;
 
-    if (abs_rel >= target_rel && runner->dual_bucket_cnt > 0U)
+    if (abs_stage_moved >= target_moved && runner->dual_bucket_cnt > 0U)
     {
         uint32_t n = runner->dual_bucket_cnt;
         DualCalibSample *dst = &runner->scratch->dual_ws.samples[runner->dual_sample_idx];
@@ -1033,13 +1056,22 @@ static CommissioningStepStatus step_calib_dual_output(CommissioningRunner *runne
         runner->dual_motor_sum = 0;
         runner->dual_bucket_cnt = 0U;
         runner->dual_sample_idx++;
+        local_idx++;
     }
 
     runner->stage_ticks++;
+    uint32_t base_pct = is_ccw ? 58U : 8U;
     runner->progress_pct =
-        (uint8_t)(5U + ((uint32_t)runner->dual_sample_idx * 95U) / COMM_DUAL_SAMPLES);
+        (uint8_t)(base_pct + ((uint32_t)local_idx * 42U) / COMM_DUAL_HALF_SAMPLES);
 
-    if (runner->dual_sample_idx >= COMM_DUAL_SAMPLES)
+    if (!is_ccw && runner->dual_sample_idx >= COMM_DUAL_HALF_SAMPLES)
+    {
+        runner->load_vel_integral = 0.0f;
+        runner->stage = 2U;
+        runner->stage_ticks = 0U;
+        return COMM_STEP_RUNNING;
+    }
+    if (is_ccw && runner->dual_sample_idx >= COMM_DUAL_SAMPLES)
     {
         runner->completed_task = COMM_TASK_CALIB_DUAL_OUTPUT;
         runner->active_task = COMM_TASK_NONE;
@@ -1047,7 +1079,7 @@ static CommissioningStepStatus step_calib_dual_output(CommissioningRunner *runne
         out_drive->primitive = DRIVE_PRIM_FREEWHEEL;
         return COMM_STEP_DONE_SAVE_CALIB;
     }
-    if (runner->stage_ticks > 400000U) /* 20 s 超时保护防堵转 */
+    if (runner->stage_ticks > 600000U) /* 单向 30 s 超时保护防堵转 */
     {
         *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
         return COMM_STEP_FAILED;
@@ -1262,6 +1294,7 @@ static float hall_raw_rad_from_sample(const DualCalibSample *smp,
  * - blend_overlap=true （二遍）：扣除线性闭合漂移并在重叠区做线性渐融，彻底消除接缝台阶。
  */
 static bool dual_resample_lut(const DualCalibSample *samples,
+                              uint32_t sample_count,
                               const DualHallParams *hp,
                               bool blend_overlap,
                               float closure_rad,
@@ -1289,7 +1322,7 @@ static bool dual_resample_lut(const DualCalibSample *samples,
     float prev_unwrapped = h0;
     float prev_err = 0.0f;
 
-    for (uint32_t k = 1U; k < COMM_DUAL_SAMPLES; ++k)
+    for (uint32_t k = 1U; k < sample_count; ++k)
     {
         float h = hall_raw_rad_from_sample(&samples[k], hp, true);
         float unwrapped = prev_unwrapped + MathFast_WrapPi(h - prev_h);
@@ -1361,75 +1394,21 @@ static bool dual_resample_lut(const DualCalibSample *samples,
     return true;
 }
 
-static bool finalize_dual_output(CommissioningRunner *runner)
+static bool build_one_dir_dual_lut(const DualCalibSample *samples,
+                                   uint32_t sample_count,
+                                   uint16_t start_rotor_q15,
+                                   const DualHallParams *hp,
+                                   int16_t *lut_out,
+                                   float *out_phi_rad)
 {
-    const DualCalibSample *samples = runner->scratch->dual_ws.samples;
-    int16_t *lut_out = runner->scratch->dual_ws.lut_out;
-    DualHallParams hp;
-    memset(&hp, 0, sizeof(hp));
-    hp.g = runner->load_copy.transmission.trans_ratio_rad_per_unit;
-    hp.dir = runner->load_copy.transmission.output_direction == -1 ? -1 : 1;
-
-    /* 从 512 点分桶均值样本提取霍尔峰谷，彻底滤除单拍 ADC 毛刺对零偏/幅值的偏移 */
-    uint16_t sin_min = 4095U;
-    uint16_t sin_max = 0U;
-    uint16_t cos_min = 4095U;
-    uint16_t cos_max = 0U;
-    for (uint32_t k = 0U; k < COMM_DUAL_SAMPLES; ++k)
-    {
-        if (samples[k].sin_raw < sin_min)
-        {
-            sin_min = samples[k].sin_raw;
-        }
-        if (samples[k].sin_raw > sin_max)
-        {
-            sin_max = samples[k].sin_raw;
-        }
-        if (samples[k].cos_raw < cos_min)
-        {
-            cos_min = samples[k].cos_raw;
-        }
-        if (samples[k].cos_raw > cos_max)
-        {
-            cos_max = samples[k].cos_raw;
-        }
-    }
-    hp.sin_amp = 0.5f * (float)(sin_max - sin_min);
-    hp.cos_amp = 0.5f * (float)(cos_max - cos_min);
-    if (sin_min <= 10U || sin_max >= 4085U || cos_min <= 10U || cos_max >= 4085U ||
-        hp.sin_amp < 300.0f || hp.cos_amp < 300.0f || hp.g < 1.0f)
-    {
-        return false;
-    }
-    hp.sin_off = 0.5f * (float)(sin_max + sin_min);
-    hp.cos_off = 0.5f * (float)(cos_max + cos_min);
-
-    /* Pass 1: 计算总行程，自动对齐霍尔极性（保持机械 output_direction 不变）并校验减速比 */
-    float motor_travel =
-        (float)(samples[COMM_DUAL_SAMPLES - 1U].motor_rel_q15 - samples[0].motor_rel_q15) *
-        PLAT_Q15_TO_RAD;
-    float hall_travel = 0.0f;
-    float prev_h = hall_raw_rad_from_sample(&samples[0], &hp, false);
-    for (uint32_t k = 1U; k < COMM_DUAL_SAMPLES; ++k)
-    {
-        float h = hall_raw_rad_from_sample(&samples[k], &hp, false);
-        hall_travel += MathFast_WrapPi(h - prev_h);
-        prev_h = h;
-    }
-    hp.inverted = (hall_travel * ((float)hp.dir * motor_travel)) < 0.0f;
-    if (fabsf(hall_travel) < 6.0f || fabsf(fabsf(hall_travel) - fabsf(motor_travel) / hp.g) > 0.25f)
-    {
-        return false;
-    }
-
-    /* Pass 2: 先量 1 圈重叠闭合漂移，再去趋势并做重叠区线性渐融生成无缝 1024 点霍尔 LUT */
     uint8_t covered[COMM_LUT_OUTPUT_LEN / 8U];
     uint32_t cov_cnt = 0U;
     int64_t closure_sum = 0;
     uint32_t closure_cnt = 0U;
     float unwrapped_end = 0.0f;
     if (!dual_resample_lut(samples,
-                           &hp,
+                           sample_count,
+                           hp,
                            false,
                            0.0f,
                            1.0f,
@@ -1443,14 +1422,15 @@ static bool finalize_dual_output(CommissioningRunner *runner)
     {
         return false;
     }
-    float h0 = hall_raw_rad_from_sample(&samples[0], &hp, true);
+    float h0 = hall_raw_rad_from_sample(&samples[0], hp, true);
     float travel_sign = (unwrapped_end >= h0) ? 1.0f : -1.0f;
     float overlap_span = fmaxf(fabsf(unwrapped_end - h0) - PLAT_TWO_PI,
                                PLAT_TWO_PI / (float)COMM_LUT_OUTPUT_LEN);
     float closure_rad =
         (closure_cnt > 0U) ? (((float)closure_sum / (float)closure_cnt) * PLAT_Q15_TO_RAD) : 0.0f;
     if (!dual_resample_lut(samples,
-                           &hp,
+                           sample_count,
+                           hp,
                            true,
                            closure_rad,
                            travel_sign,
@@ -1493,15 +1473,12 @@ static bool finalize_dual_output(CommissioningRunner *runner)
         }
         lut_out[i] = (int16_t)v;
     }
-    smooth_circular_lut(lut_out, COMM_LUT_OUTPUT_LEN);
-    smooth_circular_lut(lut_out, COMM_LUT_OUTPUT_LEN);
 
-    /* Pass 3: 圆周均值求双编绝对相位偏移 dual_phase_offset_rad，并校验相位一致性 R >= 0.70 */
     float sum_sin = 0.0f;
     float sum_cos = 0.0f;
-    for (uint32_t k = 0U; k < COMM_DUAL_SAMPLES; ++k)
+    for (uint32_t k = 0U; k < sample_count; ++k)
     {
-        float raw_h = hall_raw_rad_from_sample(&samples[k], &hp, true);
+        float raw_h = hall_raw_rad_from_sample(&samples[k], hp, true);
         uint16_t q15 = (uint16_t)(raw_h * PLAT_RAD_TO_Q15);
         uint32_t scaled = (uint32_t)q15 * COMM_LUT_OUTPUT_LEN;
         uint32_t i0 = scaled >> 16U;
@@ -1509,20 +1486,155 @@ static bool finalize_dual_output(CommissioningRunner *runner)
         uint32_t frac = scaled & 0xFFFFU;
         int32_t corr = lut_out[i0] + (((int32_t)(lut_out[i1] - lut_out[i0]) * (int32_t)frac) >> 16);
         float corr_h = (float)(uint16_t)((int32_t)q15 + corr) * PLAT_Q15_TO_RAD;
-        uint16_t m_q15 = (uint16_t)((int32_t)runner->dual_start_rotor_q15 + samples[k].motor_rel_q15);
+        uint16_t m_q15 = (uint16_t)((int32_t)start_rotor_q15 + samples[k].motor_rel_q15);
         float m_rad = (float)m_q15 * PLAT_Q15_TO_RAD;
-        float phi = MathFast_Wrap2Pi(m_rad - (float)hp.dir * hp.g * corr_h);
+        float phi = MathFast_Wrap2Pi(m_rad - (float)hp->dir * hp->g * corr_h);
         float s_phi = 0.0f;
         float c_phi = 1.0f;
         MathFast_SinCosQ15((uint16_t)(phi * PLAT_RAD_TO_Q15), &s_phi, &c_phi);
         sum_sin += s_phi;
         sum_cos += c_phi;
     }
-    float coherence = sqrtf(sum_sin * sum_sin + sum_cos * sum_cos) / (float)COMM_DUAL_SAMPLES;
+    float coherence = sqrtf(sum_sin * sum_sin + sum_cos * sum_cos) / (float)sample_count;
     if (!isfinite(coherence) || coherence < 0.70f)
     {
         return false;
     }
+    *out_phi_rad = MathFast_Wrap2Pi(MathFast_Atan2(sum_sin, sum_cos));
+    return true;
+}
+
+static bool finalize_dual_output(CommissioningRunner *runner)
+{
+    const DualCalibSample *samples = runner->scratch->dual_ws.samples;
+    const DualCalibSample *cw_samples = &samples[0];
+    const DualCalibSample *ccw_samples = &samples[COMM_DUAL_HALF_SAMPLES];
+    int16_t *lut_out = runner->scratch->dual_ws.lut_out;
+    DualHallParams hp;
+    memset(&hp, 0, sizeof(hp));
+    hp.g = runner->load_copy.transmission.trans_ratio_rad_per_unit;
+    hp.dir = runner->load_copy.transmission.output_direction == -1 ? -1 : 1;
+
+    /* Pass 0: 跨 CW+CCW 全部 512 点提取双向中心对称的霍尔零偏与幅值 */
+    uint16_t sin_min = 4095U;
+    uint16_t sin_max = 0U;
+    uint16_t cos_min = 4095U;
+    uint16_t cos_max = 0U;
+    for (uint32_t k = 0U; k < COMM_DUAL_SAMPLES; ++k)
+    {
+        if (samples[k].sin_raw < sin_min)
+        {
+            sin_min = samples[k].sin_raw;
+        }
+        if (samples[k].sin_raw > sin_max)
+        {
+            sin_max = samples[k].sin_raw;
+        }
+        if (samples[k].cos_raw < cos_min)
+        {
+            cos_min = samples[k].cos_raw;
+        }
+        if (samples[k].cos_raw > cos_max)
+        {
+            cos_max = samples[k].cos_raw;
+        }
+    }
+    hp.sin_amp = 0.5f * (float)(sin_max - sin_min);
+    hp.cos_amp = 0.5f * (float)(cos_max - cos_min);
+    if (sin_min <= 10U || sin_max >= 4085U || cos_min <= 10U || cos_max >= 4085U ||
+        hp.sin_amp < 300.0f || hp.cos_amp < 300.0f || hp.g < 1.0f)
+    {
+        return false;
+    }
+    hp.sin_off = 0.5f * (float)(sin_max + sin_min);
+    hp.cos_off = 0.5f * (float)(cos_max + cos_min);
+
+    /* Pass 1: 分别校验 CW 与 CCW 两圈行程、减速比与霍尔极性一致性 */
+    float motor_cw =
+        (float)(cw_samples[COMM_DUAL_HALF_SAMPLES - 1U].motor_rel_q15 - cw_samples[0].motor_rel_q15) *
+        PLAT_Q15_TO_RAD;
+    float motor_ccw = (float)(ccw_samples[COMM_DUAL_HALF_SAMPLES - 1U].motor_rel_q15 -
+                              ccw_samples[0].motor_rel_q15) *
+                      PLAT_Q15_TO_RAD;
+    float hall_cw = 0.0f;
+    float hall_ccw = 0.0f;
+    float prev_cw = hall_raw_rad_from_sample(&cw_samples[0], &hp, false);
+    float prev_ccw = hall_raw_rad_from_sample(&ccw_samples[0], &hp, false);
+    for (uint32_t k = 1U; k < COMM_DUAL_HALF_SAMPLES; ++k)
+    {
+        float h1 = hall_raw_rad_from_sample(&cw_samples[k], &hp, false);
+        hall_cw += MathFast_WrapPi(h1 - prev_cw);
+        prev_cw = h1;
+        float h2 = hall_raw_rad_from_sample(&ccw_samples[k], &hp, false);
+        hall_ccw += MathFast_WrapPi(h2 - prev_ccw);
+        prev_ccw = h2;
+    }
+    bool inv_cw = (hall_cw * ((float)hp.dir * motor_cw)) < 0.0f;
+    bool inv_ccw = (hall_ccw * ((float)hp.dir * motor_ccw)) < 0.0f;
+    if (inv_cw != inv_ccw || (motor_cw * motor_ccw) >= 0.0f || fabsf(hall_cw) < 6.0f ||
+        fabsf(hall_ccw) < 6.0f || fabsf(fabsf(hall_cw) - fabsf(motor_cw) / hp.g) > 0.25f ||
+        fabsf(fabsf(hall_ccw) - fabsf(motor_ccw) / hp.g) > 0.25f)
+    {
+        return false;
+    }
+    hp.inverted = inv_cw;
+
+    /* Pass 2: 先建 CW LUT 与相位 phi_cw，复用已用完的 cw_samples[0..255] 槽 (2048 B) 零 RAM 暂存 */
+    float phi_cw = 0.0f;
+    if (!build_one_dir_dual_lut(
+            cw_samples, COMM_DUAL_HALF_SAMPLES, runner->dual_start_rotor_q15, &hp, lut_out, &phi_cw))
+    {
+        return false;
+    }
+    int16_t *lut_cw_tmp = (int16_t *)runner->scratch->raw_bytes;
+    memcpy(lut_cw_tmp, lut_out, COMM_LUT_OUTPUT_LEN * sizeof(int16_t));
+
+    /* Pass 3: 再建 CCW LUT 与相位 phi_ccw，双向中心平均抵消单边磁滞/游隙偏置 */
+    float phi_ccw = 0.0f;
+    if (!build_one_dir_dual_lut(ccw_samples,
+                                COMM_DUAL_HALF_SAMPLES,
+                                runner->dual_start_rotor_q15,
+                                &hp,
+                                lut_out,
+                                &phi_ccw))
+    {
+        return false;
+    }
+
+    float d_phi = MathFast_WrapPi(phi_ccw - phi_cw);
+    if (fabsf(d_phi) >= 0.85f * PLAT_PI)
+    {
+        return false;
+    }
+    float phase_mid = MathFast_Wrap2Pi(phi_cw + 0.5f * d_phi);
+    float dc_hyst_rad = ((float)hp.dir * d_phi) / hp.g;
+    float max_hyst_rad = 0.0f;
+    int32_t sum_mid = 0;
+    for (uint32_t i = 0U; i < COMM_LUT_OUTPUT_LEN; ++i)
+    {
+        int32_t c_cw = (int32_t)lut_cw_tmp[i];
+        int32_t c_ccw = (int32_t)lut_out[i];
+        float hyst_i = fabsf((float)(c_ccw - c_cw) * PLAT_Q15_TO_RAD - dc_hyst_rad);
+        if (hyst_i > max_hyst_rad)
+        {
+            max_hyst_rad = hyst_i;
+        }
+        int32_t mid = (c_cw + c_ccw) / 2;
+        lut_out[i] = (int16_t)mid;
+        sum_mid += mid;
+    }
+    int32_t mean_mid = round_i32((float)sum_mid / (float)COMM_LUT_OUTPUT_LEN);
+    for (uint32_t i = 0U; i < COMM_LUT_OUTPUT_LEN; ++i)
+    {
+        int32_t v = (int32_t)lut_out[i] - mean_mid;
+        if (v < INT16_MIN || v > INT16_MAX)
+        {
+            return false;
+        }
+        lut_out[i] = (int16_t)v;
+    }
+    smooth_circular_lut(lut_out, COMM_LUT_OUTPUT_LEN);
+    smooth_circular_lut(lut_out, COMM_LUT_OUTPUT_LEN);
 
     runner->result.has_dual_output = true;
     runner->result.hall_sin_offset = hp.sin_off;
@@ -1530,7 +1642,8 @@ static bool finalize_dual_output(CommissioningRunner *runner)
     runner->result.hall_sin_amp = hp.sin_amp;
     runner->result.hall_cos_amp = hp.cos_amp;
     runner->result.hall_inverted = hp.inverted;
-    runner->result.dual_phase_offset_rad = MathFast_Wrap2Pi(MathFast_Atan2(sum_sin, sum_cos));
+    runner->result.dual_phase_offset_rad = phase_mid;
+    runner->result.dual_hysteresis_rad = max_hyst_rad;
     runner->result.output_direction = hp.dir;
     runner->result.output_lut_ptr = lut_out;
     runner->result.output_lut_count = COMM_LUT_OUTPUT_LEN;

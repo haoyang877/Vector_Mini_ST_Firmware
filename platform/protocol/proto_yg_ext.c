@@ -685,9 +685,33 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
                 YgProtocol_WriteU16Le(rep, YG_RES_UNSUPPORTED);
                 break;
             }
-            bool reset_peaks = (req.payload_length == 1U && req.payload[0] == 1U);
+            uint8_t op = req.payload_length == 1U ? req.payload[0] : 0U;
+            bool reset_peaks = (op == 1U);
             AxisDiagnostics d;
             service->read_diagnostics(service->user_ctx, 0U, reset_peaks, &d);
+            if (op == 2U)
+            {
+                /* 双编高精度计量快照（32 B）：供减速机背隙与双编实时角差测量 */
+                uint32_t fbits[5];
+                memcpy(&fbits[0], &d.rotor_pos_rad, sizeof(uint32_t));
+                memcpy(&fbits[1], &d.joint_pos_rad, sizeof(uint32_t));
+                memcpy(&fbits[2], &d.output_abs_rad, sizeof(uint32_t));
+                memcpy(&fbits[3], &d.dual_diff_rad, sizeof(uint32_t));
+                memcpy(&fbits[4], &d.iq_a, sizeof(uint32_t));
+                YgProtocol_WriteU16Le(rep + 0U, YG_RES_OK);
+                YgProtocol_WriteU16Le(rep + 2U, d.sensor_health);
+                YgProtocol_WriteU32Le(rep + 4U, fbits[0]);
+                YgProtocol_WriteU32Le(rep + 8U, fbits[1]);
+                YgProtocol_WriteU32Le(rep + 12U, fbits[2]);
+                YgProtocol_WriteU32Le(rep + 16U, fbits[3]);
+                YgProtocol_WriteU32Le(rep + 20U, fbits[4]);
+                YgProtocol_WriteU16Le(rep + 24U, d.hall_sin_raw);
+                YgProtocol_WriteU16Le(rep + 26U, d.hall_cos_raw);
+                YgProtocol_WriteU16Le(rep + 28U, d.rotor_mech_q15);
+                YgProtocol_WriteU16Le(rep + 30U, (uint16_t)d.output_valid);
+                rep_len = 32U;
+                break;
+            }
             YgProtocol_WriteU16Le(rep + 0U, YG_RES_OK);
             YgProtocol_WriteU16Le(rep + 2U, d.cycles_per_us);
             YgProtocol_WriteU16Le(rep + 4U, d.fast_last_cycles);

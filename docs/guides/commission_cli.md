@@ -123,6 +123,12 @@ python tools/servo_studio.py --mock --open
 - **6 大核心功能页**：双屏独立物理 Y 轴专业示波器（目标 `Ref` 虚线 vs 实测 `Meas` 实线、十字准星读数、缩放平移与 CSV/PNG 导出）+ DWT/8 项自检、工程化 5D 参数中心（Quick Tune 调参卡片 + 69 项参数表 + 中文枚举下拉 + 未写入/未落盘高亮与批量写参）、产线标定与闭环验收、20 kHz 片上高速示波器与 DFT、Bode 扫频与一键 Notch、64B 黑匣子与 CAN-FD OTA；
 - **强安全门禁**：所有运动控制、方波/正弦激励、扫频与运动标定均需手动打开顶部「允许运动」开关；全局红色「急停」按钮（快捷键 `Space`）及 `Ctrl+C` 退出服务时自动中止一切在途任务并下发 `Type 110` 关波停机。
 
+## 诊断与双编计量扩展（`Type 129`）
+
+- `op=0 / op=1`：读取 DWT 内/外环周期统计（含传感器读取耗时拆分）与 8 项首板安全自检报告（`op=1` 同步清零峰值）；
+- `op=2`（`Platform5dClient.get_dual_metrology()`）：零破坏扩展 32 B 单精度浮点双编计量快照，返回转子累计角 `rotor_pos_rad`、折算关节角 `joint_pos_rad`、输出端线性霍尔绝对角 `output_abs_rad`、双编实时角差 `dual_diff_rad`（及 `arcmin/mrad`）、`iq_a` 与霍尔原始 ADC 值，供齿轮背隙与双编精度体检直接调用；
+- `UpgradeClient` 在旧产线 Bootloader 因 Page A 迁至 5D `FCAL` 格式回落救援节点 `Node 1` 时，仅在**96-bit MCU UID 与 `role=2` 双重严格匹配**时自动完成救援交接，升级重启后自动切回原 APP 节点核对 `CRC32` 与 `boot_state=1`。
+
 ## JSON 证据报告契约
 
 传入 `--out <path.json>` 后，所有子命令均落盘结构化 UTF-8 JSON 报告，包含 `mode`、`timestamp_utc`、`node`/`uid_hex`、逐项执行记录与顶层 `passed` 布尔判定。`verify-cogging` 额外记录 OFF/ON 两段稳态样本数、平均速度、去均值 RMS、非均匀时间戳精准 DFT 计算的 `target_freq_hz` 单边幅值、主频抑制 `tone_suppression_db` 及 RMS 降幅百分比。生成报告归入被忽略的 `outputs/` 目录，不提交至源码树。

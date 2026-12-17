@@ -395,6 +395,27 @@ class UpgradeClient:
     def run(self, package: UpgradePackage) -> dict:
         """核对设备后全擦下载，激活后核对新APP并显式确认；成功不发送电机使能。"""
         self.package = package
+        app_node = self.node
+
+        def _identify_loader() -> tuple[bytes, bytes, tuple[int, ...]]:
+            try:
+                return self.identify()
+            except TimeoutError:
+                if self.node == 1:
+                    raise
+                # 5D v5 标定写入 Page A 后，现役 Bootloader 按设计回退至救援节点 1；
+                # 仅在 96-bit MCU UID 与 Loader 角色 (role=2) 双重精确匹配时接管升级。
+                self.node = 1
+                try:
+                    p0, p1, tgt = self.identify()
+                    if p1[22] != 2:
+                        self.node = app_node
+                        raise RuntimeError("救援节点非目标设备的 Loader")
+                    return p0, p1, tgt
+                except BaseException:
+                    self.node = app_node
+                    raise
+
         self.on_stage("核对设备 UID 和升级布局")
         # 先用无副作用STATUS固定Loader驻留，避免三页查询跨越50ms窗口后角色发生变化。
         # APP未开放53时只等待短窗口，然后走56停机交接。
@@ -416,7 +437,7 @@ class UpgradeClient:
                     response = self.request(56, struct.pack("<Q", nonce), sequence=enter_sequence)
                 except TimeoutError:
                     # READY已经物理发送并复位，但主机丢失回复；只凭相同UID的配套Loader恢复。
-                    page0, page1, target = self.identify()
+                    page0, page1, target = _identify_loader()
                     self.check_target(page0, page1, target)
                     if page1[22] != 2:
                         raise
@@ -429,7 +450,7 @@ class UpgradeClient:
                     raise TimeoutError("APP未确认停止与关相，必须人工检查")
                 time.sleep(0.01)
             time.sleep(0.1)
-            page0, page1, target = self.identify()
+            page0, page1, target = _identify_loader()
             self.check_target(page0, page1, target)
             if page1[22] != 2:
                 raise RuntimeError("交接后未识别到Loader")
@@ -470,6 +491,7 @@ class UpgradeClient:
             # 激活回复可能已发出但主机未收到；只能以相同UID的新APP版本/CRC和确认判成功。
             pass
         self.binding = b""
+        self.node = app_node
         self.on_stage("核对 APP 版本、CRC 和试运行确认")
         # 给刚复位的单节点总线留出 Loader 验证及 APP CAN 初始化时间。
         time.sleep(0.7)

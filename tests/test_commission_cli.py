@@ -367,6 +367,18 @@ class TestCommissionCliOffline(unittest.TestCase):
             self.assertIn("load_notch", txt)
             self.assertEqual(notches[0]["slot"], 0)
 
+    def test_dual_metrology_type129_op2(self) -> None:
+        """Type 129 op=2 双编高精度计量帧须返回完整 float32 角度、差值与霍尔原始值。"""
+        m = self.client.get_dual_metrology()
+        self.assertTrue(m["output_valid"])
+        self.assertIsInstance(m["rotor_pos_rad"], float)
+        self.assertIsInstance(m["joint_pos_rad"], float)
+        self.assertIsInstance(m["output_abs_rad"], float)
+        self.assertIsInstance(m["dual_diff_rad"], float)
+        self.assertIn("hall_sin_raw", m)
+        self.assertIn("hall_cos_raw", m)
+        self.assertIn("rotor_mech_q15", m)
+
 
 if __name__ == "__main__":
     unittest.main()

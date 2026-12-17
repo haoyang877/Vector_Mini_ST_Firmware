@@ -150,9 +150,11 @@ typedef struct
     float hall_elec_vel_rad_s;
     uint32_t rotor_err_streak;
 
-    /* 供标定包采样的最近原始快照 */
+    /* 供标定包与双编背隙计量采样的最近快照 */
     SensorRaw last_rotor_raw;
     SensorRaw last_output_raw;
+    float last_output_angle_rad;
+    bool last_output_valid;
 } SensorFusionContext;
 
 const SpiAbsChipProfile *SensorFusion_GetMt6835Profile(void);  /* [ATOMIC] MT6835 21b CRC8 */

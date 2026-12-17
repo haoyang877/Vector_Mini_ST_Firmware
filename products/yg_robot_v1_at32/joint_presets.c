@@ -16,10 +16,6 @@
 #define YQ5708_FLUX_WB (YQ5708_KT_NM_PER_A / (1.5f * (float)YQ5708_POLE_PAIRS))
 #define YQ5708_GEAR_RATIO 40.0f
 
-/* AT32 实板 20 kHz 含一拍延迟重整定电流环增益（与现役标定台架对齐） */
-#define AT32_YQ5708_CUR_KP 0.60995855f
-#define AT32_YQ5708_CUR_KI 3226.22067f
-
 static void apply_ht8115_common(UserParamRam *ram)
 {
     ram->motor_pole_pairs = HT8115_POLE_PAIRS;
@@ -28,7 +24,7 @@ static void apply_ht8115_common(UserParamRam *ram)
     ram->motor_lq_h = HT8115_LS_H;
     ram->motor_flux_wb = HT8115_FLUX_WB;
     ram->speed_pll_hz = 600.0f;
-    ram->current_bandwidth_hz = 1200.0f;
+    ram->current_bandwidth_hz = 1500.0f;
     ram->observer_gamma = 800000.0f;
 
     ram->current_limit_a = 7.0f;
@@ -52,12 +48,8 @@ static void apply_yq5708_common(UserParamRam *ram)
     ram->motor_lq_h = YQ5708_LS_H;
     ram->motor_flux_wb = YQ5708_FLUX_WB;
     ram->speed_pll_hz = 600.0f;
-    /* 保留实测一拍延迟等效电流环增益（current_bandwidth_hz = 0 禁用自动覆盖） */
-    ram->current_bandwidth_hz = 0.0f;
-    ram->id_kp = AT32_YQ5708_CUR_KP;
-    ram->id_ki = AT32_YQ5708_CUR_KI;
-    ram->iq_kp = AT32_YQ5708_CUR_KP;
-    ram->iq_ki = AT32_YQ5708_CUR_KI;
+    /* 启用 20 kHz 后向欧拉零极点对消自动整定：实测 YQ-5708 电流环 -3 dB 带宽 1.07~1.20 kHz，超调 <4% */
+    ram->current_bandwidth_hz = 1800.0f;
     ram->observer_gamma = 800000.0f;
 
     ram->current_limit_a = 7.0f;

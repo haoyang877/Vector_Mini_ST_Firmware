@@ -108,6 +108,29 @@ float LoadModel_ComputeFeedforwardEffort(const LoadModel *load,
     return effort;
 }
 
+/* 零速光滑功率流向系数：静止/近零速起步恒按电动正驱，反向速度超过死区后平滑过渡至反驱效率，
+ * 杜绝零速 PLL 测速微噪声在正驱 (/eta) 与反驱 (*eta) 之间触发 ±38% 阶跃跳变颤振。 */
+static float compute_effort_to_motor_scale(const TransmissionSpec *tr,
+                                           float output_effort,
+                                           float output_vel)
+{
+    float fwd_scale = 1.0f / tr->drive_efficiency;
+    float rev_scale = tr->backdrive_efficiency;
+    if (output_effort * output_vel >= 0.0f)
+    {
+        return fwd_scale;
+    }
+    float abs_v = fabsf(output_vel);
+    const float v_dead = 0.02f;
+    const float v_span = 0.08f;
+    if (abs_v <= v_dead)
+    {
+        return fwd_scale;
+    }
+    float alpha = MathFast_Clamp((abs_v - v_dead) / v_span, 0.0f, 1.0f);
+    return fwd_scale + alpha * (rev_scale - fwd_scale);
+}
+
 float LoadModel_OutputEffortToMotorTorque(const LoadModel *load,
                                           float output_effort,
                                           float output_vel)
@@ -119,18 +142,8 @@ float LoadModel_OutputEffortToMotorTorque(const LoadModel *load,
     const TransmissionSpec *tr = &load->transmission;
     float dir = (float)tr->output_direction;
     float g = tr->trans_ratio_rad_per_unit;
-
-    /* 功率流向判定：出力与速度同向为电动正驱（除以 eta_drive），反向为发电反驱（乘以 eta_backdrive） */
-    float motor_tau_nm;
-    if (output_effort * output_vel >= 0.0f)
-    {
-        motor_tau_nm = (output_effort * dir) / (g * tr->drive_efficiency);
-    }
-    else
-    {
-        motor_tau_nm = (output_effort * dir * tr->backdrive_efficiency) / g;
-    }
-    return motor_tau_nm;
+    float scale = compute_effort_to_motor_scale(tr, output_effort, output_vel);
+    return (output_effort * dir * scale) / g;
 }
 
 float LoadModel_MotorTorqueToOutputEffort(const LoadModel *load,
@@ -145,12 +158,8 @@ float LoadModel_MotorTorqueToOutputEffort(const LoadModel *load,
     float dir = (float)tr->output_direction;
     float g = tr->trans_ratio_rad_per_unit;
     float ideal_effort = motor_torque_nm * dir * g;
-
-    if (ideal_effort * output_vel >= 0.0f)
-    {
-        return ideal_effort * tr->drive_efficiency;
-    }
-    return ideal_effort / tr->backdrive_efficiency;
+    float scale = compute_effort_to_motor_scale(tr, ideal_effort, output_vel);
+    return (scale > 1e-6f) ? (ideal_effort / scale) : 0.0f;
 }
 
 float LoadModel_MaxMotorTorqueNm(const LoadModel *load)

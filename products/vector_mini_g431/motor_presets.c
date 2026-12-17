@@ -34,7 +34,7 @@ bool VectorMiniG431_ApplyPreset(uint32_t preset_id, UserParamRam *ram)
         ram->rated_current_a = 5.0f;
         ram->peak_current_a = 12.0f;
         ram->speed_pll_hz = 400.0f;
-        ram->current_bandwidth_hz = 1000.0f;
+        ram->current_bandwidth_hz = 1200.0f;
         return true;
 
     case 1U: /* HT8115-4 直驱关节/轮毂 */
@@ -45,7 +45,7 @@ bool VectorMiniG431_ApplyPreset(uint32_t preset_id, UserParamRam *ram)
         ram->motor_lq_h = MINI_HT8115_LS_H;
         ram->motor_flux_wb = MINI_HT8115_FLUX_WB;
         ram->speed_pll_hz = 600.0f;
-        ram->current_bandwidth_hz = 1200.0f;
+        ram->current_bandwidth_hz = 1500.0f;
         ram->current_limit_a = 7.0f;
         ram->rated_current_a = 5.0f;
         ram->peak_current_a = 12.0f;

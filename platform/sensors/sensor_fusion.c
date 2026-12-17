@@ -653,8 +653,11 @@ SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
         &ctx->calib, ctx->last_output_raw.sin_raw, ctx->last_output_raw.cos_raw, &hall_angle_rad);
     if (!hall_ok)
     {
+        ctx->last_output_valid = false;
         return;
     }
+    ctx->last_output_angle_rad = hall_angle_rad;
+    ctx->last_output_valid = true;
     inout_fb->health_flags |= SENSOR_HEALTH_OUTPUT_ONLINE;
 
     /* 首次上电用输出轴绝对角 + 减速比解算电机多圈整圈数，之后由高分辨率电机编连续追踪 */

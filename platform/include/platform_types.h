@@ -211,6 +211,17 @@ typedef struct
     uint16_t fast_sensor_cycles; /* 20 kHz 阶段 1 耗时（SPI+ADC+传感融合，便于精准定界） */
     uint32_t fast_tick_count;
     HwSelfTestReport hw_check;
+    /* 双编高精度计量快照（Type 129 op=2，供减速机背隙/传动误差与双编对齐检测） */
+    float rotor_pos_rad;
+    float joint_pos_rad;
+    float output_abs_rad;
+    float dual_diff_rad;
+    float iq_a;
+    uint16_t hall_sin_raw;
+    uint16_t hall_cos_raw;
+    uint16_t rotor_mech_q15;
+    uint16_t sensor_health;
+    uint8_t output_valid;
 } AxisDiagnostics;
 
 /* 片上高速录波（零额外常驻 RAM，严格互斥复用 6 KiB ServiceScratch：384 帧 × 16 B） */

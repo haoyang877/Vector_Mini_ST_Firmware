@@ -701,6 +701,31 @@ class Platform5dClient:
         rep = self.request(MSG_DIAGNOSTICS, payload)
         return decode_diagnostics_44b(rep)
 
+    def get_dual_metrology(self) -> dict[str, Any]:
+        """读取 Type 129 (op=2) 32 字节双编高精度浮点计量快照（用于减速机背隙与传动误差测试）。"""
+        rep = self.request(MSG_DIAGNOSTICS, b"\x02")
+        if len(rep) != 32:
+            raise ValueError(f"期望 32 字节双编计量载荷，实收 {len(rep)} 字节")
+        code, health, r_pos, j_pos, out_abs, diff, iq_a, h_sin, h_cos, r_q15, out_ok = (
+            struct.unpack("<HH5f4H", rep)
+        )
+        if code != 0:
+            raise RuntimeError(f"读取双编计量失败: {RESULT_NAMES.get(code, code)}")
+        return {
+            "sensor_health": f"0x{health:04X}",
+            "rotor_pos_rad": round(r_pos, 6),
+            "joint_pos_rad": round(j_pos, 6),
+            "output_abs_rad": round(out_abs, 6),
+            "dual_diff_rad": round(diff, 6),
+            "dual_diff_mrad": round(diff * 1000.0, 4),
+            "dual_diff_arcmin": round(diff * (180.0 / math.pi) * 60.0, 3),
+            "iq_a": round(iq_a, 4),
+            "hall_sin_raw": h_sin,
+            "hall_cos_raw": h_cos,
+            "rotor_mech_q15": r_q15,
+            "output_valid": bool(out_ok),
+        }
+
     @staticmethod
     def _decode_scope_status(rep: bytes) -> dict[str, Any]:
         if len(rep) < 2:
@@ -1559,24 +1584,36 @@ def run_bode_sweep(
 
     try:
         if loop == "current":
+            # 阶跃瞬间临时屏蔽齿槽与库仑摩擦前馈，防止刚起步时 iq_ref 二次跳变干扰频响
+            _, orig_cog = client.read_param("cogging_comp_gain")
+            _, orig_fc = client.read_param("load_coulomb_friction")
+            client.write_param("cogging_comp_gain", 0.0)
+            client.write_param("load_coulomb_friction", 0.0)
             tau_step = (
                 float(pulse_torque_nm) if pulse_torque_nm is not None else round(1.0 * kt_out, 3)
             )
             captures: list[list[dict[str, Any]]] = []
             rate_hz = 20000
-            for _ in range(max(1, repeats)):
-                client.stop()
-                time.sleep(0.08)
-                client.scope_arm(trigger="on-run", decim=1, count=SCOPE_CAPACITY)
-                t0 = time.monotonic()
-                while time.monotonic() - t0 < 0.025:
-                    client.send_control(1, tau_step)
-                    time.sleep(0.002)
-                client.stop()
-                client.scope_wait_ready(timeout_s=2.0)
-                sc = client.scope_fetch()
-                rate_hz = int(sc["sample_rate_hz"])
-                captures.append(sc["samples"])
+            try:
+                for _ in range(max(1, repeats)):
+                    client.stop()
+                    time.sleep(0.08)
+                    client.scope_arm(trigger="on-run", decim=1, count=SCOPE_CAPACITY)
+                    t0 = time.monotonic()
+                    while time.monotonic() - t0 < 0.025:
+                        client.send_control(1, tau_step)
+                        time.sleep(0.002)
+                    client.stop()
+                    client.scope_wait_ready(timeout_s=2.0)
+                    sc = client.scope_fetch()
+                    rate_hz = int(sc["sample_rate_hz"])
+                    captures.append(sc["samples"])
+            finally:
+                try:
+                    client.write_param("cogging_comp_gain", float(orig_cog))
+                    client.write_param("load_coulomb_friction", float(orig_fc))
+                except Exception:
+                    pass
             bode = compute_step_bode(captures, rate_hz)
             bode["recommended_notches"] = recommend_notch_from_bode(
                 bode["points"], min_freq_hz=80.0, prominence_db=4.5
@@ -2185,6 +2222,26 @@ class Mock5dAxisTransport:
             else:
                 self._reply(msg_type, seq, struct.pack("<HH", 8, 0))
         elif msg_type == MSG_DIAGNOSTICS:
+            if len(payload) == 1 and payload[0] == 2:
+                gear = self._get_float("load_trans_ratio")
+                out_abs = self.pos_rad % (2.0 * math.pi)
+                rep = struct.pack(
+                    "<HH5f4H",
+                    0,
+                    self.sensor_health,
+                    self.pos_rad * gear,
+                    self.pos_rad,
+                    out_abs,
+                    0.0,
+                    0.12,
+                    2048,
+                    2048,
+                    int((self.pos_rad * gear % (2.0 * math.pi)) * 65536.0 / (2.0 * math.pi))
+                    & 0xFFFF,
+                    1,
+                )
+                self._reply(msg_type, seq, rep)
+                return
             reset_peaks = len(payload) == 1 and payload[0] == 1
             rep = struct.pack(
                 "<8HI6H3hHBBH",

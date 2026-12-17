@@ -1253,6 +1253,22 @@ AXIS_COLD void Axis_ReadDiagnostics(AxisRuntime *axis, bool reset_peaks, AxisDia
     out->fast_sensor_cycles = axis->fast_sensor_cycles_last;
     out->fast_tick_count = axis->fast_tick_count;
     out->hw_check = axis->last_hw_check;
+    const AxisFeedback fb = axis->fast_status_buf[axis->fast_status_idx].feedback;
+    const AxisTelemetry tel = axis->telemetry_buf[axis->telemetry_idx];
+    out->rotor_pos_rad = fb.rotor_pos_rad;
+    out->joint_pos_rad = fb.joint_pos_rad;
+    out->output_abs_rad = axis->fusion.last_output_angle_rad;
+    out->output_valid = axis->fusion.last_output_valid ? 1U : 0U;
+    out->dual_diff_rad =
+        axis->fusion.last_output_valid
+            ? MathFast_WrapPi(axis->fusion.last_output_angle_rad -
+                              MathFast_Wrap2Pi(fb.joint_pos_rad + axis->fusion.calib.joint_zero_rad))
+            : 0.0f;
+    out->iq_a = tel.iq_a;
+    out->hall_sin_raw = axis->fusion.last_output_raw.sin_raw;
+    out->hall_cos_raw = axis->fusion.last_output_raw.cos_raw;
+    out->rotor_mech_q15 = fb.rotor_mech_q15;
+    out->sensor_health = fb.health_flags;
     if (reset_peaks)
     {
         axis->fast_cycles_max = axis->fast_cycles_last;

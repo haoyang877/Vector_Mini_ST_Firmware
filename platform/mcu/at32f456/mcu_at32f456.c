@@ -16,7 +16,11 @@
  * - 冷路径（时钟/外设初始化、Flash 擦写、CAN 位时序、OTA 邮箱）标记 noinline 留在 Flash。
  */
 
+#if defined(__clang__)
+#define AT32_COLD __attribute__((noinline, minsize))
+#else
 #define AT32_COLD __attribute__((noinline))
+#endif
 
 #define AT32_SPI_MAX_WORDS 3U
 #define AT32_CAN_RX_RING_SIZE 16U

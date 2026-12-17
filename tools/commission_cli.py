@@ -132,8 +132,9 @@ HW_CHECK_BITS: tuple[tuple[int, str], ...] = (
 CALIB_SUITES: dict[str, tuple[str, ...]] = {
     "quick-angle": ("elec-zero", "rotor-lut"),
     "dual-joint": ("id-rl", "elec-zero", "rotor-lut", "dual-output", "cogging"),
+    "direct-drive": ("id-rl", "id-flux", "elec-zero", "rotor-lut", "cogging", "id-load"),
     "cogging-only": ("cogging",),
-    "full": ("id-rl", "elec-zero", "rotor-lut", "dual-output", "cogging", "id-load"),
+    "full": ("id-rl", "id-flux", "elec-zero", "rotor-lut", "dual-output", "cogging", "id-load"),
 }
 
 INSPECT_PARAM_NAMES: tuple[str, ...] = (
@@ -1284,6 +1285,62 @@ def _motion_sample_loop(
     return rows
 
 
+def compute_motion_profile(
+    trans_ratio: float,
+    inertia_eq: float,
+    coulomb_friction: float,
+    viscous_damping: float,
+) -> dict[str, Any]:
+    """按广义传动比与负载动力学自动适配减速关节与直驱电机的闭环验收参数。"""
+    if trans_ratio >= 5.0:
+        return {
+            "profile_kind": "geared_joint",
+            "otg_pos_kp": 8.0,
+            "otg_pos_kd": 0.1,
+            "otg_max_speed": 1.5,
+            "otg_max_accel": 3.0,
+            "otg_max_jerk": 15.0,
+            "mit_sine_kp": 25.0,
+            "mit_sine_kd": 1.0,
+            "mit_stiff_kp": 45.0,
+            "mit_stiff_kd": 1.5,
+            "dob_step_rad": 0.40,
+            "dob_mit_kp": 8.0,
+            "dob_mit_kd": 0.6,
+            "coll_safe_coulomb": max(0.20, coulomb_friction),
+            "coll_safe_viscous": max(0.25, viscous_damping),
+            "coll_safe_thr": 0.80,
+            "coll_safe_vel": 0.50,
+            "coll_trip_thr": 0.25,
+            "coll_trip_vel": 0.60,
+        }
+    fc = max(0.020, coulomb_friction)
+    j_scale = max(0.5, min(4.0, inertia_eq / 0.0005)) if inertia_eq > 1e-6 else 1.0
+    dob_kp = round(max(0.35, min(4.0, fc / 0.06)), 3)
+    dob_kd = round(max(0.03, min(0.30, 0.08 * dob_kp)), 3)
+    return {
+        "profile_kind": "direct_drive",
+        "otg_pos_kp": 10.0,
+        "otg_pos_kd": 0.3,
+        "otg_max_speed": 4.0,
+        "otg_max_accel": 12.0,
+        "otg_max_jerk": 60.0,
+        "mit_sine_kp": round(3.5 * j_scale, 2),
+        "mit_sine_kd": round(0.08 * j_scale, 3),
+        "mit_stiff_kp": round(6.0 * j_scale, 2),
+        "mit_stiff_kd": round(0.12 * j_scale, 3),
+        "dob_step_rad": 0.80,
+        "dob_mit_kp": dob_kp,
+        "dob_mit_kd": dob_kd,
+        "coll_safe_coulomb": coulomb_friction,
+        "coll_safe_viscous": viscous_damping,
+        "coll_safe_thr": round(max(0.15, 4.0 * fc), 3),
+        "coll_safe_vel": 4.0,
+        "coll_trip_thr": round(max(0.015, 0.55 * fc), 4),
+        "coll_trip_vel": 4.0,
+    }
+
+
 def run_motion_verification(
     client: Platform5dClient,
     *,
@@ -1315,6 +1372,14 @@ def run_motion_verification(
     for key in restore_keys:
         _, val = client.read_param(key)
         saved_vals[key] = val
+    _, trans_ratio_raw = client.read_param("load_trans_ratio")
+    _, inertia_eq_raw = client.read_param("load_inertia_eq")
+    prof = compute_motion_profile(
+        float(trans_ratio_raw),
+        float(inertia_eq_raw),
+        float(saved_vals["load_coulomb_friction"]),
+        float(saved_vals["load_viscous_damping"]),
+    )
 
     dwt_by_mode: dict[str, Any] = {}
     try:
@@ -1325,11 +1390,11 @@ def run_motion_verification(
 
         # 1. OTG 无冲击位置伺服阶跃闭环
         client.write_param("cogging_comp_gain", 1.0)
-        client.write_param("pos_kp", 8.0)
-        client.write_param("pos_kd", 0.1)
-        client.write_param("max_speed", 1.5)
-        client.write_param("max_accel", 3.0)
-        client.write_param("max_jerk", 15.0)
+        client.write_param("pos_kp", prof["otg_pos_kp"])
+        client.write_param("pos_kd", prof["otg_pos_kd"])
+        client.write_param("max_speed", prof["otg_max_speed"])
+        client.write_param("max_accel", prof["otg_max_accel"])
+        client.write_param("max_jerk", prof["otg_max_jerk"])
         client.write_param("load_dob_comp_gain", 0.0)
         client.write_param("load_collision_effort_thr", 0.0)
         p0_otg = client.get_state().joint_pos_rad or 0.0
@@ -1375,9 +1440,10 @@ def run_motion_verification(
                 w = 2.0 * math.pi * mit_freq_hz
                 pref = p0_mit + mit_amp_rad * math.sin(w * t)
                 vref = mit_amp_rad * w * math.cos(w * t)
-                kp, kd = 25.0, 1.0
+                kp, kd = prof["mit_sine_kp"], prof["mit_sine_kd"]
             else:
-                pref, vref, kp, kd = p0_mit, 0.0, 45.0, 1.5
+                pref, vref = p0_mit, 0.0
+                kp, kd = prof["mit_stiff_kp"], prof["mit_stiff_kd"]
             snap = client.send_control(4, pref, mit_vel=vref, mit_kp=kp, mit_kd=kd, mit_tff=0.0)
             return {"pref": round(pref, 4), "vref": round(vref, 4)}, snap
 
@@ -1412,13 +1478,20 @@ def run_motion_verification(
         for label, gain in (("off", 0.0), ("on", dob_comp_gain)):
             client.write_param("load_dob_comp_gain", gain)
             p_start = client.get_state().joint_pos_rad or 0.0
-            target_d = p_start + 0.40
+            target_d = p_start + prof["dob_step_rad"]
             rows_d = _motion_sample_loop(
                 client,
                 1.4,
                 lambda _t, td=target_d: (
                     {"pref": round(td, 4)},
-                    client.send_control(4, td, mit_vel=0.0, mit_kp=8.0, mit_kd=0.6, mit_tff=0.0),
+                    client.send_control(
+                        4,
+                        td,
+                        mit_vel=0.0,
+                        mit_kp=prof["dob_mit_kp"],
+                        mit_kd=prof["dob_mit_kd"],
+                        mit_tff=0.0,
+                    ),
                 ),
                 dt_s=dt_s,
                 clock=clock,
@@ -1436,19 +1509,18 @@ def run_motion_verification(
         dob_rej_passed = dob_reduction_pct >= 40.0 and dob_errs["on"] < dob_errs["off"]
 
         # 4. 4 kHz DOB 无传感碰撞保护（防误触 + 触发急停 + 64B 黑匣子 + 清错恢复）
-        client.write_param(
-            "load_coulomb_friction", max(0.20, float(saved_vals["load_coulomb_friction"]))
-        )
-        client.write_param(
-            "load_viscous_damping", max(0.25, float(saved_vals["load_viscous_damping"]))
-        )
+        client.write_param("load_coulomb_friction", prof["coll_safe_coulomb"])
+        client.write_param("load_viscous_damping", prof["coll_safe_viscous"])
         client.write_param("load_dob_comp_gain", 0.0)
-        client.write_param("load_collision_effort_thr", 0.80)
+        client.write_param("load_collision_effort_thr", prof["coll_safe_thr"])
         client.write_param("load_collision_hold_ms", 25)
         rows_safe = _motion_sample_loop(
             client,
             0.9,
-            lambda _t: ({"vref": 0.50}, client.send_control(2, 0.50)),
+            lambda _t: (
+                {"vref": prof["coll_safe_vel"]},
+                client.send_control(2, prof["coll_safe_vel"]),
+            ),
             dt_s=dt_s,
             stop_on_fault=True,
             clock=clock,
@@ -1462,12 +1534,15 @@ def run_motion_verification(
 
         client.write_param("load_coulomb_friction", 0.0)
         client.write_param("load_viscous_damping", 0.0)
-        client.write_param("load_collision_effort_thr", 0.25)
+        client.write_param("load_collision_effort_thr", prof["coll_trip_thr"])
         client.write_param("load_collision_hold_ms", 20)
         rows_trip = _motion_sample_loop(
             client,
             1.4,
-            lambda _t: ({"vref": 0.60}, client.send_control(2, 0.60)),
+            lambda _t: (
+                {"vref": prof["coll_trip_vel"]},
+                client.send_control(2, prof["coll_trip_vel"]),
+            ),
             dt_s=dt_s,
             stop_on_fault=True,
             clock=clock,
@@ -1490,6 +1565,7 @@ def run_motion_verification(
         )
 
         return {
+            "profile": prof,
             "otg": {
                 "step_rad": otg_step_rad,
                 "overshoot_pct": round(overshoot_pct, 2),
@@ -1855,7 +1931,9 @@ class Mock5dAxisTransport:
             ripple_amp = 0.030 * abs(1.0 - 0.95 * gain)
             self.vel_rad_s = target + ripple_amp * math.sin(2.0 * math.pi * f_cog * self.sim_time_s)
             self.pos_rad += self.vel_rad_s * 0.005
-            true_drag = 0.26 + 0.32 * abs(target)
+            true_drag = (
+                (0.26 + 0.32 * abs(target)) if gear >= 5.0 else (0.031 + 0.0001 * abs(target))
+            )
             model_drag = self._get_float("load_coulomb_friction") + self._get_float(
                 "load_viscous_damping"
             ) * abs(target)
@@ -1908,7 +1986,8 @@ class Mock5dAxisTransport:
             mit_vel = struct.unpack_from("<h", payload, 8)[0] * 1e-2
             mit_kp = struct.unpack_from("<H", payload, 10)[0] * 1e-2
             dob_gain = self._get_float("load_dob_comp_gain")
-            unmodeled_f = max(0.0, 0.25 - self._get_float("load_coulomb_friction"))
+            base_fc = 0.25 if self._get_float("load_trans_ratio") >= 5.0 else 0.031
+            unmodeled_f = max(0.0, base_fc - self._get_float("load_coulomb_friction"))
             residual_f = unmodeled_f * max(0.0, 1.0 - dob_gain)
             self.dob_dist_nm = unmodeled_f
             eq_pos = target - (residual_f / max(mit_kp, 1.0))
@@ -2015,6 +2094,7 @@ def _cmd_check_offline(args: argparse.Namespace) -> int:
         for name in (
             "self-test",
             "id-rl",
+            "id-flux",
             "elec-zero",
             "rotor-lut",
             "dual-output",

@@ -47,6 +47,13 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
         runner->cog_kd_i =
             MathFast_Clamp((1.8f * sqrtf(j_rotor * runner->cog_kp_i * kt)) / kt, 0.12f, 1.8f);
     }
+    else if (task_id == COMM_TASK_IDENTIFY_FLUX_PP)
+    {
+        float i_by_r = 4.5f / fmaxf(cfg->electrical.rs_ohm, 0.2f);
+        runner->test_current_a = MathFast_Clamp(fminf(runner->test_current_a, i_by_r), 0.5f, 2.0f);
+        runner->flux_freq1_hz = 15.0f;
+        runner->flux_freq2_hz = 35.0f;
+    }
     else if (task_id == COMM_TASK_FACTORY_HW_CHECK)
     {
         float i_safe = fminf(1.5f, 0.4f * cfg->limits.current_limit_a);
@@ -397,6 +404,251 @@ static CommissioningStepStatus step_identify_rl(CommissioningRunner *runner,
         runner->result.ld_h = l_est;
         runner->result.lq_h = l_est;
         runner->result.has_rl = true;
+        runner->active_task = COMM_TASK_NONE;
+        runner->progress_pct = 100U;
+        out_drive->primitive = DRIVE_PRIM_FREEWHEEL;
+        return COMM_STEP_DONE_SAVE_USER;
+    }
+    return COMM_STEP_RUNNING;
+}
+
+/*
+ * 两档恒流同步拖转在线辨识极对数与永磁磁链（零电角零位依赖、死区与相阻压降自抵消）：
+ * - Stage 0 (0.25s)：d 轴斜坡吸合锁相；
+ * - Stage 1 (1.60s)：匀加速至 f1=15 Hz 同步稳转 1.2 s，采集机械位移与稳态 (vd1, vq1, id1, iq1)；
+ * - Stage 2 (1.60s)：按母线余量自适应加速至 f2=35 Hz（或 24 Hz）同步稳转 1.2 s，两档作差消去
+ *   逆变器死区与相阻偏置，取向量幅值消去负载角 δ 求得永磁磁链 Ψ，并互校验无失步后合算精确极对数 pp；
+ * - Stage 3 (0.15s)：平滑减速停稳后释放关波并落盘 Page B。
+ */
+static CommissioningStepStatus step_identify_flux_pp(CommissioningRunner *runner,
+                                                     float dt_s,
+                                                     float id_a,
+                                                     float iq_a,
+                                                     float vd_v,
+                                                     float vq_v,
+                                                     float vbus_v,
+                                                     const SensorRaw *rotor_raw,
+                                                     CommissioningDriveRequest *out_drive,
+                                                     uint32_t *out_fault_bit)
+{
+    const uint32_t align_ticks = 5000U;   /* 0.25 s */
+    const uint32_t ramp_ticks = 6000U;    /* 0.30 s */
+    const uint32_t settle_ticks = 2000U;  /* 0.10 s */
+    const uint32_t sample_ticks = 24000U; /* 1.20 s */
+    const uint32_t decel_ticks = 3000U;   /* 0.15 s */
+    const uint32_t run_stage_total = ramp_ticks + settle_ticks + sample_ticks;
+
+    if (rotor_raw == NULL || !rotor_raw->valid)
+    {
+        *out_fault_bit = FAULT_BIT_ROTOR_SENSOR;
+        return COMM_STEP_FAILED;
+    }
+
+    out_drive->primitive = DRIVE_PRIM_CURRENT_DQ;
+    out_drive->phase_mask_abc = 0x7U;
+    out_drive->override_elec_angle = true;
+    out_drive->q_ref = 0.0f;
+
+    if (runner->stage == 0U)
+    {
+        float ramp = runner->stage_ticks < 1000U ? ((float)(runner->stage_ticks + 1U) * 0.001f)
+                                                 : 1.0f;
+        out_drive->d_ref = runner->test_current_a * ramp;
+        out_drive->elec_angle_q15 = 0U;
+        runner->stage_ticks++;
+        runner->progress_pct = (uint8_t)((runner->stage_ticks * 8U) / align_ticks);
+        if (runner->stage_ticks >= align_ticks)
+        {
+            runner->flux_phase_u32 = 0U;
+            runner->flux_phase_start_u32 = 0U;
+            runner->flux_elec_wraps = 0U;
+            runner->prev_raw_q15 = rotor_raw->angle_q15;
+            runner->angle_sum_q15 = 0;
+            runner->flux_vd_sum = 0.0f;
+            runner->flux_vq_sum = 0.0f;
+            runner->flux_id_sum = 0.0f;
+            runner->flux_iq_sum = 0.0f;
+            runner->sample_count = 0U;
+            runner->stage = 1U;
+            runner->stage_ticks = 0U;
+        }
+        return COMM_STEP_RUNNING;
+    }
+
+    if (runner->stage == 1U || runner->stage == 2U)
+    {
+        float f_start = (runner->stage == 1U) ? 0.0f : runner->flux_freq1_hz;
+        float f_target = (runner->stage == 1U) ? runner->flux_freq1_hz : runner->flux_freq2_hz;
+        float f_now = f_target;
+        if (runner->stage_ticks < ramp_ticks)
+        {
+            float frac = (float)runner->stage_ticks / (float)ramp_ticks;
+            f_now = f_start + (f_target - f_start) * frac;
+        }
+        uint32_t step_u32 = (uint32_t)(f_now * dt_s * 4294967296.0f + 0.5f);
+        uint32_t prev_phase = runner->flux_phase_u32;
+        runner->flux_phase_u32 += step_u32;
+        out_drive->d_ref = runner->test_current_a;
+        out_drive->elec_angle_q15 = (uint16_t)(runner->flux_phase_u32 >> 16U);
+
+        int16_t d_mech = (int16_t)(rotor_raw->angle_q15 - runner->prev_raw_q15);
+        runner->prev_raw_q15 = rotor_raw->angle_q15;
+
+        if (runner->stage_ticks >= ramp_ticks + settle_ticks)
+        {
+            if (runner->sample_count == 0U)
+            {
+                runner->flux_phase_start_u32 = prev_phase;
+                runner->flux_elec_wraps = 0U;
+            }
+            if (runner->flux_phase_u32 < prev_phase)
+            {
+                runner->flux_elec_wraps++;
+            }
+            runner->angle_sum_q15 += (int64_t)d_mech;
+            runner->flux_vd_sum += vd_v;
+            runner->flux_vq_sum += vq_v;
+            runner->flux_id_sum += id_a;
+            runner->flux_iq_sum += iq_a;
+            runner->sample_count++;
+        }
+
+        runner->stage_ticks++;
+        uint32_t base_pct = (runner->stage == 1U) ? 8U : 52U;
+        runner->progress_pct =
+            (uint8_t)(base_pct + (runner->stage_ticks * 44U) / run_stage_total);
+
+        if (runner->stage_ticks >= run_stage_total)
+        {
+            if (runner->sample_count < 1000U)
+            {
+                *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+                return COMM_STEP_FAILED;
+            }
+            float inv_n = 1.0f / (float)runner->sample_count;
+            float vd_m = runner->flux_vd_sum * inv_n;
+            float vq_m = runner->flux_vq_sum * inv_n;
+            float id_m = runner->flux_id_sum * inv_n;
+            float iq_m = runner->flux_iq_sum * inv_n;
+            int64_t abs_mech =
+                runner->angle_sum_q15 >= 0 ? runner->angle_sum_q15 : -runner->angle_sum_q15;
+            if (abs_mech < 4096)
+            {
+                *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+                return COMM_STEP_FAILED;
+            }
+            float elec_revs =
+                (float)runner->flux_elec_wraps +
+                ((float)runner->flux_phase_u32 - (float)runner->flux_phase_start_u32) *
+                    (1.0f / 4294967296.0f);
+            float mech_revs = (float)abs_mech / 65536.0f;
+            float pp_stage = elec_revs / mech_revs;
+            float f_actual = elec_revs / ((float)runner->sample_count * dt_s);
+            float v_max = (vbus_v > 1.0f ? vbus_v : 24.0f) * 0.5773502692f * 0.96f;
+            float v_mag = sqrtf(vd_m * vd_m + vq_m * vq_m);
+
+            if (runner->stage == 1U)
+            {
+                if (!isfinite(pp_stage) || pp_stage < 0.7f || pp_stage > 66.0f ||
+                    v_mag >= 0.90f * v_max)
+                {
+                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+                    return COMM_STEP_FAILED;
+                }
+                runner->flux_vd1 = vd_m;
+                runner->flux_vq1 = vq_m;
+                runner->flux_id1 = id_m;
+                runner->flux_iq1 = iq_m;
+                runner->flux_pp1 = pp_stage;
+                runner->flux_mech_sum1 = runner->angle_sum_q15;
+                runner->flux_elec_revs1 = elec_revs;
+                runner->flux_freq1_hz = f_actual;
+                if (v_mag > 0.55f * v_max)
+                {
+                    runner->flux_freq2_hz = 24.0f;
+                }
+                runner->angle_sum_q15 = 0;
+                runner->flux_elec_wraps = 0U;
+                runner->flux_vd_sum = 0.0f;
+                runner->flux_vq_sum = 0.0f;
+                runner->flux_id_sum = 0.0f;
+                runner->flux_iq_sum = 0.0f;
+                runner->sample_count = 0U;
+                runner->stage = 2U;
+                runner->stage_ticks = 0U;
+            }
+            else
+            {
+                bool same_dir = (runner->flux_mech_sum1 > 0 && runner->angle_sum_q15 > 0) ||
+                                (runner->flux_mech_sum1 < 0 && runner->angle_sum_q15 < 0);
+                float pp_tol = fmaxf(0.5f, 0.08f * runner->flux_pp1);
+                if (!same_dir || fabsf(pp_stage - runner->flux_pp1) > pp_tol ||
+                    v_mag >= 0.94f * v_max)
+                {
+                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+                    return COMM_STEP_FAILED;
+                }
+                int64_t abs_m1 = runner->flux_mech_sum1 >= 0 ? runner->flux_mech_sum1
+                                                             : -runner->flux_mech_sum1;
+                float pp_comb = (runner->flux_elec_revs1 + elec_revs) /
+                                ((float)(abs_m1 + abs_mech) / 65536.0f);
+                int32_t pp_int = round_i32(pp_comb);
+                if (pp_int < 1 || pp_int > 64 || fabsf(pp_comb - (float)pp_int) > 0.25f)
+                {
+                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+                    return COMM_STEP_FAILED;
+                }
+
+                float w1 = PLAT_TWO_PI * runner->flux_freq1_hz;
+                float w2 = PLAT_TWO_PI * f_actual;
+                float dw = w2 - w1;
+                if (dw < 10.0f)
+                {
+                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+                    return COMM_STEP_FAILED;
+                }
+                /* 补偿 1.5 拍 PWM/采样等效相位延迟，提升高阻电机两档差分磁链精度 */
+                float lag1 = 1.5f * dt_s * w1;
+                float lag2 = 1.5f * dt_s * w2;
+                float vd1_c = runner->flux_vd1 + lag1 * runner->flux_vq1;
+                float vq1_c = runner->flux_vq1 - lag1 * runner->flux_vd1;
+                float vd2_c = vd_m + lag2 * vq_m;
+                float vq2_c = vq_m - lag2 * vd_m;
+
+                float rs = runner->cfg_copy.electrical.rs_ohm;
+                float ld = runner->cfg_copy.electrical.ld_h;
+                float dvd = (vd2_c - vd1_c) - rs * (id_m - runner->flux_id1);
+                float dvq =
+                    (vq2_c - vq1_c) - rs * (iq_m - runner->flux_iq1) - ld * (w2 * id_m - w1 * runner->flux_id1);
+                float flux_wb = sqrtf(dvd * dvd + dvq * dvq) / dw;
+                if (!isfinite(flux_wb) || flux_wb < 0.0001f || flux_wb > 0.5f)
+                {
+                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+                    return COMM_STEP_FAILED;
+                }
+                runner->result.pole_pairs = (uint8_t)pp_int;
+                runner->result.flux_wb = flux_wb;
+                runner->result.has_flux = true;
+                runner->stage = 3U;
+                runner->stage_ticks = 0U;
+            }
+        }
+        return COMM_STEP_RUNNING;
+    }
+
+    /* Stage 3: 平滑减速停转后安全释放 */
+    float dec_frac = 1.0f - ((float)runner->stage_ticks / (float)decel_ticks);
+    float f_dec = runner->flux_freq2_hz * MathFast_Clamp(dec_frac, 0.0f, 1.0f);
+    uint32_t step_u32 = (uint32_t)(f_dec * dt_s * 4294967296.0f + 0.5f);
+    runner->flux_phase_u32 += step_u32;
+    out_drive->d_ref = runner->test_current_a * MathFast_Clamp(dec_frac, 0.0f, 1.0f);
+    out_drive->elec_angle_q15 = (uint16_t)(runner->flux_phase_u32 >> 16U);
+    runner->stage_ticks++;
+    runner->progress_pct = (uint8_t)(96U + (runner->stage_ticks * 4U) / decel_ticks);
+
+    if (runner->stage_ticks >= decel_ticks)
+    {
+        runner->completed_task = COMM_TASK_IDENTIFY_FLUX_PP;
         runner->active_task = COMM_TASK_NONE;
         runner->progress_pct = 100U;
         out_drive->primitive = DRIVE_PRIM_FREEWHEEL;
@@ -1517,7 +1769,10 @@ CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
                                                float ia_a,
                                                float ib_a,
                                                float ic_a,
+                                               float id_a,
                                                float iq_a,
+                                               float vd_v,
+                                               float vq_v,
                                                float vbus_v,
                                                const SensorRaw *rotor_raw,
                                                const SensorRaw *output_raw,
@@ -1534,6 +1789,11 @@ CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
     if (runner->active_task == COMM_TASK_IDENTIFY_RL)
     {
         return step_identify_rl(runner, dt_s, ia_a, out_drive, out_fault_bit);
+    }
+    if (runner->active_task == COMM_TASK_IDENTIFY_FLUX_PP)
+    {
+        return step_identify_flux_pp(
+            runner, dt_s, id_a, iq_a, vd_v, vq_v, vbus_v, rotor_raw, out_drive, out_fault_bit);
     }
     if (runner->active_task == COMM_TASK_IDENTIFY_LOAD)
     {

@@ -283,6 +283,27 @@ class TestCommissionCliOffline(unittest.TestCase):
         _, dob_after = self.client.read_param("load_dob_comp_gain")
         self.assertAlmostEqual(float(kp_after), 11.5, places=4)
         self.assertAlmostEqual(float(dob_after), 0.35, places=4)
+        self.assertEqual(res["profile"]["profile_kind"], "geared_joint")
+
+    def test_verify_motion_direct_drive_autoadapt(self) -> None:
+        """直驱电机 (G=1.0, 低惯量/低摩擦) 须自动切换 direct_drive 激励曲线并通过全套验收。"""
+        self.client.write_param("load_trans_ratio", 1.0)
+        self.client.write_param("load_inertia_eq", 0.000485)
+        self.client.write_param("load_coulomb_friction", 0.031)
+        self.client.write_param("load_viscous_damping", 0.0001)
+        res = cli.run_motion_verification(
+            self.client,
+            otg_step_rad=2.0,
+            dt_s=0.0,
+            clock=self.mock.clock,
+            sleep_fn=lambda _s: None,
+        )
+        self.assertTrue(res["passed"])
+        self.assertEqual(res["profile"]["profile_kind"], "direct_drive")
+        self.assertLess(res["profile"]["mit_sine_kp"], 10.0)
+        self.assertLess(res["profile"]["coll_trip_thr"], 0.03)
+        self.assertTrue(res["dob_rejection"]["passed"])
+        self.assertTrue(res["dob_collision"]["passed"])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # 5D 通用平台构建与产线标定 CLI 指南
 
-核对日期：2026-12-16。本页说明 `tools/` 下 5D 通用电机驱动平台的离线门禁、交叉构建及产线一键标定/验收 CLI 使用契约。架构细节见[5D 通用电机驱动平台架构设计](../architecture/motor_platform_v5.md)。
+核对日期：2026-12-17。本页说明 `tools/` 下 5D 通用电机驱动平台的离线门禁、交叉构建及产线一键标定/验收 CLI 使用契约。架构细节见[5D 通用电机驱动平台架构设计](../architecture/motor_platform_v5.md)。
 
 ## 工具清单
 
@@ -72,7 +72,7 @@ python tools/commission_cli.py scope `
   --pulse-torque-nm 2.8 --pulse-ms 25 --confirm-motion-safe `
   --out outputs/scope_20k.json --html outputs/scope_20k.html
 
-# 8. 高阶运动闭环全链路验收（OTG + MIT + 4 kHz DOB 抗扰 + 无传感碰撞/64B 黑匣子/清错恢复，自动还原参数）
+# 8. 高阶运动闭环全链路验收（按传动比与负载动力学自动适配减速关节/直驱电机，OTG + MIT + 4 kHz DOB 抗扰 + 无传感碰撞/64B 黑匣子/清错恢复，自动还原参数）
 python tools/commission_cli.py verify-motion `
   --dll <ControlCANFD.dll> --node 7 --clear-fault --confirm-motion-safe `
   --out outputs/verify_motion_node7.json
@@ -89,8 +89,9 @@ python tools/commission_cli.py ota `
 | --- | --- | --- |
 | `quick-angle` | `elec-zero -> rotor-lut` | 直驱单编轴快速角度标定 |
 | `dual-joint` | `id-rl -> elec-zero -> rotor-lut -> dual-output -> cogging` | 减速双编关节标准出厂标定 |
+| `direct-drive` | `id-rl -> id-flux -> elec-zero -> rotor-lut -> cogging -> id-load` | 未知直驱电机全自动出厂标定 |
 | `cogging-only` | `cogging` | 已完成角度标定的轴单独更新 512 点齿槽表 |
-| `full` | `id-rl -> elec-zero -> rotor-lut -> dual-output -> cogging -> id-load` | 完整电机 + 传感 + 齿槽 + 负载参数辨识 |
+| `full` | `id-rl -> id-flux -> elec-zero -> rotor-lut -> dual-output -> cogging -> id-load` | 完整电机 + 传感 + 齿槽 + 负载参数辨识 |
 
 也可通过 `--tasks id-rl,elec-zero,cogging` 自定义顺序，全部可用任务名与固件 `CommissioningTaskId` 一一对应：`id-rl (1)`、`id-flux (2)`、`id-load (3)`、`rotor-lut (4)`、`elec-zero (5)`、`dual-output (6)`、`set-zero (7)`、`self-test (8)`、`cogging (9)`。
 

@@ -167,6 +167,24 @@ typedef struct
     float load_acc_num; /* sum(tau_net * alpha) */
     float load_acc_den; /* sum(alpha^2) */
 
+    /* ID_FLUX_PP 专用状态（两档同步拖转测极对数与死区自抵消永磁磁链） */
+    uint32_t flux_phase_u32;
+    uint32_t flux_phase_start_u32;
+    uint32_t flux_elec_wraps;
+    float flux_freq1_hz;
+    float flux_freq2_hz;
+    float flux_elec_revs1;
+    float flux_vd_sum;
+    float flux_vq_sum;
+    float flux_id_sum;
+    float flux_iq_sum;
+    float flux_vd1;
+    float flux_vq1;
+    float flux_id1;
+    float flux_iq1;
+    float flux_pp1;
+    int64_t flux_mech_sum1;
+
     /* 齿槽标定极点配置增益（启动时算一次，避免 20 kHz ISR 内调用 sqrtf） */
     float cog_kp_i;
     float cog_kd_i;
@@ -204,7 +222,10 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
  * @param ia_a A 相电流（A）。
  * @param ib_a B 相电流（A）。
  * @param ic_a C 相电流（A）。
+ * @param id_a d 轴电流（A）。
  * @param iq_a q 轴电流（A）。
+ * @param vd_v d 轴施加电压（V）。
+ * @param vq_v q 轴施加电压（V）。
  * @param vbus_v 母线电压（V）。
  * @param rotor_raw 转子传感器原码。
  * @param output_raw 输出传感器原码。
@@ -218,7 +239,10 @@ CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
                                                float ia_a,
                                                float ib_a,
                                                float ic_a,
+                                               float id_a,
                                                float iq_a,
+                                               float vd_v,
+                                               float vq_v,
                                                float vbus_v,
                                                const SensorRaw *rotor_raw,
                                                const SensorRaw *output_raw,

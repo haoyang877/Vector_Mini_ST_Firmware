@@ -6,6 +6,12 @@
 #include <stddef.h>
 #include <string.h>
 
+#if defined(__clang__)
+#define SENSOR_COLD __attribute__((noinline, minsize))
+#else
+#define SENSOR_COLD
+#endif
+
 /* 通用 SPI 绝对编码器默认描述（示例：16-bit 高 14 位有效，支持替换任意芯片表） */
 static const SpiAbsChipProfile s_default_spi_profile = {
     .tx_bytes = {0x83U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U},
@@ -138,7 +144,7 @@ static int32_t lut_interp_i16(const int16_t *lut, uint32_t lut_n, uint16_t angle
     return c0 + (((c1 - c0) * (int32_t)frac) >> 16U);
 }
 
-static bool compute_linear_hall_angle(const SensorCalibView *calib,
+static SENSOR_COLD bool compute_linear_hall_angle(const SensorCalibView *calib,
                                       uint16_t sin_raw,
                                       uint16_t cos_raw,
                                       float *out_angle_rad)
@@ -198,7 +204,7 @@ float SensorFusion_EvalCoggingCurrentA(const SensorCalibView *calib,
     return ((float)ma * 0.001f) * comp_gain;
 }
 
-void SensorFusion_Init(SensorFusionContext *ctx,
+SENSOR_COLD void SensorFusion_Init(SensorFusionContext *ctx,
                        SensorFusionMode mode,
                        SensorKind rotor_kind,
                        SensorKind output_kind,
@@ -302,18 +308,22 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
     }
 
     uint16_t health = 0U;
-    if (rotor_raw.valid)
+    if (ctx->mode != FUSION_MODE_SENSORLESS)
     {
-        ctx->rotor_err_streak = 0U;
-        health |= SENSOR_HEALTH_ROTOR_ONLINE;
-    }
-    else
-    {
-        ctx->rotor_err_streak++;
+        if (rotor_raw.valid)
+        {
+            ctx->rotor_err_streak = 0U;
+            health |= SENSOR_HEALTH_ROTOR_ONLINE;
+        }
+        else
+        {
+            ctx->rotor_err_streak++;
+        }
     }
 
     /* 主传感连续追踪、XIP LUT 线性化与二阶 PLL 测速 */
-    if (rotor_raw.valid && ctx->rotor_kind != SENSOR_KIND_FLUX_OBSERVER)
+    if (ctx->mode != FUSION_MODE_SENSORLESS && rotor_raw.valid &&
+        ctx->rotor_kind != SENSOR_KIND_FLUX_OBSERVER)
     {
         uint16_t directed_q15 =
             ctx->calib.direction < 0 ? (uint16_t)(0U - rotor_raw.angle_q15) : rotor_raw.angle_q15;
@@ -357,10 +367,13 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
              observer_valid)
     {
         /* 纯无感或主编掉线降级到磁链观测器 */
+        float obs_rotor_vel = observer_elec_vel_rad_s / (float)ctx->pole_pairs;
+        ctx->pll_vel_rad_s = obs_rotor_vel;
+        ctx->pll_pos_rad += obs_rotor_vel * dt_s;
         out_fb->elec_angle_q15 = (uint16_t)(MathFast_Wrap2Pi(observer_elec_rad) * PLAT_RAD_TO_Q15);
         out_fb->elec_vel_rad_s = observer_elec_vel_rad_s;
-        out_fb->rotor_vel_rad_s = observer_elec_vel_rad_s / (float)ctx->pole_pairs;
-        out_fb->rotor_pos_rad = (float)ctx->rotor_accum_q15 * PLAT_Q15_TO_RAD;
+        out_fb->rotor_vel_rad_s = obs_rotor_vel;
+        out_fb->rotor_pos_rad = ctx->pll_pos_rad;
         out_fb->active_source = SENSOR_KIND_FLUX_OBSERVER;
         health |= SENSOR_HEALTH_ROTOR_ONLINE;
         if (ctx->mode == FUSION_MODE_HYBRID_FALLBACK)
@@ -373,7 +386,7 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
     float dir_inv_g =
         (float)ctx->calib.output_direction *
         (ctx->inv_gear_ratio > 0.0f ? ctx->inv_gear_ratio : (1.0f / ctx->gear_ratio));
-    if (ctx->multiturn_locked)
+    if (ctx->multiturn_locked && out_fb->active_source != SENSOR_KIND_FLUX_OBSERVER)
     {
         float delta_rotor_rad =
             (float)(int32_t)(ctx->rotor_accum_q15 - ctx->joint_anchor_rotor_q15) * PLAT_Q15_TO_RAD;
@@ -394,7 +407,7 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
     out_fb->health_flags = health;
 }
 
-void SensorFusion_StepOuter(SensorFusionContext *ctx,
+SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
                             uint8_t axis,
                             float dt_s,
                             AxisFeedback *inout_fb)
@@ -456,7 +469,7 @@ void SensorFusion_StepOuter(SensorFusionContext *ctx,
     }
 }
 
-void SensorFusion_ReadLastRaw(const SensorFusionContext *ctx,
+SENSOR_COLD void SensorFusion_ReadLastRaw(const SensorFusionContext *ctx,
                               SensorRaw *out_rotor,
                               SensorRaw *out_output)
 {

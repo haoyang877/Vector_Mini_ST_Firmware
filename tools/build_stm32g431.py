@@ -94,11 +94,13 @@ LOADER_DESC_SOURCE = "shared/targets/vector_mini_st_g431_app_descriptor.c"
 STARTUP_ASM = "vendor/stm32g4/cmsis/startup_stm32g431xx.s"
 
 HOT_O2_STEMS = {
+    "axis_runtime",
     "drive_foc",
     "math_fast",
     "safety_guard",
     "sensor_fusion",
     "board_mini_g431_v1",
+    "mcu_stm32g431",
 }
 
 
@@ -178,6 +180,13 @@ def parse_map_metrics(map_text: str, bin_path: pathlib.Path) -> dict[str, Any]:
         metrics["total_rw_bytes"] = int(m_rw.group(1))
     if m_rom:
         metrics["total_rom_bytes"] = int(m_rom.group(1))
+
+    m_ccm = re.search(
+        r"Execution Region ER_CCM\s+\((?:Exec )?Base:\s*0x[0-9a-fA-F]+,\s*Size:\s*(0x[0-9a-fA-F]+)",
+        map_text,
+    )
+    if m_ccm:
+        metrics["er_ccm_bytes"] = int(m_ccm.group(1), 16)
 
     m_zi = re.search(
         r"Execution Region ZI_IRAM1\s+\((?:Exec )?Base:\s*(0x[0-9a-fA-F]+),\s*Size:\s*(0x[0-9a-fA-F]+)",
@@ -383,7 +392,7 @@ def main() -> None:
         print(
             f"[{name:10s}] .bin={m['bin_bytes']:5d} B | "
             f"ROM={m.get('total_rom_bytes', 0):5d} B | "
-            f"RW+ZI={m.get('total_rw_bytes', 0):5d} B | "
+            f"ER_CCM={m.get('er_ccm_bytes', 0):4d} B | "
             f"SRAM_TOT={m.get('total_sram_used_bytes', 0):5d} B | "
             f"MaxStack={m.get('max_stack_bytes', -1):4d} B"
         )

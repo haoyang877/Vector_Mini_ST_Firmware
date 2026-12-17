@@ -377,9 +377,11 @@ def gate_stm32g431_full_link() -> dict | None:
     for name, m in report["targets"].items():
         if m["bin_bytes"] > 48000:
             raise AssertionError(f"G431 {name} .bin exceeded 48 KiB budget: {m['bin_bytes']} B")
-        if m.get("total_sram_used_bytes", 99999) > 24576:
+        if m.get("er_ccm_bytes", 0) == 0 or m["er_ccm_bytes"] > 10208:
+            raise AssertionError(f"G431 {name} ER_CCM out of budget: {m.get('er_ccm_bytes')} B")
+        if m.get("total_sram_used_bytes", 99999) > 22528:
             raise AssertionError(
-                f"G431 {name} total SRAM exceeded 24 KiB safety budget: "
+                f"G431 {name} total SRAM exceeded 22 KiB SRAM1+SRAM2 ceiling: "
                 f"{m.get('total_sram_used_bytes')} B"
             )
         if m.get("max_stack_bytes", 99999) > 2048:
@@ -388,6 +390,7 @@ def gate_stm32g431_full_link() -> dict | None:
             )
         print(
             f"  [STM32G431 {name:10s}] .bin={m['bin_bytes']:5d} B | "
+            f"ER_CCM={m['er_ccm_bytes']:4d} B | "
             f"SRAM={m['total_sram_used_bytes']:5d} B | "
             f"MaxStack={m.get('max_stack_bytes', -1):4d} B | "
             f"SHA256={m['bin_sha256'][:12]}"

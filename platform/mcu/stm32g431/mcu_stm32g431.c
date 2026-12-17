@@ -16,7 +16,11 @@
  * - Flash 编程严格执行 8 字节双字写入、关/复位/恢复数据缓存与关相硬拦截，绝不触碰 0x0801F800。
  */
 
+#if defined(__clang__)
+#define G431_COLD __attribute__((noinline, minsize))
+#else
 #define G431_COLD __attribute__((noinline))
+#endif
 
 #define G431_CAN_RX_RING_SIZE 16U
 #define G431_FLASH_WAIT_POLLS 1000000U
@@ -463,7 +467,7 @@ void Mcu_MemoryBarrier(void)
     __DMB();
 }
 
-void Mcu_WatchdogKick(void)
+G431_COLD void Mcu_WatchdogKick(void)
 {
     /* 调试器断开可能清除 DEMCR.TRCENA，主循环零开销自恢复 DWT 周期计数 */
     if ((CoreDebug->DEMCR & CoreDebug_DEMCR_TRCENA_Msk) == 0U ||
@@ -799,7 +803,7 @@ G431_COLD PlatformStatus Mcu_CanConfigure(uint8_t bus, uint32_t nominal_bps, uin
     return PLAT_OK;
 }
 
-bool Mcu_CanPopRx(uint8_t bus, CanFrame *out_frame)
+G431_COLD bool Mcu_CanPopRx(uint8_t bus, CanFrame *out_frame)
 {
     if (bus != 0U || out_frame == NULL || s_can_rx_tail == s_can_rx_head)
     {
@@ -812,7 +816,7 @@ bool Mcu_CanPopRx(uint8_t bus, CanFrame *out_frame)
     return true;
 }
 
-bool Mcu_CanPushTx(uint8_t bus, const CanFrame *frame)
+G431_COLD bool Mcu_CanPushTx(uint8_t bus, const CanFrame *frame)
 {
     if (bus != 0U || frame == NULL || !s_can_started || frame->dlc > 64U)
     {
@@ -853,7 +857,7 @@ bool Mcu_CanPushTx(uint8_t bus, const CanFrame *frame)
     return true;
 }
 
-void Mcu_CanPollRecovery(uint8_t bus)
+G431_COLD void Mcu_CanPollRecovery(uint8_t bus)
 {
     if (bus != 0U || !s_can_started)
     {
@@ -1080,7 +1084,7 @@ void McuG4_OnSysTick(void)
     ++s_time_ms;
 }
 
-void McuG4_OnCanRxIrq(void)
+G431_COLD void McuG4_OnCanRxIrq(void)
 {
     uint32_t pending = FDCAN1->IR & FDCAN1->IE;
     FDCAN1->IR = pending;

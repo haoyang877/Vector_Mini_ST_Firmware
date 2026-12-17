@@ -20,6 +20,12 @@
 #define CFG_ENABLE_LOAD_DOB 1
 #endif
 
+#if defined(__clang__)
+#define AXIS_COLD __attribute__((noinline, minsize))
+#else
+#define AXIS_COLD
+#endif
+
 static uint16_t record_cycle_stat(uint32_t elapsed, uint16_t *last, uint32_t *avg_q4, uint16_t *max_cyc)
 {
     uint16_t cyc = (elapsed > 65535U) ? 65535U : (uint16_t)elapsed;
@@ -69,7 +75,7 @@ static uint16_t saturate_u16(float value)
     return (uint16_t)value;
 }
 
-static void step_scope_fast(AxisRuntime *axis,
+static AXIS_COLD void step_scope_fast(AxisRuntime *axis,
                             float iq_ref_a,
                             const FocStepOutput *foc_out,
                             float iq_cog_ff_a,
@@ -128,7 +134,7 @@ static void step_scope_fast(AxisRuntime *axis,
     }
 }
 
-static FaultFreezeFrame build_freeze_frame(const AxisRuntime *axis,
+static AXIS_COLD FaultFreezeFrame build_freeze_frame(const AxisRuntime *axis,
                                            const BoardElectricalSample *elec,
                                            const AxisFeedback *fb,
                                            const FocStepOutput *foc_out,
@@ -162,7 +168,7 @@ static FaultFreezeFrame build_freeze_frame(const AxisRuntime *axis,
     return frame;
 }
 
-static void sync_safety_and_filters(AxisRuntime *axis)
+static AXIS_COLD void sync_safety_and_filters(AxisRuntime *axis)
 {
     SafetyLimits lim;
     lim.max_phase_current_a =
@@ -180,7 +186,8 @@ static void sync_safety_and_filters(AxisRuntime *axis)
     lim.comm_timeout_action = (CommTimeoutAction)axis->param_store.ram.comm_timeout_action;
     axis->safety.limits = lim;
 
-    /* 同步广义传动比、方向及测速 PLL 到传感器融合层 */
+    /* 同步广义传动比、方向、传感融合模式及测速 PLL 到传感器融合层 */
+    axis->fusion.mode = (SensorFusionMode)axis->param_store.ram.sensor_fusion_mode;
     axis->fusion.pole_pairs = axis->active_cfg.electrical.pole_pairs;
     axis->fusion.gear_ratio = axis->active_load.transmission.trans_ratio_rad_per_unit;
     axis->fusion.inv_gear_ratio =
@@ -214,7 +221,7 @@ static void publish_fast_cmd(AxisRuntime *axis, const FastCommandSnap *cmd)
     axis->fast_cmd_idx = next_idx;
 }
 
-static void transition_state(AxisRuntime *axis, AxisState next_state, const AxisFeedback *fb)
+static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, const AxisFeedback *fb)
 {
     if (axis->state == next_state)
     {
@@ -261,10 +268,34 @@ static void transition_state(AxisRuntime *axis, AxisState next_state, const Axis
 #if CFG_ENABLE_LOAD_DOB
         LoadDob_Reset(&axis->load_dob, fb->joint_vel_rad_s);
 #endif
+        if (axis->fusion.mode == FUSION_MODE_SENSORLESS ||
+            axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK)
+        {
+            float s0 = 0.0f;
+            float c0 = 1.0f;
+            uint16_t init_q15 =
+                (axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK) ? fb->elec_angle_q15 : 0U;
+            MathFast_SinCosQ15(init_q15, &s0, &c0);
+            float psi = axis->active_cfg.electrical.flux_wb;
+            axis->foc.observer_psi_alpha_wb = psi * c0;
+            axis->foc.observer_psi_beta_wb = psi * s0;
+            axis->foc.observer_elec_rad = (float)init_q15 * PLAT_Q15_TO_RAD;
+            axis->foc.observer_elec_vel_rad_s =
+                (axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK) ? fb->elec_vel_rad_s : 0.0f;
+            axis->foc.observer_valid = true;
+            axis->sensorless_open_loop = (axis->fusion.mode == FUSION_MODE_SENSORLESS);
+            axis->sensorless_align_ticks = 0U;
+            axis->sensorless_open_elec_rad = 0.0f;
+            axis->sensorless_open_elec_vel = 0.0f;
+        }
+        else
+        {
+            axis->sensorless_open_loop = false;
+        }
     }
 }
 
-PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
+AXIS_COLD PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
 {
     if (axis == NULL || opt == NULL || opt->pwm_freq_hz == 0U || opt->outer_freq_hz == 0U ||
         (opt->pwm_freq_hz % opt->outer_freq_hz) != 0U)
@@ -307,12 +338,15 @@ PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
     axis->staged_cfg = axis->active_cfg;
     axis->staged_load = axis->active_load;
 
+    if (!axis->param_store.loaded_from_flash && axis->param_store.ram.sensor_fusion_mode == 0U)
+    {
+        axis->param_store.ram.sensor_fusion_mode = (uint32_t)opt->default_fusion_mode;
+    }
+
     Board_ResetOffsets(&axis->offsets);
     DriveFoc_Reset(&axis->foc);
     SensorFusion_Init(&axis->fusion,
-                      (SensorFusionMode)axis->param_store.ram.sensor_fusion_mode != 0U
-                          ? (SensorFusionMode)axis->param_store.ram.sensor_fusion_mode
-                          : opt->default_fusion_mode,
+                      (SensorFusionMode)axis->param_store.ram.sensor_fusion_mode,
                       opt->rotor_sensor,
                       opt->output_sensor,
                       axis->active_cfg.electrical.pole_pairs,
@@ -398,6 +432,7 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
         SensorRaw rotor_raw;
         SensorRaw output_raw;
         SensorFusion_ReadLastRaw(&axis->fusion, &rotor_raw, &output_raw);
+        const FastStatusSnap *prev_fast = &axis->fast_status_buf[axis->fast_status_idx];
         CommissioningDriveRequest req;
         memset(&req, 0, sizeof(req));
         CommissioningStepStatus step_st = Commissioning_StepFast(&axis->commissioning,
@@ -405,7 +440,10 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
                                                                  elec.ia_a,
                                                                  elec.ib_a,
                                                                  elec.ic_a,
+                                                                 prev_fast->id_a,
                                                                  axis->foc.iq_filtered_a,
+                                                                 prev_fast->vd_v,
+                                                                 prev_fast->vq_v,
                                                                  elec.vbus_v,
                                                                  &rotor_raw,
                                                                  &output_raw,
@@ -421,6 +459,7 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
             cmd.d_ref = req.d_ref;
             cmd.q_ref = req.q_ref;
             cmd.current_limit_a = axis->active_cfg.limits.current_limit_a;
+            cmd.reset_integrators = false;
         }
         else
         {
@@ -503,7 +542,7 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
                       &cmd,
                       &elec,
                       fb.elec_angle_q15,
-                      fb.elec_vel_rad_s,
+                      cmd.override_elec_angle ? 0.0f : fb.elec_vel_rad_s,
                       axis->fast_dt_s,
                       &foc_out);
 
@@ -805,25 +844,93 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
     if (axis->state == AXIS_STATE_RUN)
     {
         float eff_limit_a = axis->active_cfg.limits.current_limit_a * derate_ratio;
-        float iq_ref_a = MotionCtrl_StepOuter(&axis->motion,
-                                              &axis->load_filters,
-                                              &axis->active_cfg,
-                                              &axis->active_load,
-                                              &axis->active_target,
-                                              &fb,
-                                              dob_comp_effort,
-                                              axis->outer_dt_s,
-                                              eff_limit_a);
-
         FastCommandSnap run_cmd;
         memset(&run_cmd, 0, sizeof(run_cmd));
         run_cmd.primitive = DRIVE_PRIM_CURRENT_DQ;
         run_cmd.phase_mask_abc = 0x7U;
-        run_cmd.d_ref = 0.0f;
-        run_cmd.q_ref = iq_ref_a;
         run_cmd.current_limit_a = eff_limit_a;
         run_cmd.run_observer = (axis->fusion.mode == FUSION_MODE_SENSORLESS ||
                                 axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK);
+
+        if (axis->fusion.mode == FUSION_MODE_SENSORLESS && axis->sensorless_open_loop)
+        {
+            float target_hint = 1.0f;
+            if (axis->active_mode == CTRL_MODE_SPEED)
+            {
+                target_hint = axis->active_target.payload.speed.speed_rad_s;
+            }
+            else if (axis->active_mode == CTRL_MODE_TORQUE)
+            {
+                target_hint = axis->active_target.payload.torque.torque_nm;
+            }
+            else if (axis->active_mode == CTRL_MODE_POSITION_OTG)
+            {
+                target_hint = axis->active_target.payload.position.pos_rad - fb.joint_pos_rad;
+            }
+            else if (axis->active_mode == CTRL_MODE_MIT_IMPEDANCE)
+            {
+                target_hint = axis->active_target.payload.mit.vel_rad_s;
+            }
+            float dir_sign = (target_hint < 0.0f ? -1.0f : 1.0f) *
+                             (float)axis->active_load.transmission.output_direction;
+            float pp_f = (float)axis->active_cfg.electrical.pole_pairs;
+            float w_handoff_elec =
+                fminf(axis->active_cfg.tuning.sensorless_handoff_speed_rad_s * pp_f, 120.0f);
+            float i_open = fminf(axis->active_cfg.tuning.sensorless_open_current_a, eff_limit_a);
+
+            if (axis->sensorless_align_ticks < 400U)
+            {
+                axis->sensorless_align_ticks++;
+                run_cmd.d_ref = i_open * ((float)axis->sensorless_align_ticks / 400.0f);
+            }
+            else
+            {
+                if (axis->sensorless_align_ticks < 60000U)
+                {
+                    axis->sensorless_align_ticks++;
+                }
+                float target_w = dir_sign * w_handoff_elec;
+                float step_w = 400.0f * axis->outer_dt_s;
+                if (axis->sensorless_open_elec_vel < target_w)
+                {
+                    axis->sensorless_open_elec_vel =
+                        fminf(axis->sensorless_open_elec_vel + step_w, target_w);
+                }
+                else
+                {
+                    axis->sensorless_open_elec_vel =
+                        fmaxf(axis->sensorless_open_elec_vel - step_w, target_w);
+                }
+                axis->sensorless_open_elec_rad = MathFast_Wrap2Pi(
+                    axis->sensorless_open_elec_rad + axis->sensorless_open_elec_vel * axis->outer_dt_s);
+                run_cmd.d_ref = i_open;
+                if (axis->sensorless_align_ticks >= 900U &&
+                    fabsf(axis->sensorless_open_elec_vel) >= 0.99f * w_handoff_elec &&
+                    fabsf(axis->foc.observer_elec_vel_rad_s) >= 0.60f * w_handoff_elec)
+                {
+                    axis->sensorless_open_loop = false;
+                    MotionCtrl_Reset(&axis->motion, fb.joint_pos_rad, fb.joint_vel_rad_s);
+                }
+            }
+            run_cmd.override_elec_angle = true;
+            run_cmd.elec_angle_q15 =
+                (uint16_t)(MathFast_Wrap2Pi(axis->sensorless_open_elec_rad) * PLAT_RAD_TO_Q15);
+            run_cmd.q_ref = 0.0f;
+        }
+        else
+        {
+            float iq_ref_a = MotionCtrl_StepOuter(&axis->motion,
+                                                  &axis->load_filters,
+                                                  &axis->active_cfg,
+                                                  &axis->active_load,
+                                                  &axis->active_target,
+                                                  &fb,
+                                                  dob_comp_effort,
+                                                  axis->outer_dt_s,
+                                                  eff_limit_a);
+            run_cmd.d_ref = 0.0f;
+            run_cmd.q_ref = iq_ref_a;
+        }
         publish_fast_cmd(axis, &run_cmd);
     }
     else if (axis->state == AXIS_STATE_CALIBRATE)
@@ -881,7 +988,7 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
 }
 
 #if CFG_ENABLE_COMMISSIONING
-static void copy_bytes_fwd(uint8_t *dst, const void *src, size_t n)
+static AXIS_COLD void copy_bytes_fwd(uint8_t *dst, const void *src, size_t n)
 {
     if (n == 0U || src == NULL)
     {
@@ -895,7 +1002,7 @@ static void copy_bytes_fwd(uint8_t *dst, const void *src, size_t n)
 }
 
 /* 合并已有 Page A 字段与新标定结果，在 ServiceScratch 原地拼装 0 额外 RAM 并写入 Flash */
-static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResult *res)
+static AXIS_COLD bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResult *res)
 {
     if (axis == NULL || res == NULL)
     {
@@ -1032,14 +1139,14 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
 }
 #endif
 
-static void write_f32_param(AxisRuntime *axis, uint16_t param_id, float value)
+static AXIS_COLD void write_f32_param(AxisRuntime *axis, uint16_t param_id, float value)
 {
     uint32_t bits = 0U;
     memcpy(&bits, &value, 4U);
     (void)Axis_WriteParam(axis, param_id, PARAM_TYPE_F32, bits);
 }
 
-void Axis_ServicePoll(AxisRuntime *axis)
+AXIS_COLD void Axis_ServicePoll(AxisRuntime *axis)
 {
     Mcu_WatchdogKick();
 
@@ -1057,6 +1164,11 @@ void Axis_ServicePoll(AxisRuntime *axis)
                 write_f32_param(axis, 0x0202U, res->rs_ohm);
                 write_f32_param(axis, 0x0203U, res->ld_h);
                 write_f32_param(axis, 0x0204U, res->lq_h);
+            }
+            if (res->has_flux)
+            {
+                (void)Axis_WriteParam(axis, 0x0201U, PARAM_TYPE_U32, (uint32_t)res->pole_pairs);
+                write_f32_param(axis, 0x0205U, res->flux_wb);
             }
             if (res->has_load_id)
             {
@@ -1089,7 +1201,7 @@ void Axis_ServicePoll(AxisRuntime *axis)
     }
 }
 
-bool Axis_PostCommand(AxisRuntime *axis, const AxisCommand *cmd)
+AXIS_COLD bool Axis_PostCommand(AxisRuntime *axis, const AxisCommand *cmd)
 {
     if (axis == NULL || cmd == NULL)
     {
@@ -1103,7 +1215,7 @@ bool Axis_PostCommand(AxisRuntime *axis, const AxisCommand *cmd)
     return true;
 }
 
-void Axis_ReadTelemetry(const AxisRuntime *axis, AxisTelemetry *out)
+AXIS_COLD void Axis_ReadTelemetry(const AxisRuntime *axis, AxisTelemetry *out)
 {
     if (axis == NULL || out == NULL)
     {
@@ -1112,12 +1224,12 @@ void Axis_ReadTelemetry(const AxisRuntime *axis, AxisTelemetry *out)
     *out = axis->telemetry_buf[axis->telemetry_idx];
 }
 
-bool Axis_ReadFreezeFrame(const AxisRuntime *axis, FaultFreezeFrame *out)
+AXIS_COLD bool Axis_ReadFreezeFrame(const AxisRuntime *axis, FaultFreezeFrame *out)
 {
     return axis != NULL && Safety_ReadFreezeFrame(&axis->safety, out);
 }
 
-void Axis_ReadDiagnostics(AxisRuntime *axis, bool reset_peaks, AxisDiagnostics *out)
+AXIS_COLD void Axis_ReadDiagnostics(AxisRuntime *axis, bool reset_peaks, AxisDiagnostics *out)
 {
     if (axis == NULL || out == NULL)
     {
@@ -1145,7 +1257,7 @@ void Axis_ReadDiagnostics(AxisRuntime *axis, bool reset_peaks, AxisDiagnostics *
     Mcu_CriticalExit(primask);
 }
 
-static void fill_scope_status(const AxisRuntime *axis, AxisScopeStatus *out)
+static AXIS_COLD void fill_scope_status(const AxisRuntime *axis, AxisScopeStatus *out)
 {
     if (out == NULL)
     {
@@ -1161,7 +1273,7 @@ static void fill_scope_status(const AxisRuntime *axis, AxisScopeStatus *out)
     out->sample_rate_hz = (uint16_t)(fast_hz / decim);
 }
 
-PlatformStatus Axis_ScopeArm(AxisRuntime *axis,
+AXIS_COLD PlatformStatus Axis_ScopeArm(AxisRuntime *axis,
                              uint8_t trigger_mode,
                              uint16_t decim,
                              uint16_t count,
@@ -1205,7 +1317,7 @@ PlatformStatus Axis_ScopeArm(AxisRuntime *axis,
     return PLAT_OK;
 }
 
-PlatformStatus Axis_ScopeRead(const AxisRuntime *axis,
+AXIS_COLD PlatformStatus Axis_ScopeRead(const AxisRuntime *axis,
                               uint16_t start_idx,
                               uint8_t max_count,
                               ScopeSample *out_samples,
@@ -1241,7 +1353,7 @@ PlatformStatus Axis_ScopeRead(const AxisRuntime *axis,
     return PLAT_OK;
 }
 
-bool Axis_IsSafeForFlash(const AxisRuntime *axis)
+AXIS_COLD bool Axis_IsSafeForFlash(const AxisRuntime *axis)
 {
     if (axis == NULL)
     {
@@ -1253,7 +1365,7 @@ bool Axis_IsSafeForFlash(const AxisRuntime *axis)
            st.pwm_actually_off;
 }
 
-PlatformStatus Axis_ReadParam(const AxisRuntime *axis,
+AXIS_COLD PlatformStatus Axis_ReadParam(const AxisRuntime *axis,
                               uint16_t param_id,
                               ParamType *out_type,
                               uint32_t *out_raw_bits)
@@ -1262,7 +1374,7 @@ PlatformStatus Axis_ReadParam(const AxisRuntime *axis,
                         : PLAT_ERR_INVALID_ARG;
 }
 
-PlatformStatus
+AXIS_COLD PlatformStatus
 Axis_WriteParam(AxisRuntime *axis, uint16_t param_id, ParamType type, uint32_t raw_bits)
 {
     if (axis == NULL)
@@ -1291,7 +1403,7 @@ Axis_WriteParam(AxisRuntime *axis, uint16_t param_id, ParamType type, uint32_t r
     return PLAT_OK;
 }
 
-PlatformStatus Axis_SaveUserParams(AxisRuntime *axis)
+AXIS_COLD PlatformStatus Axis_SaveUserParams(AxisRuntime *axis)
 {
     if (axis == NULL)
     {
@@ -1304,7 +1416,7 @@ PlatformStatus Axis_SaveUserParams(AxisRuntime *axis)
     return ParamStore_SaveUser(&axis->param_store, axis->axis_index);
 }
 
-PlatformStatus Axis_RestoreUserDefaults(AxisRuntime *axis)
+AXIS_COLD PlatformStatus Axis_RestoreUserDefaults(AxisRuntime *axis)
 {
     if (axis == NULL)
     {

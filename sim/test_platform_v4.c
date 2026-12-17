@@ -1139,6 +1139,170 @@ static void test_12_foc_voltage_circle_anti_windup_recovery(void)
     puts("[PASS] Test 12: FOC Voltage-Circle Anti-Windup Recovery under High Back-EMF Saturation");
 }
 
+static void test_13_auto_identify_flux_and_pole_pairs(void)
+{
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    /* 模拟完全未知的高极对数直驱电机 (HT8115-4 同级参数 + 反向磁编 + 随机电角零位 + 真实库仑摩擦) */
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 21U;
+    p->rs_ohm = 1.95f;
+    p->ls_h = 0.00073f;
+    p->flux_wb = 0.0175f;
+    p->inertia_kg_m2 = 0.00050f;
+    p->damping_nm_s_per_rad = 0.0003f;
+    p->coulomb_friction_nm = 0.030f;
+    p->elec_zero_offset_q15 = 31234U;
+    p->rotor_invert_dir = true;
+    p->vbus_v = 27.0f;
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    /* 启动时故意保持完全错误的默认 pp=7, Rs=0.50, flux=0.005 */
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    /* 1. 先辨识 Rs / L */
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_START_COMMISSIONING;
+    cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_IDENTIFY_RL;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 16000U);
+    AxisTelemetry tel;
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
+
+    /* 2. 再一键辨识极对数 pp 与永磁磁链 flux */
+    cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_IDENTIFY_FLUX_PP;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 75000U); /* 3.75 s > 3.60 s */
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
+
+    const CommissioningResult *res = Commissioning_GetResult(&axis.commissioning);
+    assert(res->has_flux);
+    printf("  Auto-ID Flux/PP: Rs=%.4f L=%.6f | v1=(%.3f,%.3f) i1=(%.3f,%.3f) | "
+           "pp=%u (true 21), flux=%.6f Wb (true 0.017500, err=%.2f%%)\n",
+           axis.active_cfg.electrical.rs_ohm,
+           axis.active_cfg.electrical.ld_h,
+           axis.commissioning.flux_vd1,
+           axis.commissioning.flux_vq1,
+           axis.commissioning.flux_id1,
+           axis.commissioning.flux_iq1,
+           res->pole_pairs,
+           res->flux_wb,
+           fabsf(res->flux_wb - 0.0175f) / 0.0175f * 100.0f);
+    assert(res->pole_pairs == 21U);
+    assert(fabsf(res->flux_wb - 0.0175f) / 0.0175f < 0.03f);
+
+    /* 验证已自动写入 Page B (0x0201 / 0x0205) 并重算 Kt */
+    ParamType pt;
+    uint32_t raw;
+    assert(Axis_ReadParam(&axis, 0x0201U, &pt, &raw) == PLAT_OK && raw == 21U);
+    assert(Axis_ReadParam(&axis, 0x0205U, &pt, &raw) == PLAT_OK);
+    assert(fabsf(bits_to_f32(raw) - res->flux_wb) < 1e-6f);
+    assert(fabsf(axis.active_cfg.electrical.torque_constant_nm_per_a - 1.5f * 21.0f * res->flux_wb) <
+           1e-4f);
+    puts("[PASS] Test 13: Auto-ID Pole-Pairs (pp=21) & PM Flux Linkage (2-speed deadtime cancel)");
+}
+
+static void test_14_sensorless_startup_and_hybrid_fallback(void)
+{
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 21U;
+    p->rs_ohm = 1.95f;
+    p->ls_h = 0.00073f;
+    p->flux_wb = 0.0175f;
+    p->inertia_kg_m2 = 0.00050f;
+    p->damping_nm_s_per_rad = 0.0003f;
+    p->coulomb_friction_nm = 0.025f;
+    p->rotor_angle_rad = 1.23f; /* 非零随机初始转子角 */
+    p->vbus_v = 27.0f;
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0201U, PARAM_TYPE_U32, 21U) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0202U, PARAM_TYPE_F32, f32_to_bits(1.95f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0203U, PARAM_TYPE_F32, f32_to_bits(0.00073f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0204U, PARAM_TYPE_F32, f32_to_bits(0.00073f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0205U, PARAM_TYPE_F32, f32_to_bits(0.0175f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0406U, PARAM_TYPE_F32, f32_to_bits(0.03f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0407U, PARAM_TYPE_F32, f32_to_bits(0.30f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0507U, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+
+    /* Part A: 在线切入纯无感模式 (0x0301=2)，零速 I/F 起动并无扰切入 Ortega 闭环稳速 10 rad/s */
+    assert(Axis_WriteParam(&axis, 0x0301U, PARAM_TYPE_U32, (uint32_t)FUSION_MODE_SENSORLESS) ==
+           PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_SET_TARGET;
+    cmd.mode = CTRL_MODE_SPEED;
+    cmd.payload.speed.speed_rad_s = 10.0f;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 24000U); /* 1.2 s */
+
+    AxisTelemetry tel;
+    Axis_ReadTelemetry(&axis, &tel);
+    printf("  Sensorless Closed-Loop: vel=%.3f rad/s (true %.3f), open_loop=%d, faults=0x%X\n",
+           tel.joint_vel_rad_s,
+           p->rotor_vel_rad_s,
+           (int)axis.sensorless_open_loop,
+           tel.fault_bits);
+    assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == 0U);
+    assert(!axis.sensorless_open_loop);
+    assert(fabsf(p->rotor_vel_rad_s - 10.0f) < 0.4f);
+
+    /* Part B: 切入热降级模式 (0x0301=3)，带编运行至 10 rad/s 后中途注入编码器断线，验证零跳闸热接管 */
+    AxisCommand stop_cmd;
+    memset(&stop_cmd, 0, sizeof(stop_cmd));
+    stop_cmd.op = CMD_OP_DISABLE;
+    assert(Axis_PostCommand(&axis, &stop_cmd));
+    run_sim_ticks(&axis, 1U, 2000U);
+    assert(Axis_WriteParam(&axis, 0x0301U, PARAM_TYPE_U32, (uint32_t)FUSION_MODE_HYBRID_FALLBACK) ==
+           PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 10000U); /* 0.5 s 有感运行并背景同步观测器 */
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_RUN && (tel.sensor_health & SENSOR_HEALTH_FALLBACK_ACTIVE) == 0U);
+
+    p->inject_spi_crc_err = true; /* 运行中途编码器掉线！ */
+    run_sim_ticks(&axis, 1U, 10000U);
+    Axis_ReadTelemetry(&axis, &tel);
+    printf("  Hybrid Fallback Active: vel=%.3f rad/s (true %.3f), health=0x%02X, faults=0x%X\n",
+           tel.joint_vel_rad_s,
+           p->rotor_vel_rad_s,
+           tel.sensor_health,
+           tel.fault_bits);
+    assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == 0U);
+    assert((tel.sensor_health & SENSOR_HEALTH_FALLBACK_ACTIVE) != 0U);
+    assert(fabsf(p->rotor_vel_rad_s - 10.0f) < 0.5f);
+
+    puts("[PASS] Test 14: Pure Sensorless I/F->Ortega Startup & Mid-Run Hybrid Encoder-Loss "
+         "Fallback");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1154,6 +1318,8 @@ int main(void)
     test_10_full_angle_calibration_and_zero_persistence();
     test_11_cogging_calibration_and_compensation();
     test_12_foc_voltage_circle_anti_windup_recovery();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (12/12)");
+    test_13_auto_identify_flux_and_pole_pairs();
+    test_14_sensorless_startup_and_hybrid_fallback();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (14/14)");
     return 0;
 }

@@ -1,16 +1,55 @@
 ; STM32G431 5D 通用平台 Standalone 固件链接脚本（基址 0x08000000，上限 112 KiB，绝不触碰 0x0801C000 5D 参数区）
-; STM32G431 拥有硬件 ART Accelerator (Prefetch + ICache + DCache)，热代码留 Flash 以保全 32 KiB 连续 SRAM 与邮箱边界。
+; 将 20 kHz 快环热函数放进 10 KiB 零等待 CCM-SRAM (0x10000000)，与 SRAM1/SRAM2 (0x20000000..0x200057FF) 及 0x20007FE0 邮箱严格物理隔离。
 LR_APP 0x08000000 0x0001C000 {
   ER_VECTORS 0x08000000 0x200 { *.o (RESET, +First) }
   ER_APP 0x08000200 FIXED 0x1BE00 {
     *(InRoot$$Sections)
     .ANY (+RO)
   }
-  RW_IRAM1 0x20000000 0x7FE0 {
+  ER_CCM 0x10000000 0x27E0 {
+    main_stm32g431.o (.text.ADC1_2_IRQHandler)
+    main_stm32g431.o (.text.TIM7_IRQHandler)
+    main_stm32g431.o (.text.SysTick_Handler)
+    axis_runtime.o (.text.Axis_FastTick20kHz)
+    drive_foc.o (.text.DriveFoc_StepFast)
+    board_mini_g431_v1.o (.text.Board_ConvertElectrical)
+    board_mini_g431_v1.o (.text.Board_AccumulateOffsets)
+    sensor_fusion.o (.text.SensorFusion_BeginFast)
+    sensor_fusion.o (.text.SensorFusion_StepFast)
+    sensor_fusion.o (.text.SensorFusion_EvalCoggingCurrentA)
+    safety_guard.o (.text.Safety_EvalFast)
+    math_fast.o (.text.MathFast_SinCosQ15)
+    math_fast.o (.text.MathFast_Wrap2Pi)
+    math_fast.o (.text.MathFast_WrapPi)
+    math_fast.o (.text.MathFast_Clamp)
+    mcu_stm32g431.o (.text.McuG4_AdcCompleteFast)
+    mcu_stm32g431.o (.text.McuG4_OnTim7Irq)
+    mcu_stm32g431.o (.text.McuG4_OnSysTick)
+    mcu_stm32g431.o (.text.Mcu_CyclesNow)
+    mcu_stm32g431.o (.text.Mcu_CriticalEnter)
+    mcu_stm32g431.o (.text.Mcu_CriticalExit)
+    mcu_stm32g431.o (.text.Mcu_MemoryBarrier)
+    mcu_stm32g431.o (.text.Mcu_TriggerOuterIrq)
+    mcu_stm32g431.o (.text.Mcu_PwmSetDuty)
+    mcu_stm32g431.o (.text.Mcu_PwmEnable)
+    mcu_stm32g431.o (.text.Mcu_PwmDisable)
+    mcu_stm32g431.o (.text.Mcu_PwmBrakeLowside)
+    mcu_stm32g431.o (.text.Mcu_PwmSelectPhases)
+    mcu_stm32g431.o (.text.Mcu_PwmIsDisabled)
+    mcu_stm32g431.o (.text.Mcu_PwmHwFaultActive)
+    mcu_stm32g431.o (.text.Mcu_AdcReadFast)
+    mcu_stm32g431.o (.text.Mcu_SpiBeginXfer)
+    mcu_stm32g431.o (.text.Mcu_SpiFinishXfer)
+    memcpya.o (+RO)
+    memseta.o (+RO)
+    atan2f.o (+RO)
+  }
+  RW_IRAM1 0x20000000 0x5800 {
     .ANY (+RW)
   }
-  ZI_IRAM1 +0 0x7FE0 {
+  ZI_IRAM1 +0 0x5800 {
     .ANY (+ZI)
   }
-  ScatterAssert(ImageLimit(ZI_IRAM1) <= 0x20007FE0)
+  ScatterAssert(ImageLimit(ER_CCM) <= 0x100027E0)
+  ScatterAssert(ImageLimit(ZI_IRAM1) <= 0x20005800)
 }

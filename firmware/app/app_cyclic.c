@@ -117,8 +117,8 @@ static ProtocolCode arm(MotorStateMachine *machine,
         stream->iq_per_nm = (scale > 0.0f ? 1.0e6f : -1.0e6f) / (float)gains->torque_per_amp;
         stream->kp_a_rad = ((float)gains->kp * 1.0e-6f) * stream->iq_per_nm / scale;
         stream->kd_a_rad_s = ((float)gains->kd * 1.0e-6f) * stream->iq_per_nm / scale;
-        /* MIT 内部闭环运行于 1 kHz（1 ms），将 µA/s 换算为每 1 ms 拍允许的电流变化量（A/tick）。 */
-        stream->slew_a_per_tick = (float)gains->current_slew * 1.0e-9f;
+        /* MIT 内部闭环运行于原生 4 kHz（250 us），将 µA/s 换算为每 250 us 拍允许的电流变化量（A/tick）。 */
+        stream->slew_a_per_tick = (float)gains->current_slew * 1.0e-6f * CASCADE_POSITION_LOOP_TS_S;
         stream->terminal_integral = terminal_integral;
         stream->ki_a_rad_s = ((float)gains->terminal_ki * 1.0e-6f) * stream->iq_per_nm / scale;
         stream->integral_limit_a =

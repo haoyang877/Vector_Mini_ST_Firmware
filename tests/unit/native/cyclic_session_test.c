@@ -295,25 +295,18 @@ static void test_mit_feedback_and_watchdog(void)
     assert(PositionStream_Push(&stream, reference, 101U, 1000U, 1U, false, -0.5f));
     assert(PositionStream_Push(&stream, reference, 102U, 1000U, 2U, false, 0.5f));
     PositionStream_Tick(&stream, 1004U);
-    assert(stream.applied == 1U && stream.feedforward_nm == -0.5f && stream.mit_tick_due);
-    /* 中间 250 us 子拍不做 4× 插值，保持上一拍前馈且不触发 1 kHz MIT 闭环。 */
+    assert(stream.applied == 1U && stream.feedforward_nm == -0.5f);
+    /* 中间 250 us 子拍按 4 kHz 线性插值参考与前馈，消除 1 kHz 零阶保持滞后。 */
     PositionStream_Tick(&stream, 1006U);
-    assert(stream.feedforward_nm == -0.5f && !stream.mit_tick_due);
+    assert(fabsf(stream.feedforward_nm) < 1.0e-6f);
     PositionStream_Tick(&stream, 1008U);
-    assert(stream.applied == 2U && stream.feedforward_nm == 0.5f && stream.mit_tick_due);
-    unsigned due_count = 0U;
+    assert(stream.applied == 2U && stream.feedforward_nm == 0.5f);
     for (uint32_t now = 1009U; now < 1068U; ++now)
     {
         PositionStream_Tick(&stream, now);
         assert(!stream.braking);
-        if (stream.mit_tick_due)
-        {
-            ++due_count;
-            assert((now - 1008U) % POSITION_STREAM_TICKS_PER_MS == 0U);
-        }
     }
-    /* 1009..1067 共经历 14 个 1 ms 拍（1012, 1016, ..., 1064），最多外推 2 ms 至 0.004 rad。 */
-    assert(due_count == 14U);
+    /* 队列暂空后最多外推 2 ms（8 拍）至 0.004 rad，15 ms 超时触发断流制动。 */
     assert(fabsf(stream.reference.position_rad - 0.004f) < 1.0e-6f);
     assert(PositionStream_Push(&stream, reference, 117U, 1067U, 17U, false, 0.7f));
     PositionStream_Tick(&stream, 1068U);
@@ -440,6 +433,51 @@ static void test_mit_terminal_ownership(void)
            !outer.stream.terminal_handback);
 }
 
+/**
+ * @brief 验证 MIT 500 Hz（2 ms）下发时的 4 kHz 8 步线性插值、零误计 missing 与真实丢包统计，
+ *        以及 1 kHz 流在第 2 帧即丢包时的周期自动回落与丢包补计。
+ */
+static void test_mit_500hz_stride_and_loss(void)
+{
+    PositionStream stream = {.mode = PROTOCOL_CYCLIC_ARM_MIT, .terminal_integral = true};
+    PositionStream_Sync(&stream, 100U, 1000U);
+    PositionOtgReference ref0 = {.position_rad = 0.0f, .speed_rad_s = 1.0f};
+    PositionOtgReference ref1 = {.position_rad = 0.002f, .speed_rad_s = 1.0f};
+    PositionOtgReference ref2 = {.position_rad = 0.004f, .speed_rad_s = 1.0f};
+    PositionOtgReference ref4 = {.position_rad = 0.008f, .speed_rad_s = 1.0f};
+    PositionOtgReference ref7 = {.position_rad = 0.014f, .speed_rad_s = 1.0f};
+
+    assert(PositionStream_Push(&stream, ref0, 102U, 1000U, 10U, false, 0.0f));
+    assert(PositionStream_Push(&stream, ref1, 104U, 1000U, 12U, false, 0.8f));
+    assert(PositionStream_Push(&stream, ref2, 106U, 1000U, 14U, false, 1.6f));
+    assert(stream.received == 3U && stream.period_ms == 2U && stream.missing == 0U &&
+           stream.rejected == 0U);
+
+    /* 2 ms 间隔内按 4 kHz（8 拍）线性插值：第 1012 拍位于 1008 与 1016 的正中点。 */
+    PositionStream_Tick(&stream, 1008U);
+    assert(stream.applied == 1U && fabsf(stream.feedforward_nm) < 1.0e-6f);
+    PositionStream_Tick(&stream, 1012U);
+    assert(fabsf(stream.reference.position_rad - 0.001f) < 1.0e-6f &&
+           fabsf(stream.feedforward_nm - 0.4f) < 1.0e-6f);
+    PositionStream_Tick(&stream, 1016U);
+    assert(stream.applied == 2U && fabsf(stream.feedforward_nm - 0.8f) < 1.0e-6f);
+
+    /* 500 Hz 真实丢 1 帧（step=4 -> missing += 1）与丢 2 帧（step=6 -> missing += 2）。 */
+    assert(PositionStream_Push(&stream, ref4, 110U, 1016U, 18U, false, 1.6f));
+    assert(stream.missing == 1U && stream.period_ms == 2U);
+    assert(PositionStream_Push(&stream, ref7, 116U, 1032U, 24U, false, 1.6f));
+    assert(stream.missing == 3U && stream.period_ms == 2U);
+
+    /* 1 kHz 流在第 2 帧就丢包（step=2 后紧跟 step=1）时自动回落至 1 ms 并补计 1 帧丢失。 */
+    PositionStream fast = {.mode = PROTOCOL_CYCLIC_ARM_MIT, .terminal_integral = true};
+    PositionStream_Sync(&fast, 200U, 2000U);
+    assert(PositionStream_Push(&fast, ref0, 202U, 2000U, 1U, false, 0.0f));
+    assert(PositionStream_Push(&fast, ref1, 204U, 2000U, 3U, false, 0.2f));
+    assert(fast.period_ms == 2U && fast.missing == 0U);
+    assert(PositionStream_Push(&fast, ref2, 205U, 2000U, 4U, false, 0.4f));
+    assert(fast.period_ms == 1U && fast.missing == 1U);
+}
+
 int main(void)
 {
     test_reference_stream(MOTOR_JOINT_ROLL, 5);
@@ -450,6 +488,7 @@ int main(void)
     test_bounded_clock_slew(-12);
     test_inconsistent_sync();
     test_mit_feedback_and_watchdog();
+    test_mit_500hz_stride_and_loss();
     test_clock_session_isolation();
     test_mit_terminal_ownership();
     puts("PASS cyclic session, shadow, future clock, loss, wrap, interpolation, role and lease");

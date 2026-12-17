@@ -35,10 +35,6 @@ void PositionStream_Tick(PositionStream *stream, uint32_t tick)
         return;
     }
     const bool mit = stream->mode == PROTOCOL_CYCLIC_ARM_MIT;
-    if (mit)
-    {
-        stream->mit_tick_due = false;
-    }
     if (mit && stream->applied != 0U &&
         (uint32_t)(tick - stream->previous.tick) >= 15U * POSITION_STREAM_TICKS_PER_MS)
     {
@@ -48,37 +44,15 @@ void PositionStream_Tick(PositionStream *stream, uint32_t tick)
         stream->disarming = true;
         return;
     }
-    const uint32_t applied_before = stream->applied;
     while (stream->count != 0U)
     {
         const PositionStreamPoint *point = &stream->points[stream->head];
         int32_t late = (int32_t)(tick - point->tick);
         if (late < 0)
         {
-            if (mit)
-            {
-                /* MIT 内部闭环直接按 1 kHz 与主控帧同频执行，不做 4× 亚毫秒插值。 */
-                if (stream->applied != applied_before)
-                {
-                    stream->mit_tick_due = true;
-                    stream->mit_last_ctrl_tick = tick;
-                }
-                else if (stream->applied != 0U && late <= -2 &&
-                         (uint32_t)(tick - stream->mit_last_ctrl_tick) >=
-                             POSITION_STREAM_TICKS_PER_MS)
-                {
-                    /* 队列中存在延后 >= 0.5 ms 的后续点（如中间丢帧）时，按 1 kHz 节拍外推。 */
-                    uint32_t elapsed = tick - stream->previous.tick;
-                    float dt = (float)(elapsed < 8U ? elapsed : 8U) * 0.00025f;
-                    stream->reference.position_rad = stream->previous.reference.position_rad +
-                                                     stream->previous.reference.speed_rad_s * dt;
-                    stream->mit_tick_due = true;
-                    stream->mit_last_ctrl_tick = tick;
-                }
-                return;
-            }
             if (stream->applied != 0U)
             {
+                /* 1 kHz 主控参考在 4 kHz 外环子拍间线性插值，兼顾普通位置流与 4 kHz MIT 内环。 */
                 float fraction = (float)(tick - stream->previous.tick) /
                                  (float)(point->tick - stream->previous.tick);
                 const PositionOtgReference *left = &stream->previous.reference;
@@ -110,26 +84,15 @@ void PositionStream_Tick(PositionStream *stream, uint32_t tick)
         ++stream->applied;
         stream->applied_ms = point->master_ms;
     }
-    if (mit && stream->applied != applied_before)
-    {
-        stream->mit_tick_due = true;
-        stream->mit_last_ctrl_tick = tick;
-        return;
-    }
     if (stream->applied != 0U && tick != stream->previous.tick)
     {
         if (mit)
         {
-            if ((uint32_t)(tick - stream->mit_last_ctrl_tick) >= POSITION_STREAM_TICKS_PER_MS)
-            {
-                /* 最多外推 2 ms，之后等待新帧或本地看门狗，并按 1 kHz 持续刷新 MIT 闭环。 */
-                uint32_t elapsed = tick - stream->previous.tick;
-                float dt = (float)(elapsed < 8U ? elapsed : 8U) * 0.00025f;
-                stream->reference.position_rad = stream->previous.reference.position_rad +
-                                                 stream->previous.reference.speed_rad_s * dt;
-                stream->mit_tick_due = true;
-                stream->mit_last_ctrl_tick = tick;
-            }
+            /* 队列暂空时按 4 kHz 最多外推 2 ms，之后维持位置等待新帧或 15 ms 看门狗。 */
+            uint32_t elapsed = tick - stream->previous.tick;
+            float dt = (float)(elapsed < 8U ? elapsed : 8U) * 0.00025f;
+            stream->reference.position_rad = stream->previous.reference.position_rad +
+                                             stream->previous.reference.speed_rad_s * dt;
             return;
         }
         ++stream->missing;
@@ -223,7 +186,33 @@ bool PositionStream_Push(PositionStream *stream,
         (PositionStreamPoint){reference, due, master_ms, settled, feedforward_nm};
     if (stream->received != 0U)
     {
-        stream->missing += step - 1U;
+        if (stream->mode != PROTOCOL_CYCLIC_ARM_MIT)
+        {
+            stream->missing += step - 1U;
+        }
+        else if (stream->period_ms == 0U)
+        {
+            /* MIT 支持 1..4 ms 固定下发周期（如 1 kHz 或 500 Hz）；首步在合法周期内先暂定步长，
+             * 若后续出现更小步长说明第 2 帧曾发生真丢包，立即回落周期并补计丢包数。 */
+            if (step <= 4U)
+            {
+                stream->period_ms = (uint8_t)step;
+            }
+            else
+            {
+                stream->period_ms = 1U;
+                stream->missing += step - 1U;
+            }
+        }
+        else if (step < stream->period_ms)
+        {
+            stream->missing += (uint32_t)(stream->period_ms - 1U) / step;
+            stream->period_ms = (uint8_t)step;
+        }
+        else if (step > stream->period_ms)
+        {
+            stream->missing += (uint32_t)(step - 1U) / stream->period_ms;
+        }
     }
     ++stream->received;
     ++stream->count;

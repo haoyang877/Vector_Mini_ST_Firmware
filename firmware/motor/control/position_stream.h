@@ -32,7 +32,8 @@ typedef struct
     uint32_t session, epoch, master_ms, local_tick, last_ms, applied_ms;
     uint32_t received, applied, rejected, missing, max_late_us;
     uint16_t sequence;
-    uint8_t mode, head, count;
+    uint8_t mode, head, count,
+        period_ms; /**< MIT 模式自动锁定的主控下发周期（1..4 ms），0 表示尚未锁定。 */
     bool synchronized, braking, brake_started, settled, disarming;
     int8_t sync_error_ticks;
     float scale, motor_origin_rad;
@@ -41,8 +42,6 @@ typedef struct
     float feedforward_nm, kp_a_rad, kd_a_rad_s, iq_per_nm, slew_a_per_tick, measured_output_rad;
     bool terminal_integral;                         /**< 由 MIT 接管协商固定，旧式接管为假。 */
     bool terminal_handback;                         /**< 活动末端积分会话由显式 DISARM 启动交还。 */
-    bool mit_tick_due;                              /**< 本外环拍应执行一次 1 kHz MIT 闭环计算。 */
-    uint32_t mit_last_ctrl_tick;                    /**< 上一次触发 1 kHz MIT 闭环的外环拍号。 */
     float ki_a_rad_s, integral_limit_a, integral_a; /**< 电机坐标中的末端积分配置和当前输出。 */
     int32_t captured_iq_ma;
     PositionStreamFeedback feedback[2];

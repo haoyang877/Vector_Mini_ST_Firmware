@@ -734,14 +734,16 @@ static void check_roll_sustained_phase_current(void)
 
 /** @brief 执行单项核心组合合同；失败返回非零，不接触硬件。 */
 #if BSP_BOARD == BSP_BOARD_AT32F456
-/** @brief 触发一次 1 kHz MIT 控制拍（置位 mit_tick_due 后推进外环慢拍）。 */
+/** @brief 推进 1 ms（4 个 250 us 原生 4 kHz MIT 外环拍）。 */
 static void mit_tick_ms(void)
 {
-    outer.stream.mit_tick_due = true;
-    tick();
+    for (unsigned i = 0U; i < 4U; ++i)
+    {
+        tick();
+    }
 }
 
-/** @brief MIT 1 kHz 阻尼低通衰减测速阶跃，中间 250 us 子拍保持指令并实时响应该拍限流。 */
+/** @brief 校验 4 kHz MIT 直驱轴 15 Hz 阻尼低通与 40:1 减速轴零额外滞后 PLL 阻尼。 */
 static void check_mit_damping_filter(void)
 {
     setup(MOTOR_CONTROL_POSITION);
@@ -759,23 +761,15 @@ static void check_mit_damping_filter(void)
         .slew_a_per_tick = 1.0f,
     };
     s_speed_rad_s = 0.2f;
-    mit_tick_ms();
-    /* 15 Hz @ 1 kHz 首拍系数约 0.086，0.2 rad/s 阶跃衰减至约 -0.017 A。 */
-    const float first_iq_a = s_motor.iq_target_a;
-    const float first_vel = s_motor.position_velocity_filtered_rad_s;
-    CHECK(first_iq_a < -0.01f && first_iq_a > -0.025f);
-    CHECK(!s_motor.position_target_reached && !outer.stream.mit_tick_due);
-    /* 中间 3 个 250 us 子拍不重算 MIT 滤波与控制，保持上一拍电流；若动态限流收紧则立即截幅。 */
+    /* 15 Hz @ 4 kHz 首拍系数约 0.023，1 ms（4 拍）累计响应约 -0.0178 A。 */
+    tick();
+    CHECK(s_motor.iq_target_a < -0.003f && s_motor.iq_target_a > -0.007f);
+    CHECK(!s_motor.position_target_reached);
     for (unsigned i = 0U; i < 3U; ++i)
     {
         tick();
-        CHECK(s_motor.iq_target_a == first_iq_a &&
-              s_motor.position_velocity_filtered_rad_s == first_vel);
     }
-    s_configuration.application.current_limit_a = 0.01f;
-    tick();
-    CHECK(s_motor.iq_target_a == -0.01f);
-    s_configuration.application.current_limit_a = 4.0f;
+    CHECK(s_motor.iq_target_a < -0.014f && s_motor.iq_target_a > -0.022f);
 
     for (unsigned i = 0U; i < 70U; ++i)
     {
@@ -788,6 +782,28 @@ static void check_mit_damping_filter(void)
         mit_tick_ms();
     }
     CHECK(fabsf(s_motor.iq_target_a) < 0.001f && s_motor.position_target_reached);
+
+    /* 40:1 减速轴直接采用 90 Hz PLL 原始连续速度阻尼，单 250 us 拍即全额响应，同时保持 15 Hz 滤波供停稳判据。 */
+    s_configuration.application.axis_profile.minimum_position_rad = -100.0f;
+    s_configuration.application.axis_profile.maximum_position_rad = 100.0f;
+    outer.stream = (PositionStream){
+        .mode = PROTOCOL_CYCLIC_ARM_MIT,
+        .applied = 1U,
+        .reference = {.position_rad = 0.0f},
+        .settled = true,
+        .scale = 40.0f,
+        .measured_output_rad = 0.0f,
+        .kd_a_rad_s = 0.1f,
+        .slew_a_per_tick = 1.0f,
+    };
+    s_position_rad = 0.0f;
+    s_motor.iq_target_a = 0.0f;
+    s_motor.position_velocity_filtered_rad_s = 0.0f;
+    s_speed_rad_s = 4.0f;
+    tick();
+    CHECK(fabsf(s_motor.iq_target_a + 0.4f) < 1.0e-5f);
+    CHECK(s_motor.position_velocity_filtered_rad_s > 0.05f &&
+          s_motor.position_velocity_filtered_rad_s < 0.15f);
     outer.stream = (PositionStream){0};
 }
 
@@ -814,7 +830,7 @@ static void check_mit_brake_current(void)
             .kd_a_rad_s = 0.8f / 0.55132875f,
             .iq_per_nm = 1.0f / 0.55132875f,
             .feedforward_nm = direction * 0.886f,
-            .slew_a_per_tick = 0.012f,
+            .slew_a_per_tick = 0.003f,
         };
         for (unsigned i = 0U; i < 18U; ++i)
         {
@@ -859,7 +875,7 @@ static void check_mit_terminal_current(void)
             .motor_origin_rad = s_position_rad,
             .kp_a_rad = 1.0f,
             .iq_per_nm = direction,
-            .slew_a_per_tick = 0.005f,
+            .slew_a_per_tick = 0.00125f,
             .terminal_integral = true,
             .ki_a_rad_s = 100.0f,
             .integral_limit_a = 0.2f,
@@ -923,7 +939,7 @@ static void check_mit_terminal_current(void)
         .scale = 40.0f,
         .kp_a_rad = 0.5f,
         .iq_per_nm = 1.0f / 3.204f,
-        .slew_a_per_tick = 0.08f,
+        .slew_a_per_tick = 0.02f,
         .terminal_integral = true,
         .ki_a_rad_s = 2.0f,
         .integral_limit_a = 3.0f,
@@ -1007,7 +1023,7 @@ static void check_mit_terminal_current(void)
         .scale = 1.0f,
         .kp_a_rad = 40.0f,
         .iq_per_nm = 1.0f / 0.55132875f,
-        .slew_a_per_tick = 0.12f,
+        .slew_a_per_tick = 0.03f,
         .terminal_integral = true,
         .ki_a_rad_s = 250.0f,
         .integral_limit_a = 4.0f,

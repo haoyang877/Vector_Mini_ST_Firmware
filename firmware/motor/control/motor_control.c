@@ -33,9 +33,10 @@ static float position_mode_maximum_speed(const MotorConfiguration *configuration
 #define ROLL_PLAN_LEAD_TICKS (3U * POSITION_PLAN_LEAD_TICKS)
 
 #define ROLL_HOLD_CONFIRM_TICKS (CASCADE_POSITION_LOOP_FREQ / 20U) /* 50 ms */
-#define MIT_LOOP_TS_S 0.001f /* 驱动 MIT 内部控制周期 1 ms（1 kHz，与主控帧同频） */
+#define MIT_LOOP_TS_S                                                                              \
+    CASCADE_POSITION_LOOP_TS_S /* 驱动 MIT 内部控制周期 250 us（4 kHz 原生外环节拍） */
 #define MIT_BRAKE_REVERSAL_S 0.040f
-#define MIT_DAMPING_FILTER_HZ 15.0f
+#define MIT_DAMPING_FILTER_HZ 15.0f /* 直驱轴（Roll）阻尼及停稳判定测速一阶低通截止频率，Hz */
 #define MIT_INTEGRAL_RELEASE_S 0.060f
 #define MIT_INTEGRAL_ERROR_CAP_RAD 0.034906585f /* 输出轴 2° */
 #define MIT_SETTLED_CREEP_MIN_RAD_S 0.010f      /* 输出轴 0.57°/s 以下停稳全权积分 */
@@ -584,17 +585,6 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
     if (stream->mode == PROTOCOL_CYCLIC_ARM_MIT && stream->applied != 0U && !stream->braking)
     {
         const float current_limit_a = configuration->application.current_limit_a;
-        /* MIT 闭环严格按 1 kHz 执行；其余 3 个 250 us 子拍保持上一毫秒电流指令并实时响应降额限流。 */
-        if (!stream->mit_tick_due)
-        {
-            m->id_target_a = 0.0f;
-            m->iq_target_a = Math_Constrain(m->iq_target_a, -current_limit_a, current_limit_a);
-            PiController_TrackOutput(&outer->cascade.speed_controller, m->iq_target_a);
-            outer->ready = true;
-            return;
-        }
-        stream->mit_tick_due = false;
-
         float output_rad = stream->measured_output_rad;
         float reference_rad = stream->reference.position_rad;
         float output_equivalent_rad =
@@ -611,16 +601,20 @@ void MotorOuterLoop_SlowTick(MotorOuterLoop *outer,
             outer->ready = false;
             return;
         }
-        /* 连续测速的高频分量进入 D 项会放大电流换向。沿用位置外环已有速度状态，
-         * 按 1 kHz 周期只滤波 MIT 的阻尼反馈，制动及到位判断继续使用原始速度。 */
+        /* 直驱轴（Roll）保留 15 Hz 阻尼低通抑制电流高频换向；40:1 减速轴测速折算到输出端噪声降低
+         * 40 倍，直接采用 20 kHz 90 Hz PLL 连续测速参与 4 kHz 阻尼以消除额外相位滞后、支持更高 Kd
+         * 压制低速粘滑；停稳交接与积分门控统一沿用 15 Hz 滤波测速。 */
         const float filter_ratio = _2PI * MIT_DAMPING_FILTER_HZ * MIT_LOOP_TS_S;
         float filtered_rad_s = m->position_velocity_filtered_rad_s;
         UTILS_LP_FAST(filtered_rad_s, velocity, filter_ratio / (1.0f + filter_ratio));
+        const bool geared = fabsf(stream->scale) >= 2.0f;
+        const float damping_speed_rad_s = geared ? velocity : filtered_rad_s;
         const float stationary_speed_rad_s = 0.01f * fabsf(stream->scale);
         const float error_rad = reference_rad - output_equivalent_rad;
-        const float base_a = stream->kp_a_rad * error_rad +
-                             stream->kd_a_rad_s * (stream->reference.speed_rad_s - filtered_rad_s) +
-                             stream->iq_per_nm * stream->feedforward_nm;
+        const float base_a =
+            stream->kp_a_rad * error_rad +
+            stream->kd_a_rad_s * (stream->reference.speed_rad_s - damping_speed_rad_s) +
+            stream->iq_per_nm * stream->feedforward_nm;
         float requested_a = base_a + (stream->terminal_integral ? stream->integral_a : 0.0f);
         float slew_a = stream->slew_a_per_tick;
         /* 制动方向的电流变化可以更快，避免旧驱动力矩在换向时继续加速。 */

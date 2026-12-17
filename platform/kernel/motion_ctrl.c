@@ -127,17 +127,13 @@ static float run_speed_pi_effort(MotionKernelState *motion,
         LoadModel_ComputeFeedforwardEffort(load, pos_fb, motion->speed_ramped, ref_accel) +
         ext_ff_effort + dob_comp_effort;
 
+    /* 后向欧拉 + Back-Calculation 抗饱和速度 PI：大阶跃出力受限时消除退饱和滞后超调 */
     float p_effort = cfg->tuning.speed_kp * err;
-    float raw_effort = p_effort + motion->speed_integral_effort + ff_effort;
+    float int_cand = motion->speed_integral_effort + cfg->tuning.speed_ki * err * dt_s;
+    float raw_effort = p_effort + int_cand + ff_effort;
     float clamped = MathFast_Clamp(raw_effort, -max_output_effort, max_output_effort);
-
-    if (fabsf(raw_effort - clamped) < 1e-6f || (raw_effort * err < 0.0f))
-    {
-        motion->speed_integral_effort =
-            MathFast_Clamp(motion->speed_integral_effort + cfg->tuning.speed_ki * err * dt_s,
-                           -max_output_effort,
-                           max_output_effort);
-    }
+    motion->speed_integral_effort =
+        MathFast_Clamp(int_cand + 0.5f * (clamped - raw_effort), -max_output_effort, max_output_effort);
     return clamped;
 }
 

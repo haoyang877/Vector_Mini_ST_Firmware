@@ -28,6 +28,7 @@ static void apply_ht8115_common(UserParamRam *ram)
     ram->observer_gamma = 800000.0f;
 
     ram->current_limit_a = 7.0f;
+    ram->calib_current_a = 3.0f;
     ram->rated_current_a = 5.0f;
     ram->peak_current_a = 15.0f;
     ram->motor_temp_warn_c = 80.0f;
@@ -53,6 +54,7 @@ static void apply_yq5708_common(UserParamRam *ram)
     ram->observer_gamma = 800000.0f;
 
     ram->current_limit_a = 7.0f;
+    ram->calib_current_a = 2.0f;
     ram->rated_current_a = 3.5f;
     ram->peak_current_a = 10.5f;
     ram->motor_temp_warn_c = 80.0f;
@@ -104,9 +106,10 @@ bool YgRobotV1_ApplyJointPreset(uint32_t preset_id, UserParamRam *ram)
         ram->pos_limit_enabled = 0U;
         return true;
 
-    case 5U: /* 0x05 Roll 关节直驱 */
+    case 5U: /* 0x05 Roll 关节直驱（带高摩擦，标定拖动电流默认 5.0 A） */
         apply_ht8115_common(ram);
         ram->can_node_id = preset_id;
+        ram->calib_current_a = 5.0f;
         ram->sensor_fusion_mode = (uint32_t)FUSION_MODE_SINGLE_ROTOR;
         ram->speed_kp = 0.55f * HT8115_KT_NM_PER_A;
         ram->speed_ki = 2.50f * HT8115_KT_NM_PER_A;

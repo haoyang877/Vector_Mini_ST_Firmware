@@ -41,6 +41,7 @@ typedef struct
     float iq_ki;
     float speed_kp;
     float speed_ki;
+    float speed_bandwidth_hz; /* >0 且 load.inertia_eq > 0 时按二阶阻尼极点自动推导 speed_kp/ki */
     float pos_kp;
     float pos_kd;
     float mit_kp_max;
@@ -66,6 +67,7 @@ typedef struct
     float max_accel;
     float max_jerk;
     float current_limit_a; /* 经 功率板 × 电机 × 负载 三重硬钳位后的运行相电流上限 */
+    float calib_current_a; /* 角度/编码器拖动标定电流（如高摩擦 Roll 轴配 5A，仍受 current_limit_a 硬钳位） */
 } ApplicationLimits;
 
 typedef struct

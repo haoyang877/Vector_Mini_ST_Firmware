@@ -127,6 +127,7 @@ typedef struct
     float iq_ki;
     float speed_kp;
     float speed_ki;
+    float speed_bandwidth_hz;
     float pos_kp;
     float pos_kd;
     float max_speed;
@@ -149,6 +150,7 @@ typedef struct
     float motor_temp_fault_c;
     uint32_t comm_timeout_ms;
     uint32_t comm_timeout_action;
+    float calib_current_a;
 
     /* 0x06xx 独立机械负载、广义传动、Notch 陷波与 DOB/碰撞/堵转保护 */
     uint32_t load_motion_kind;

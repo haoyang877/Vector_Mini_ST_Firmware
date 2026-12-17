@@ -64,6 +64,8 @@ PARAM_ENTRY(0x0406U, speed_kp, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
             PARAM_FLAG_PERSISTENT, 0.0042f, 0.0f, 10000.0f, "effort/(unit/s)", "广义速度环比例增益")
 PARAM_ENTRY(0x0407U, speed_ki, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
             PARAM_FLAG_PERSISTENT, 0.0315f, 0.0f, 50000.0f, "effort/unit", "广义速度环积分增益")
+PARAM_ENTRY(0x0408U, speed_bandwidth_hz, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
+            PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 0.0f, 0.0f, 150.0f, "Hz", "速度环目标带宽（>0按负载惯量J_eq自动整定PI）")
 PARAM_ENTRY(0x0409U, pos_kp, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
             PARAM_FLAG_PERSISTENT, 12.0f, 0.0f, 500.0f, "1/s", "位置环比例增益")
 PARAM_ENTRY(0x040AU, pos_kd, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
@@ -106,9 +108,12 @@ PARAM_ENTRY(0x0505U, motor_temp_warn_c, float, PARAM_TYPE_F32, PARAM_PERM_RW_IDL
 PARAM_ENTRY(0x0506U, motor_temp_fault_c, float, PARAM_TYPE_F32, PARAM_PERM_RW_IDLE,
             PARAM_FLAG_PERSISTENT, 105.0f, 50.0f, 180.0f, "degC", "电机过温停机温度")
 PARAM_ENTRY(0x0507U, comm_timeout_ms, uint32_t, PARAM_TYPE_U32, PARAM_PERM_RW_LIVE,
-            PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 500U, 0U, 60000U, "ms", "通信看门狗超时（0=关闭）")
+            PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 500U, 0U, 60000U, "ms", "通信看门狗超时（0=关闭，默认500ms）")
 PARAM_ENTRY(0x0508U, comm_timeout_action, uint32_t, PARAM_TYPE_U32, PARAM_PERM_RW_IDLE,
-            PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 0U, 0U, 2U, "enum", "通信超时动作")
+            PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 1U, 0U, 2U, "enum", "通信超时动作 (0=自由滑行, 1=低侧高阻尼制动)")
+PARAM_ENTRY(0x0509U, calib_current_a, float, PARAM_TYPE_F32, PARAM_PERM_RW_IDLE,
+            PARAM_FLAG_PERSISTENT | PARAM_FLAG_CLAMP_BOARD_CURRENT | PARAM_FLAG_RECOMPUTE_DERIVED,
+            2.0f, 0.5f, 15.0f, "A", "高摩擦轴角度/编码器标定拖动电流上限")
 
 /* ─── 0x06xx [维5] 机械负载、广义传动、Notch 陷波与 DOB/碰撞/堵转保护 ─── */
 PARAM_ENTRY(0x0601U, load_motion_kind, uint32_t, PARAM_TYPE_U32, PARAM_PERM_RW_IDLE,

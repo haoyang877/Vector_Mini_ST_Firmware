@@ -273,6 +273,9 @@ static void test_2_dual_encoder_multiturn_fusion(void)
     assert((tel.sensor_health & SENSOR_HEALTH_OUTPUT_ONLINE) != 0U);
     assert((tel.sensor_health & SENSOR_HEALTH_DUAL_MISMATCH) == 0U);
     assert(fabsf(tel.joint_pos_rad - 2.15f) < 0.02f);
+    /* 验证 20 kHz 尾端异步 SPI 流水线已自动武装且将预触发延迟计入 FOC 超前补偿 */
+    assert(axis.fusion.spi_pipeline_armed);
+    assert(axis.fast_status_buf[axis.fast_status_idx].feedback.sensor_latency_s > 4.0e-5f);
 
     /* 注入输出磁环松脱偏移 (0.28 rad > 0.75 * pi / 10 = 0.236 rad)，持续 60 ms 应置位 DUAL_MISMATCH */
     p->hall_extra_offset_rad = 0.28f;
@@ -303,6 +306,9 @@ static void test_3_closed_loop_speed_otg_mit_and_dual_axis(void)
             .preset_fn = NULL,
         };
         assert(Axis_Init(&axes[a], &opt) == PLAT_OK);
+        /* 确认上电默认即为 0.5 s 超时 + 低侧高阻尼制动，再在本双轴长仿真前暂放宽至 5 s */
+        assert(axes[a].safety.limits.comm_timeout_ms == 500U);
+        assert(axes[a].safety.limits.comm_timeout_action == COMM_TIMEOUT_DAMPING_BRAKE);
         assert(Axis_WriteParam(&axes[a], 0x0507U, PARAM_TYPE_U32, 5000U) == PLAT_OK);
     }
 
@@ -413,13 +419,24 @@ static void test_3_closed_loop_speed_otg_mit_and_dual_axis(void)
     Axis_ReadTelemetry(&axes[0], &tel0);
     assert(tel0.state == AXIS_STATE_OFF && tel0.fault_bits == 0U);
 
-    SimMcu_AdvanceTimeMs(6000U);
+    /* 切回默认 0.5 s 通信超时，验证断联进入低侧高阻尼制动 (DRIVE_PRIM_BRAKE_LOWSIDE) 且 CLEAR_FAULT 无死锁恢复 */
+    assert(Axis_WriteParam(&axes[1], 0x0507U, PARAM_TYPE_U32, 500U) == PLAT_OK);
     run_sim_ticks(axes, 2U, 20U);
+    SimMcu_AdvanceTimeMs(550U);
+    run_sim_ticks(axes, 2U, 40U);
     Axis_ReadTelemetry(&axes[1], &tel1);
-    assert(tel1.state == AXIS_STATE_FAULT && (tel1.fault_bits & FAULT_BIT_COMM_TIMEOUT) != 0U);
+    assert(tel1.state == AXIS_STATE_FAULT && tel1.fault_bits == FAULT_BIT_COMM_TIMEOUT);
+    assert(axes[1].fast_cmd_buf[axes[1].fast_cmd_idx].primitive == DRIVE_PRIM_BRAKE_LOWSIDE);
+    assert(!Mcu_PwmIsDisabled(1U));
+
+    assert(Axis_PostCommand(&axes[1], &clr));
+    run_sim_ticks(axes, 2U, 40U);
+    Axis_ReadTelemetry(&axes[1], &tel1);
+    assert(tel1.state == AXIS_STATE_OFF && tel1.fault_bits == 0U);
+    assert(Mcu_PwmIsDisabled(1U));
 
     puts("[PASS] Test 3: Dual-axis closed-loop Speed/OTG/MIT-CAN, fault isolation, 64B FreezeFrame "
-         "& Watchdog");
+         "& 0.5s High-Damping Watchdog");
 }
 
 static void test_4_auto_identify_rl(void)
@@ -706,7 +723,33 @@ static void test_8_auto_identify_load_dynamics(void)
     uint32_t raw;
     assert(Axis_ReadParam(&axis, 0x0606U, &pt, &raw) == PLAT_OK);
     assert(fabsf(bits_to_f32(raw) - res->load_inertia_eq) < 1e-6f);
-    puts("[PASS] Test 8: Auto-ID Load (J_eq, B, Coulomb friction, Static bias) + auto TLV save");
+
+    /* 验证外环一键自整定 (0x0408U speed_bandwidth_hz=15 Hz) 自动按辨识 J_eq/B 派生速度 PI 并稳定跟踪 */
+    assert(Axis_WriteParam(&axis, 0x0408U, PARAM_TYPE_F32, f32_to_bits(15.0f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 20U);
+    float w_v = PLAT_TWO_PI * 15.0f;
+    float exp_ki = w_v * w_v * axis.active_load.dynamics.inertia_eq;
+    assert(fabsf(axis.active_cfg.tuning.speed_ki - exp_ki) / exp_ki < 0.01f);
+    assert(axis.active_cfg.tuning.speed_kp > 0.1f);
+
+    /* 验证高摩擦轴标定拖动电流 (0x0509U calib_current_a=5.0 A) 可配并正确传递给 rotor-lut */
+    assert(Axis_WriteParam(&axis, 0x0509U, PARAM_TYPE_F32, f32_to_bits(5.0f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 20U);
+    assert(fabsf(axis.active_cfg.limits.calib_current_a - 5.0f) < 1e-4f);
+    CommissioningRunner tmp_comm;
+    assert(Commissioning_Start(&tmp_comm,
+                               COMM_TASK_CALIB_ROTOR_LUT,
+                               &axis.scratch,
+                               &axis.active_cfg,
+                               &axis.active_load) == PLAT_OK);
+    assert(fabsf(tmp_comm.test_current_a - 5.0f) < 1e-4f);
+    assert(Commissioning_Start(&tmp_comm,
+                               COMM_TASK_IDENTIFY_RL,
+                               &axis.scratch,
+                               &axis.active_cfg,
+                               &axis.active_load) == PLAT_OK);
+    assert(tmp_comm.test_current_a <= 2.01f);
+    puts("[PASS] Test 8: Auto-ID Load + Outer-Loop Bandwidth Auto-Tune & Calib Current Limit");
 }
 
 static void test_9_legacy_schema14_oen3_xip_compat(void)

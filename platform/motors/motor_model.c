@@ -64,6 +64,14 @@ PlatformStatus MotorModel_ResolveAndClamp(MotorConfig *cfg,
     {
         lim->current_limit_a = effective_ceiling_a;
     }
+    if (!is_positive_finite(lim->calib_current_a))
+    {
+        lim->calib_current_a = fminf(2.0f, lim->current_limit_a);
+    }
+    else if (lim->calib_current_a > lim->current_limit_a)
+    {
+        lim->calib_current_a = lim->current_limit_a;
+    }
 
     if (!is_positive_finite(th->thermal_tau_s))
     {

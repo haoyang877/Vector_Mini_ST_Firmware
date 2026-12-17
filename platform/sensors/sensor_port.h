@@ -160,6 +160,10 @@ typedef struct
     uint32_t lock_cos_sum;
     uint8_t lock_sample_cnt;
     uint16_t dual_mismatch_streak;
+
+    /* 20 kHz 异步 SPI 尾端预触发流水线状态（消除 ISR 内 DMA 同步空等） */
+    bool spi_pipeline_armed;
+    bool spi_pipeline_prefetched;
 } SensorFusionContext;
 
 const SpiAbsChipProfile *SensorFusion_GetMt6835Profile(void);  /* [ATOMIC] MT6835 21b CRC8 */
@@ -182,7 +186,9 @@ void SensorFusion_Init(SensorFusionContext *ctx,
                        float speed_pll_hz,
                        const SensorCalibView *calib); /* [INIT/CTRL_ISR] */
 
-void SensorFusion_BeginFast(SensorFusionContext *ctx, uint8_t axis); /* [FAST_ISR] 重叠传输 */
+void SensorFusion_BeginFast(SensorFusionContext *ctx,
+                            uint8_t axis,
+                            bool prefetched); /* [FAST_ISR] 同步或尾端异步预触发 SPI */
 
 void SensorFusion_StepFast(SensorFusionContext *ctx,
                            uint8_t axis,

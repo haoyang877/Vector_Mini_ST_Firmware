@@ -10,6 +10,12 @@
 #define CFG_ENABLE_SENSOR_LINEAR_HALL 1
 #endif
 
+#if defined(__clang__)
+#define COMM_COLD __attribute__((noinline, minsize))
+#else
+#define COMM_COLD
+#endif
+
 PlatformStatus Commissioning_Start(CommissioningRunner *runner,
                                    CommissioningTaskId task_id,
                                    ServiceScratch *scratch,
@@ -28,7 +34,13 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
     runner->load_copy = *load;
     runner->detected_dir = 1;
     runner->test_current_a = fminf(2.0f, 0.5f * cfg->limits.current_limit_a);
-    float i_low_target = fmaxf(0.30f, 0.35f * runner->test_current_a);
+    if (task_id == COMM_TASK_CALIB_ELEC_ZERO || task_id == COMM_TASK_CALIB_ROTOR_LUT)
+    {
+        float cfg_cal_i = cfg->limits.calib_current_a > 0.0f ? cfg->limits.calib_current_a
+                                                             : runner->test_current_a;
+        runner->test_current_a = MathFast_Clamp(cfg_cal_i, 0.5f, cfg->limits.current_limit_a);
+    }
+    float i_low_target = fmaxf(0.30f, 0.35f * fminf(runner->test_current_a, 2.0f));
     runner->test_voltage_v = fminf(3.0f, i_low_target * cfg->electrical.rs_ohm);
     if (runner->test_voltage_v < 0.25f)
     {
@@ -68,7 +80,7 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
 }
 
 /* 复用的高刚度稳速 PI（供 ID_LOAD 与双编标定共用，保持输出轴恒速且零重复代码） */
-static void drive_output_vel_pi(CommissioningRunner *runner,
+static COMM_COLD void drive_output_vel_pi(CommissioningRunner *runner,
                                 float v_ref,
                                 float vel_fb,
                                 float dt_s,
@@ -1278,7 +1290,7 @@ typedef struct
     float g;
 } DualHallParams;
 
-static float hall_raw_rad_from_sample(const DualCalibSample *smp,
+static COMM_COLD float hall_raw_rad_from_sample(const DualCalibSample *smp,
                                       const DualHallParams *hp,
                                       bool use_invert)
 {
@@ -1394,7 +1406,7 @@ static bool dual_resample_lut(const DualCalibSample *samples,
     return true;
 }
 
-static bool build_one_dir_dual_lut(const DualCalibSample *samples,
+static COMM_COLD bool build_one_dir_dual_lut(const DualCalibSample *samples,
                                    uint32_t sample_count,
                                    uint16_t start_rotor_q15,
                                    const DualHallParams *hp,
@@ -1549,35 +1561,35 @@ static bool finalize_dual_output(CommissioningRunner *runner)
     hp.sin_off = 0.5f * (float)(sin_max + sin_min);
     hp.cos_off = 0.5f * (float)(cos_max + cos_min);
 
-    /* Pass 1: 分别校验 CW 与 CCW 两圈行程、减速比与霍尔极性一致性 */
-    float motor_cw =
-        (float)(cw_samples[COMM_DUAL_HALF_SAMPLES - 1U].motor_rel_q15 - cw_samples[0].motor_rel_q15) *
-        PLAT_Q15_TO_RAD;
-    float motor_ccw = (float)(ccw_samples[COMM_DUAL_HALF_SAMPLES - 1U].motor_rel_q15 -
-                              ccw_samples[0].motor_rel_q15) *
-                      PLAT_Q15_TO_RAD;
-    float hall_cw = 0.0f;
-    float hall_ccw = 0.0f;
-    float prev_cw = hall_raw_rad_from_sample(&cw_samples[0], &hp, false);
-    float prev_ccw = hall_raw_rad_from_sample(&ccw_samples[0], &hp, false);
-    for (uint32_t k = 1U; k < COMM_DUAL_HALF_SAMPLES; ++k)
+    /* Pass 1: 共用逻辑校验 CW/CCW 两圈行程、减速比与霍尔极性一致性 */
+    const DualCalibSample *halves[2] = {cw_samples, ccw_samples};
+    float motor_tr[2] = {0.0f, 0.0f};
+    bool inv_dir[2] = {false, false};
+    for (unsigned h = 0U; h < 2U; ++h)
     {
-        float h1 = hall_raw_rad_from_sample(&cw_samples[k], &hp, false);
-        hall_cw += MathFast_WrapPi(h1 - prev_cw);
-        prev_cw = h1;
-        float h2 = hall_raw_rad_from_sample(&ccw_samples[k], &hp, false);
-        hall_ccw += MathFast_WrapPi(h2 - prev_ccw);
-        prev_ccw = h2;
+        const DualCalibSample *s = halves[h];
+        motor_tr[h] =
+            (float)(s[COMM_DUAL_HALF_SAMPLES - 1U].motor_rel_q15 - s[0].motor_rel_q15) *
+            PLAT_Q15_TO_RAD;
+        float hall_tr = 0.0f;
+        float prev_h = hall_raw_rad_from_sample(&s[0], &hp, false);
+        for (uint32_t k = 1U; k < COMM_DUAL_HALF_SAMPLES; ++k)
+        {
+            float cur = hall_raw_rad_from_sample(&s[k], &hp, false);
+            hall_tr += MathFast_WrapPi(cur - prev_h);
+            prev_h = cur;
+        }
+        inv_dir[h] = (hall_tr * ((float)hp.dir * motor_tr[h])) < 0.0f;
+        if (fabsf(hall_tr) < 6.0f || fabsf(fabsf(hall_tr) - fabsf(motor_tr[h]) / hp.g) > 0.25f)
+        {
+            return false;
+        }
     }
-    bool inv_cw = (hall_cw * ((float)hp.dir * motor_cw)) < 0.0f;
-    bool inv_ccw = (hall_ccw * ((float)hp.dir * motor_ccw)) < 0.0f;
-    if (inv_cw != inv_ccw || (motor_cw * motor_ccw) >= 0.0f || fabsf(hall_cw) < 6.0f ||
-        fabsf(hall_ccw) < 6.0f || fabsf(fabsf(hall_cw) - fabsf(motor_cw) / hp.g) > 0.25f ||
-        fabsf(fabsf(hall_ccw) - fabsf(motor_ccw) / hp.g) > 0.25f)
+    if (inv_dir[0] != inv_dir[1] || (motor_tr[0] * motor_tr[1]) >= 0.0f)
     {
         return false;
     }
-    hp.inverted = inv_cw;
+    hp.inverted = inv_dir[0];
 
     /* Pass 2: 先建 CW LUT 与相位 phi_cw，复用已用完的 cw_samples[0..255] 槽 (2048 B) 零 RAM 暂存 */
     float phi_cw = 0.0f;
@@ -1609,7 +1621,6 @@ static bool finalize_dual_output(CommissioningRunner *runner)
     float phase_mid = MathFast_Wrap2Pi(phi_cw + 0.5f * d_phi);
     float dc_hyst_rad = ((float)hp.dir * d_phi) / hp.g;
     float max_hyst_rad = 0.0f;
-    int32_t sum_mid = 0;
     for (uint32_t i = 0U; i < COMM_LUT_OUTPUT_LEN; ++i)
     {
         int32_t c_cw = (int32_t)lut_cw_tmp[i];
@@ -1619,19 +1630,8 @@ static bool finalize_dual_output(CommissioningRunner *runner)
         {
             max_hyst_rad = hyst_i;
         }
-        int32_t mid = (c_cw + c_ccw) / 2;
-        lut_out[i] = (int16_t)mid;
-        sum_mid += mid;
-    }
-    int32_t mean_mid = round_i32((float)sum_mid / (float)COMM_LUT_OUTPUT_LEN);
-    for (uint32_t i = 0U; i < COMM_LUT_OUTPUT_LEN; ++i)
-    {
-        int32_t v = (int32_t)lut_out[i] - mean_mid;
-        if (v < INT16_MIN || v > INT16_MAX)
-        {
-            return false;
-        }
-        lut_out[i] = (int16_t)v;
+        /* 两单向 LUT 均已零均值且合法 int16，直接取算术中点即可保证零均值与无溢出 */
+        lut_out[i] = (int16_t)((c_cw + c_ccw) >> 1);
     }
     smooth_circular_lut(lut_out, COMM_LUT_OUTPUT_LEN);
     smooth_circular_lut(lut_out, COMM_LUT_OUTPUT_LEN);

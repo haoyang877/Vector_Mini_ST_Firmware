@@ -537,6 +537,7 @@ PlatformStatus ParamStore_ExportModels(const ParamStoreContext *store,
     out_cfg->tuning.iq_ki = r->iq_ki;
     out_cfg->tuning.speed_kp = r->speed_kp;
     out_cfg->tuning.speed_ki = r->speed_ki;
+    out_cfg->tuning.speed_bandwidth_hz = r->speed_bandwidth_hz;
     out_cfg->tuning.pos_kp = r->pos_kp;
     out_cfg->tuning.pos_kd = r->pos_kd;
     out_cfg->tuning.mit_kp_max = r->mit_kp_max;
@@ -558,8 +559,26 @@ PlatformStatus ParamStore_ExportModels(const ParamStoreContext *store,
     out_cfg->limits.max_accel = r->max_accel;
     out_cfg->limits.max_jerk = r->max_jerk;
     out_cfg->limits.current_limit_a = r->current_limit_a;
+    out_cfg->limits.calib_current_a = r->calib_current_a;
 
-    /* 3. 计算减速机/结构极限出力折算到电机侧的最大相电流，执行 Board × Motor × Load 三重硬钳位 */
+    /* 3. 基于 ID_LOAD 辨识惯量 J_eq 与阻尼 B 的外环速度/位置一键极点配置自整定 */
+    if (isfinite(out_cfg->tuning.speed_bandwidth_hz) && out_cfg->tuning.speed_bandwidth_hz > 0.0f &&
+        isfinite(out_load->dynamics.inertia_eq) && out_load->dynamics.inertia_eq > 1e-6f)
+    {
+        const float zeta = 0.85f; /* 微过阻尼二阶极点，兼顾高抗扰刚度与近零超调 */
+        float w_v = PLAT_TWO_PI * out_cfg->tuning.speed_bandwidth_hz;
+        float j_eq = out_load->dynamics.inertia_eq;
+        float b_visc = out_load->dynamics.viscous_damping;
+        float kp_raw = 2.0f * zeta * w_v * j_eq - b_visc;
+        out_cfg->tuning.speed_kp = fmaxf(kp_raw, 0.25f * w_v * j_eq);
+        out_cfg->tuning.speed_ki = w_v * w_v * j_eq;
+        if (out_cfg->tuning.pos_kp <= 0.0f)
+        {
+            out_cfg->tuning.pos_kp = 0.25f * w_v;
+        }
+    }
+
+    /* 4. 计算减速机/结构极限出力折算到电机侧的最大相电流，执行 Board × Motor × Load 三重硬钳位 */
     float kt_est = 1.5f * (float)r->motor_pole_pairs * r->motor_flux_wb;
     float max_load_tau_nm = LoadModel_MaxMotorTorqueNm(out_load);
     float max_load_motor_i_a =

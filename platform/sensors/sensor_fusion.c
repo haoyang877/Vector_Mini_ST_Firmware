@@ -297,17 +297,20 @@ SENSOR_COLD void SensorFusion_Init(SensorFusionContext *ctx,
     }
 }
 
-void SensorFusion_BeginFast(SensorFusionContext *ctx, uint8_t axis)
+void SensorFusion_BeginFast(SensorFusionContext *ctx, uint8_t axis, bool prefetched)
 {
 #if CFG_ENABLE_SENSOR_SPI_ABS
     if (ctx->mode != FUSION_MODE_SENSORLESS && ctx->rotor_kind == SENSOR_KIND_SPI_ABS &&
         ctx->spi_profile != NULL)
     {
         Mcu_SpiBeginXfer(axis, ctx->spi_profile->tx_bytes, ctx->spi_profile->xfer_len);
+        ctx->spi_pipeline_armed = true;
+        ctx->spi_pipeline_prefetched = prefetched;
     }
 #else
     (void)ctx;
     (void)axis;
+    (void)prefetched;
 #endif
 }
 
@@ -352,6 +355,7 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
     {
         uint8_t rx[6] = {0};
         bool ok = Mcu_SpiFinishXfer(axis, rx, ctx->spi_profile->xfer_len);
+        ctx->spi_pipeline_armed = false;
         rotor_raw.angle_q15 = parse_spi_abs_raw(ctx->spi_profile, rx, ok, &rotor_raw.diag_flags);
         rotor_raw.valid = ok && ((rotor_raw.diag_flags & SENSOR_DIAG_CRC_ERR) == 0U);
     }
@@ -567,7 +571,9 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
             out_fb->rotor_pos_rad = rotor_pos_rad;
             out_fb->rotor_vel_rad_s = ctx->pll_vel_rad_s;
             out_fb->elec_vel_rad_s = ctx->pll_vel_rad_s * (float)ctx->pole_pairs;
-            out_fb->sensor_latency_s = ctx->sensor_latency_s;
+            out_fb->sensor_latency_s =
+                ctx->sensor_latency_s + (ctx->spi_pipeline_prefetched ? (0.85f * dt_s) : 0.0f);
+            ctx->spi_pipeline_prefetched = false;
             out_fb->active_source = ctx->rotor_kind;
             if (ctx->rotor_kind == SENSOR_KIND_ABZ_QUAD && ctx->abz_index_locked)
             {
@@ -677,16 +683,14 @@ SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
     /* 首次上电连续采集 16 帧（4 ms）线性霍尔均值后再解算多圈整圈数，将 12-bit 单拍噪底压低 4x */
     if (!ctx->multiturn_locked)
     {
-        const uint8_t avg_n = 16U;
         ctx->lock_sin_sum += (uint32_t)ctx->last_output_raw.sin_raw;
         ctx->lock_cos_sum += (uint32_t)ctx->last_output_raw.cos_raw;
-        ctx->lock_sample_cnt++;
-        if (ctx->lock_sample_cnt < avg_n)
+        if (++ctx->lock_sample_cnt < 16U)
         {
             return;
         }
-        uint16_t avg_sin = (uint16_t)((ctx->lock_sin_sum + (uint32_t)(avg_n >> 1U)) / avg_n);
-        uint16_t avg_cos = (uint16_t)((ctx->lock_cos_sum + (uint32_t)(avg_n >> 1U)) / avg_n);
+        uint16_t avg_sin = (uint16_t)((ctx->lock_sin_sum + 8U) >> 4U);
+        uint16_t avg_cos = (uint16_t)((ctx->lock_cos_sum + 8U) >> 4U);
         ctx->lock_sin_sum = 0U;
         ctx->lock_cos_sum = 0U;
         ctx->lock_sample_cnt = 0U;

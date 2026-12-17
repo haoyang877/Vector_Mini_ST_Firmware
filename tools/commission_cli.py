@@ -262,6 +262,7 @@ def decode_health_flags(flags: int) -> list[str]:
         (1 << 2, "MULTITURN_READY"),
         (1 << 3, "ZERO_SET"),
         (1 << 4, "FALLBACK_ACTIVE"),
+        (1 << 5, "DUAL_MISMATCH"),
     )
     return [label for bit, label in mapping if flags & bit]
 

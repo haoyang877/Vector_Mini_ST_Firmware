@@ -393,7 +393,11 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
 {
     uint32_t start_cycles = Mcu_CyclesNow();
 
-    SensorFusion_BeginFast(&axis->fusion, axis->axis_index);
+    /* 上拍末尾已异步预触发 SPI+DMA 时直接零等待收割；仅首拍冷启动或停线恢复时同步触发一次 */
+    if (!axis->fusion.spi_pipeline_armed)
+    {
+        SensorFusion_BeginFast(&axis->fusion, axis->axis_index, false);
+    }
 
     uint16_t raw_adc[MCU_ADC_CH_COUNT];
     Mcu_AdcReadFast(axis->axis_index, raw_adc);
@@ -529,8 +533,14 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
         }
     }
 
-    if (!axis->offsets.ready || fast_faults != FAULT_BIT_NONE ||
-        axis->safety.latched_faults != FAULT_BIT_NONE)
+    /* 纯通信超时且配置低侧高阻尼制动时放行 BRAKE_LOWSIDE；一旦叠加任何快环硬故障仍立即封波 */
+    bool allow_timeout_brake =
+        (axis->offsets.ready && fast_faults == FAULT_BIT_NONE &&
+         axis->safety.latched_faults == FAULT_BIT_COMM_TIMEOUT &&
+         axis->safety.limits.comm_timeout_action == COMM_TIMEOUT_DAMPING_BRAKE &&
+         cmd.primitive == DRIVE_PRIM_BRAKE_LOWSIDE);
+    if (!allow_timeout_brake && (!axis->offsets.ready || fast_faults != FAULT_BIT_NONE ||
+                                 axis->safety.latched_faults != FAULT_BIT_NONE))
     {
         cmd.primitive = DRIVE_PRIM_FREEWHEEL;
         cmd.reset_integrators = true;
@@ -580,6 +590,9 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     {
         Mcu_BrakeResistorSetDuty(axis->axis_index, Board_ComputeBrakeResistorDuty(elec.vbus_v));
     }
+
+    /* 尾端异步预触发下一拍 SPI+DMA（此时距上拍拉高 CS 已 >5 us，远超 MT6835/TLE5012 t_CSH 要求） */
+    SensorFusion_BeginFast(&axis->fusion, axis->axis_index, true);
 
     uint8_t next_s = axis->fast_status_idx ^ 1U;
     FastStatusSnap *snap = &axis->fast_status_buf[next_s];
@@ -744,7 +757,12 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
         {
             transition_state(axis, AXIS_STATE_FAULT, &fb);
         }
-        if (has_new_cmd && cmd.op == CMD_OP_CLEAR_FAULT && st.pwm_actually_off)
+        bool in_timeout_brake =
+            (axis->safety.latched_faults == FAULT_BIT_COMM_TIMEOUT &&
+             axis->safety.limits.comm_timeout_action == COMM_TIMEOUT_DAMPING_BRAKE);
+        if (has_new_cmd &&
+            (cmd.op == CMD_OP_CLEAR_FAULT || (in_timeout_brake && cmd.op == CMD_OP_DISABLE)) &&
+            (st.pwm_actually_off || in_timeout_brake))
         {
             uint32_t active_now = slow_faults | st.fast_fault_bits;
             if (Safety_TryClearFaults(&axis->safety, active_now))

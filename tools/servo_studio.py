@@ -63,9 +63,9 @@ PARAM_ENUMS: dict[str, list[dict[str, Any]]] = {
         {"value": 1, "label": "1 · 启用广义软限位"},
     ],
     "comm_timeout_action": [
-        {"value": 0, "label": "0 · 超时关波回 IDLE"},
-        {"value": 1, "label": "1 · 零力矩滑行"},
-        {"value": 2, "label": "2 · 锁故障 FAULT"},
+        {"value": 0, "label": "0 · 自由滑行关波 (Freewheel)"},
+        {"value": 1, "label": "1 · 低侧高阻尼制动 (推荐)"},
+        {"value": 2, "label": "2 · 软斜坡停机"},
     ],
     "load_motion_kind": [
         {"value": 0, "label": "0 · 旋转关节 / 直驱 (rad)"},

@@ -769,6 +769,7 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     uint16_t ezero = 4321U;
     uint32_t schema = 14U;
     uint32_t magic = 0x454E4332U;
+    uint32_t can_br_rec = 0x43420109U; /* 档位 9 = 1M / 3M */
     float h_sin_off = 2048.0f;
     float h_cos_off = 2048.0f;
     float h_sin_amp = 1200.0f;
@@ -791,6 +792,7 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     }
     memcpy(s14_blob + 2160U, &schema, 4U);
     memcpy(s14_blob + 2164U, &magic, 4U);
+    memcpy(s14_blob + 2168U, &can_br_rec, 4U);
     memcpy(s14_blob + 2188U, &h_sin_off, 4U);
     memcpy(s14_blob + 2192U, &h_cos_off, 4U);
     memcpy(s14_blob + 2196U, &h_sin_amp, 4U);
@@ -849,8 +851,9 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     SensorCalibView calib;
     assert(ParamStore_LoadAll(&store, 0U, board, YgRobotV1_ApplyJointPreset, &cfg, &load, &calib) ==
            PLAT_OK);
-    assert(store.factory_calib_valid && store.legacy_calib_loaded);
+    assert(store.factory_calib_valid && store.legacy_calib_loaded && store.legacy_oen3_valid);
     assert(store.ram.can_node_id == 6U);
+    assert(store.ram.can_nominal_bps == 1000000U && store.ram.can_data_bps == 3000000U);
     assert(fabsf(load.transmission.trans_ratio_rad_per_unit - 40.0f) < 1e-4f);
     uint16_t expected_ez = (uint16_t)(4321U * 14U + 32768U);
     assert(calib.elec_zero_q15 == expected_ez && calib.direction == -1);
@@ -861,10 +864,32 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     assert(fabsf(calib.dual_phase_offset_rad - 0.25f) < 1e-5f);
     assert(fabsf(calib.joint_zero_rad - 0.50f) < 1e-5f);
 
-    /* 在 Page B 保存新的 5D 用户调参后重启，验证旧 schema14 出厂标定零损坏且新参数生效 */
+    /* 验证 0x70 坐标指纹与现役 Param_CoordinateCrc 6 段串接 CRC32 逐比特一致 */
+    uint32_t ref_crc = 0xFFFFFFFFU;
+    ref_crc = MathFast_Crc32Update(ref_crc, s14_blob + 16U, 4U);
+    ref_crc = MathFast_Crc32Update(ref_crc, s14_blob + 36U, 2056U);
+    ref_crc = MathFast_Crc32Update(ref_crc, s14_blob + 2188U, 20U);
+    ref_crc = MathFast_Crc32Update(ref_crc, oen + 0U, 4U);
+    ref_crc = MathFast_Crc32Update(ref_crc, oen + 8U, 20U);
+    ref_crc = MathFast_Crc32Update(ref_crc, oen + 28U, 2052U);
+    ref_crc = ~ref_crc;
+    uint32_t got_saved_crc = 0U;
+    uint32_t got_active_crc = 0U;
+    assert(ParamStore_ComputeCoordinateCrc(&store, &calib, true, &got_saved_crc));
+    assert(ParamStore_ComputeCoordinateCrc(&store, &calib, false, &got_active_crc));
+    assert(got_saved_crc == ref_crc && got_active_crc == ref_crc);
+
+    /* 校验 Page B 未保存前 ReadSaved 真实从 Flash 还原而不回传未保存 RAM 修改 */
     assert(ParamStore_Write(
                &store, board, 0x060DU, PARAM_TYPE_F32, f32_to_bits(180.0f), AXIS_STATE_OFF, NULL) ==
            PLAT_OK);
+    ParamType saved_pt = PARAM_TYPE_U32;
+    uint32_t saved_raw = 0U;
+    assert(ParamStore_ReadSaved(&store, YgRobotV1_ApplyJointPreset, 0x060DU, &saved_pt, &saved_raw) ==
+           PLAT_OK);
+    float saved_notch = 0.0f;
+    memcpy(&saved_notch, &saved_raw, 4U);
+    assert(fabsf(saved_notch) < 1e-3f);
     assert(ParamStore_SaveUser(&store, 0U) == PLAT_OK);
 
     ParamStoreContext rebooted;
@@ -873,9 +898,54 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
                &rebooted, 0U, board, YgRobotV1_ApplyJointPreset, &cfg, &load, &reboot_calib) ==
            PLAT_OK);
     assert(rebooted.legacy_calib_loaded && reboot_calib.elec_zero_q15 == expected_ez);
+    assert(rebooted.ram.can_nominal_bps == 1000000U && rebooted.ram.can_data_bps == 3000000U);
     assert(reboot_calib.rotor_lut_q15_xip != NULL && reboot_calib.output_lut_q15_xip != NULL);
     assert(fabsf(load.notch[0].center_freq_hz - 180.0f) < 1e-3f);
-    puts("[PASS] Test 9: Legacy schema14 + OEN3 zero-RAM XIP import + Page B coexistence");
+    /* Page A 原始 4372 B 字节必须 100% 零改动，保障随时一键回退旧固件 */
+    assert(memcmp(Mcu_FlashXipPtr(layout->factory_page_addr), s14_blob, sizeof(s14_blob)) == 0);
+
+    /* 验证直驱 Roll (0x05) 无 OEN3 时正确继承 schema14 mechanical_zero_q15 (offset 38) */
+    SimMcu_ResetAll();
+    memset(s14_blob, 0, sizeof(s14_blob));
+    node = 5.0f;
+    pp = 21.0f;
+    uint16_t mz_roll = 16384U; /* pi/2 */
+    memcpy(s14_blob + 0U, &node, 4U);
+    memcpy(s14_blob + 16U, &pp, 4U);
+    memcpy(s14_blob + 20U, &rs, 4U);
+    memcpy(s14_blob + 24U, &ld, 4U);
+    memcpy(s14_blob + 28U, &lq, 4U);
+    memcpy(s14_blob + 32U, &flux, 4U);
+    memcpy(s14_blob + 36U, &ezero, 2U);
+    memcpy(s14_blob + 38U, &mz_roll, 2U);
+    s14_blob[40] = 0x07U; /* LUT | ELEC_ZERO | MECH_ZERO */
+    memcpy(s14_blob + 2160U, &schema, 4U);
+    memcpy(s14_blob + 2164U, &magic, 4U);
+    crc = 0xFFFFFFFFU;
+    for (size_t i = 0U; i < 2288U; ++i)
+    {
+        if (i >= 2140U && i < 2144U)
+        {
+            continue;
+        }
+        crc ^= s14_blob[i];
+        for (uint8_t b = 0U; b < 8U; ++b)
+        {
+            crc = (crc >> 1U) ^ (0xEDB88320U & (0U - (crc & 1U)));
+        }
+    }
+    motor_crc = ~crc;
+    memcpy(s14_blob + 2140U, &motor_crc, 4U);
+    assert(Mcu_FlashErasePage(layout->factory_page_addr) == PLAT_OK);
+    assert(Mcu_FlashWrite(layout->factory_page_addr, s14_blob, 2288U) == PLAT_OK);
+    assert(ParamStore_LoadAll(&store, 0U, board, YgRobotV1_ApplyJointPreset, &cfg, &load, &calib) ==
+           PLAT_OK);
+    assert(store.legacy_calib_loaded && !store.legacy_oen3_valid);
+    assert(store.ram.can_node_id == 5U && store.legacy_mech_zero_q15 == mz_roll);
+    assert((calib.calib_flags & SENSOR_CALIB_FLAG_JOINT_ZERO) != 0U);
+    assert(fabsf(calib.joint_zero_rad - (0.5f * PLAT_PI)) < 1e-4f);
+    puts("[PASS] Test 9: Legacy schema14 + OEN3 zero-RAM XIP import (CAN bitrate/0x70 CRC/Roll zero) "
+         "+ Page B coexistence");
 }
 
 static void test_10_full_angle_calibration_and_zero_persistence(void)

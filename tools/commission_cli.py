@@ -45,19 +45,27 @@ from upgrade_client import (  # noqa: E402
 MSG_GET_INFO = 1
 MSG_GET_CAPS = 2
 MSG_GET_STATUS = 3
+MSG_ENABLE = 101
 MSG_CLEAR_FAULT = 107
 MSG_GET_STATE = 108
 MSG_STOP = 110
 MSG_CONTROL = 116
 MSG_START = 117
+MSG_RENEW_MOTION = 118
 MSG_READ_PARAM = 120
 MSG_WRITE_PARAM = 121
 MSG_SAVE_PARAM = 122
+MSG_READ_SAVED_PARAM = 123
+MSG_MOTION_FEEDBACK = 124
 MSG_RESTORE_DEFAULTS = 125
+MSG_OUTPUT_FEEDBACK = 126
 MSG_FREEZE_FRAME = 128
 MSG_DIAGNOSTICS = 129
 MSG_SCOPE = 130
 MSG_CALIBRATION = 160
+MSG_JOB_STATUS = 161
+MSG_JOB_CANCEL = 162
+V5_STATE_SELECTOR = b"\x80"
 
 SCOPE_CAPACITY = 384
 SCOPE_STATE_NAMES: dict[int, str] = {
@@ -80,8 +88,10 @@ RESULT_NAMES: dict[int, str] = {
     4: "BAD_FIELD",
     5: "DENIED",
     6: "BUSY",
+    7: "FORBIDDEN",
     8: "FAILED",
     11: "OUT_OF_RANGE",
+    17: "FAULT",
 }
 
 STATE_NAMES: dict[int, str] = {
@@ -314,10 +324,70 @@ class AxisStateSnapshot:
         }
 
 
+def decode_feedback_45b(payload: bytes) -> dict[str, Any]:
+    """解码现役 5 号机标准 45 字节状态/124 运动反馈载荷。"""
+    if len(payload) != 45:
+        raise ValueError(f"期望 45 字节现役反馈载荷，实收 {len(payload)} 字节")
+    code, corr_seq, faults = struct.unpack_from("<HHI", payload, 0)
+    ref_pos, pos_mrad, ref_vel, vel_mrads = struct.unpack_from("<4i", payload, 8)
+    valid = struct.unpack_from("<H", payload, 24)[0]
+    vbus_cv, ibus_ma, iq_ref_ma, iq_ma, mcu_tc, mot_tc, vq_mv, vd_mv = struct.unpack_from(
+        "<8h", payload, 26
+    )
+    node, state, mode = struct.unpack_from("<3B", payload, 42)
+
+    def opt(bit: int, raw: int, scale: float) -> float | None:
+        return round(raw * scale, 6) if (valid & (1 << bit)) else None
+
+    return {
+        "result_code": code,
+        "result_name": RESULT_NAMES.get(code, f"ERR_{code}"),
+        "correlated_seq": corr_seq,
+        "fault_bits": faults,
+        "valid_bits": valid,
+        "ref_pos_rad": opt(0, ref_pos, 1e-3),
+        "actual_pos_rad": opt(1, pos_mrad, 1e-3),
+        "ref_vel_rad_s": opt(2, ref_vel, 1e-3),
+        "actual_vel_rad_s": opt(3, vel_mrads, 1e-3),
+        "vbus_v": opt(4, vbus_cv, 1e-2),
+        "ibus_a": opt(5, ibus_ma, 1e-3),
+        "iq_ref_a": opt(6, iq_ref_ma, 1e-3),
+        "iq_a": opt(7, iq_ma, 1e-3),
+        "mcu_temp_c": opt(8, mcu_tc, 1e-2),
+        "motor_temp_c": opt(9, mot_tc, 1e-2),
+        "vq_v": opt(10, vq_mv, 1e-3),
+        "vd_v": opt(11, vd_mv, 1e-3),
+        "node": node,
+        "state": state,
+        "state_name": STATE_NAMES.get(state, f"STATE_{state}"),
+        "mode": mode,
+        "mode_name": MODE_NAMES.get(mode, f"MODE_{mode}"),
+    }
+
+
 def decode_feedback_44b(payload: bytes) -> AxisStateSnapshot:
-    """解码 proto_yg_ext.c 的 44 字节状态反馈载荷。"""
+    """解码 proto_yg_ext.c 的 44 字节扩展反馈（并自动兼容现役 45 字节反馈）。"""
+    if len(payload) == 45:
+        fb = decode_feedback_45b(payload)
+        return AxisStateSnapshot(
+            result_code=int(fb["result_code"]),
+            sequence=int(fb["correlated_seq"]),
+            fault_bits=int(fb["fault_bits"]),
+            valid_bits=int(fb["valid_bits"]),
+            joint_pos_rad=fb["actual_pos_rad"],
+            joint_vel_rad_s=fb["actual_vel_rad_s"],
+            vbus_v=fb["vbus_v"],
+            iq_a=fb["iq_a"],
+            motor_temp_c=fb["motor_temp_c"],
+            torque_est_nm=None,
+            dist_effort_est=None,
+            node=int(fb["node"]),
+            state=int(fb["state"]),
+            mode=int(fb["mode"]),
+            sensor_health=0,
+        )
     if len(payload) != 44:
-        raise ValueError(f"期望 44 字节反馈载荷，实收 {len(payload)} 字节")
+        raise ValueError(f"期望 44 或 45 字节反馈载荷，实收 {len(payload)} 字节")
     code, seq, faults = struct.unpack_from("<HHI", payload, 0)
     _, pos_mrad, _, vel_mrads = struct.unpack_from("<4i", payload, 8)
     valid = struct.unpack_from("<H", payload, 24)[0]
@@ -588,8 +658,43 @@ class Platform5dClient:
         }
 
     def get_state(self) -> AxisStateSnapshot:
-        """读取 Type 108 44 字节实时遥测状态。"""
-        return decode_feedback_44b(self.request(MSG_GET_STATE))
+        """读取 Type 108 44 字节 v5 扩展遥测状态（带 0x80 选择子，兼容路线 A 现役固件）。"""
+        return decode_feedback_44b(self.request(MSG_GET_STATE, V5_STATE_SELECTOR))
+
+    def get_state_legacy(self, selector: int | None = None) -> dict[str, Any]:
+        """按 5 号机现役协议读取 Type 108 45 字节标准状态反馈。"""
+        payload = b"" if selector is None else bytes([selector & 0xFF])
+        return decode_feedback_45b(self.request(MSG_GET_STATE, payload))
+
+    def start_mode_legacy(self, mode: int, start_flags: int = 0) -> tuple[int, int]:
+        """按 5 号机现役协议发送 Type 117 显式启相命令，返回 (result, detail)。"""
+        rep = self.request(MSG_START, struct.pack("<BBBB", mode, start_flags, 0, 0))
+        return struct.unpack_from("<HH", rep, 0)
+
+    def renew_motion_legacy(self, counter: int) -> tuple[int, int]:
+        """按 5 号机现役协议发送 Type 118 运动租约续期，返回 (result, detail)。"""
+        rep = self.request(MSG_RENEW_MOTION, struct.pack("<I", counter))
+        return struct.unpack_from("<HH", rep, 0)
+
+    def read_output_feedback(self) -> dict[str, Any]:
+        """按 5 号机现役协议读取 Type 126 32 字节输出轴双编反馈。"""
+        rep = self.request(MSG_OUTPUT_FEEDBACK)
+        code, detail = struct.unpack_from("<HH", rep, 0)
+        if code != 0 or len(rep) != 32:
+            raise RuntimeError(f"Type 126 读取失败: code={code} detail={detail}")
+        ver, flags, age_ms, hall_m, trk_m, zero_m, gear_m, cnt = struct.unpack_from(
+            "<HHI4iI", rep, 4
+        )
+        return {
+            "version": ver,
+            "flags": flags,
+            "age_ms": age_ms,
+            "hall_rad": round(hall_m * 1e-3, 6) if (flags & 1) else None,
+            "tracked_rad": round(trk_m * 1e-3, 6) if (flags & 2) else None,
+            "zero_rad": round(zero_m * 1e-3, 6),
+            "gear_ratio": round(gear_m * 1e-3, 6),
+            "sample_counter": cnt,
+        }
 
     def stop(self) -> int:
         """发送 Type 110 停机关波命令并返回状态码。"""

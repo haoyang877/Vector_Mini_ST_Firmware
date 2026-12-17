@@ -130,6 +130,15 @@ typedef struct AxisRuntime
     float factory_joint_zero_rad; /* Page A 原始机械零位，用于与 Page B 用户偏置正交叠加 */
     uint8_t pending_comm_save;    /* 0=无 1=辨识写PageB 2=标定后处理并写PageA 3=置零写PageB */
     volatile uint32_t pending_comm_fault;
+    uint32_t session_epoch;
+    uint32_t outer_tick_count;
+    uint32_t last_output_update_ms;
+    uint32_t comm_epoch;
+    float last_iq_ref_a;
+    bool output_seen;
+    bool host_pos_unlimited;
+    uint8_t last_comm_result;
+    uint8_t last_comm_committed;
     bool bootload_requested;
     uint32_t bootload_arg;
 
@@ -223,5 +232,16 @@ PlatformStatus Axis_WriteParam(AxisRuntime *axis,
                                uint32_t raw_bits);          /* [SERVICE] */
 PlatformStatus Axis_SaveUserParams(AxisRuntime *axis);      /* [SERVICE] */
 PlatformStatus Axis_RestoreUserDefaults(AxisRuntime *axis); /* [SERVICE] */
+PlatformStatus Axis_ReadSavedParam(const AxisRuntime *axis,
+                                   uint16_t param_id,
+                                   ParamType *out_type,
+                                   uint32_t *out_raw_bits); /* [SERVICE] */
+void Axis_ReadParamStatus(const AxisRuntime *axis,
+                          uint32_t *out_rev,
+                          uint32_t *out_saved_rev,
+                          uint8_t *out_flags); /* [SERVICE] */
+bool Axis_ReadCoordinateCrc(const AxisRuntime *axis,
+                            bool saved_only,
+                            uint32_t *out_crc); /* [SERVICE] */
 
 #endif /* AXIS_RUNTIME_H */

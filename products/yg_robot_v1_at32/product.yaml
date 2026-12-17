@@ -22,5 +22,6 @@ features:
   load_dob: true
   commissioning: true
   factory_test_in_app: false
+  legacy_host_compat: true
 
 protocol: yg_ext

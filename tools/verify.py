@@ -407,8 +407,9 @@ def gate_at32f456_full_link() -> dict | None:
     if gen_hdr != checked_in:
         raise AssertionError("products/yg_robot_v1_at32/generated_product_config.h is out of sync!")
     for name, m in report["targets"].items():
-        if m["bin_bytes"] > 56000:
-            raise AssertionError(f"AT32 {name} .bin exceeded 56000 B budget: {m['bin_bytes']} B")
+        # AT32F456 开启路线 A 5号机现役协议兼容层，软门禁为 64000 B（硬件 LoaderApp 槽位 96 KiB）
+        if m["bin_bytes"] > 64000:
+            raise AssertionError(f"AT32 {name} .bin exceeded 64000 B budget: {m['bin_bytes']} B")
         if m.get("er_fast_bytes", 0) == 0 or m["er_fast_bytes"] > 12288:
             raise AssertionError(f"AT32 {name} ER_FAST out of budget: {m.get('er_fast_bytes')} B")
         if m.get("total_sram_used_bytes", 99999) > 32768:

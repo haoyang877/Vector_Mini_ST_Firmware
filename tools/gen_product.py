@@ -216,6 +216,7 @@ def render_header(manifest: dict[str, Any]) -> str:
         f"#define CFG_ENABLE_LOAD_DOB {1 if features.get('load_dob') else 0}",
         f"#define CFG_ENABLE_COMMISSIONING {1 if features.get('commissioning') else 0}",
         f"#define CFG_ENABLE_FACTORY_TEST {1 if features.get('factory_test_in_app') else 0}",
+        f"#define CFG_ENABLE_LEGACY_HOST_COMPAT {1 if features.get('legacy_host_compat') else 0}",
         "",
         "#endif /* GENERATED_PRODUCT_CONFIG_H */",
         "",

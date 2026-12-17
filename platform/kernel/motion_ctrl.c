@@ -178,6 +178,10 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
     float effort_cmd = 0.0f;
     switch (target->mode)
     {
+    case CTRL_MODE_CURRENT_IQ:
+        /* 现役主控模式 1 直接给电机侧 Iq (A)，零传动效率折算误差 */
+        return MathFast_Clamp(target->payload.current.iq_a, -i_lim_a, i_lim_a);
+
     case CTRL_MODE_TORQUE:
         effort_cmd =
             MathFast_Clamp(target->payload.torque.torque_nm, -max_out_effort, max_out_effort);
@@ -209,7 +213,7 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
             MotionCtrl_Reset(motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
         }
         float pos_target = target->payload.position.pos_rad;
-        if (cfg->limits.pos_limit_enabled)
+        if (cfg->limits.pos_limit_enabled && !target->payload.position.unlimited)
         {
             pos_target = MathFast_Clamp(pos_target, cfg->limits.pos_min, cfg->limits.pos_max);
         }
@@ -246,7 +250,7 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
     case CTRL_MODE_SYNC_POSITION:
     {
         float pos_target = target->payload.position.pos_rad;
-        if (cfg->limits.pos_limit_enabled)
+        if (cfg->limits.pos_limit_enabled && !target->payload.position.unlimited)
         {
             pos_target = MathFast_Clamp(pos_target, cfg->limits.pos_min, cfg->limits.pos_max);
         }

@@ -379,6 +379,33 @@ class TestCommissionCliOffline(unittest.TestCase):
         self.assertIn("hall_cos_raw", m)
         self.assertIn("rotor_mech_q15", m)
 
+    def test_legacy_45b_golden_feedback_decode(self) -> None:
+        """现役 5 号机 45B 黄金反馈向量须逐字段精确解码，且 decode_feedback_44b 自动兼容 45B。"""
+        # 来源: yg_protocol_motor_live_v1_9_vectors.json -> live_current_feedback
+        golden_45b = bytes.fromhex(
+            "00007b0000000000000000801efbffff00000080c4090000fa0dea0b7d0006ff07fff609008024fa3f00010601"
+        )
+        fb = cli.decode_feedback_45b(golden_45b)
+        self.assertEqual(fb["result_code"], 0)
+        self.assertEqual(fb["correlated_seq"], 123)
+        self.assertEqual(fb["valid_bits"], 0x0DFA)
+        self.assertIsNone(fb["ref_pos_rad"])
+        self.assertAlmostEqual(float(fb["actual_pos_rad"]), -1.250, places=3)
+        self.assertAlmostEqual(float(fb["actual_vel_rad_s"]), 2.500, places=3)
+        self.assertAlmostEqual(float(fb["vbus_v"]), 30.50, places=2)
+        self.assertAlmostEqual(float(fb["iq_ref_a"]), -0.250, places=3)
+        self.assertAlmostEqual(float(fb["iq_a"]), -0.249, places=3)
+        self.assertEqual(fb["node"], 1)
+        self.assertEqual(fb["state"], 6)
+        self.assertEqual(fb["mode"], 1)
+
+        snap = cli.decode_feedback_44b(golden_45b)
+        self.assertEqual(snap.node, 1)
+        self.assertEqual(snap.state, 6)
+        self.assertEqual(snap.mode, 1)
+        self.assertAlmostEqual(float(snap.joint_pos_rad), -1.250, places=3)
+        self.assertAlmostEqual(float(snap.iq_a), -0.249, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -185,9 +185,14 @@ typedef struct
     UserParamRam ram;
     uint32_t active_page_addr;
     uint32_t active_sequence;
+    uint32_t ram_revision;
+    uint32_t saved_revision;
+    uint16_t legacy_mech_zero_q15;
     bool loaded_from_flash;
     bool factory_calib_valid;
     bool legacy_calib_loaded; /* true=从现役 schema14 Flash 无损 XIP 映射出厂标定 */
+    bool legacy_oen3_valid;   /* true=Page A 含完整校验通过的现役 OEN3 扩展 */
+    bool last_save_failed;
 } ParamStoreContext;
 
 typedef bool (*MotorPresetApplyFn)(uint32_t preset_id, UserParamRam *ram);
@@ -236,5 +241,16 @@ PlatformStatus ParamStore_SaveFactoryCalib(ParamStoreContext *store,
                                            const void *blob,
                                            size_t blob_bytes,
                                            SensorCalibView *out_calib); /* [SERVICE] */
+
+PlatformStatus ParamStore_ReadSaved(const ParamStoreContext *store,
+                                    MotorPresetApplyFn preset_fn,
+                                    uint16_t param_id,
+                                    ParamType *out_type,
+                                    uint32_t *out_raw_bits); /* [SERVICE] 真实读 Flash */
+
+bool ParamStore_ComputeCoordinateCrc(const ParamStoreContext *store,
+                                     const SensorCalibView *calib,
+                                     bool saved_only,
+                                     uint32_t *out_crc); /* [SERVICE] 0x70 坐标指纹 v1 */
 
 #endif /* PARAM_STORE_H */

@@ -60,6 +60,15 @@ typedef struct
                                  ScopeSample *out_samples,
                                  uint8_t *out_count,
                                  AxisScopeStatus *out_status);
+    /* 可选现役主控参数服务扩展回调（120-125 版本/已存读回/0x70 坐标指纹，NULL 自动降级） */
+    PlatformStatus (*read_saved_param)(
+        void *ctx, uint8_t axis, uint16_t param_id, ParamType *out_type, uint32_t *out_raw_bits);
+    void (*read_param_status)(void *ctx,
+                              uint8_t axis,
+                              uint32_t *out_rev,
+                              uint32_t *out_saved_rev,
+                              uint8_t *out_flags);
+    bool (*read_coord_crc)(void *ctx, uint8_t axis, bool saved_only, uint32_t *out_crc);
 } DriveService;
 
 /* 协议收发接口（注入自板级/MCU CAN，便于纯离线协议单测） */

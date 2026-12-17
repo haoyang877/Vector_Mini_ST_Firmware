@@ -248,6 +248,8 @@ static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, 
         next_state == AXIS_STATE_BOOTLOAD)
     {
         axis->active_mode = CTRL_MODE_NONE;
+        axis->host_pos_unlimited = false;
+        axis->last_iq_ref_a = NAN;
         MotionCtrl_Reset(&axis->motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
 #if CFG_ENABLE_LOAD_NOTCH
         LoadFilterBank_Reset(&axis->load_filters);
@@ -264,6 +266,8 @@ static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, 
     }
     else if (next_state == AXIS_STATE_RUN)
     {
+        axis->session_epoch++;
+        axis->last_iq_ref_a = 0.0f;
         MotionCtrl_Reset(&axis->motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
 #if CFG_ENABLE_LOAD_NOTCH
         LoadFilterBank_Reset(&axis->load_filters);
@@ -315,6 +319,7 @@ AXIS_COLD PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt
     axis->outer_divider = (uint8_t)(opt->pwm_freq_hz / opt->outer_freq_hz);
     axis->outer_budget_cycles = (Mcu_CyclesPerUs() * 1000000U) / opt->outer_freq_hz;
     axis->state = AXIS_STATE_OFF;
+    axis->last_iq_ref_a = NAN;
 
     Mcu_PwmDisable(axis->axis_index);
     PlatformStatus st = Board_PowerStageInit(axis->axis_index);
@@ -650,9 +655,15 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
     }
 
     /* 2. 消费 Fast 快照 + 外环多传感融合 */
+    axis->outer_tick_count++;
     FastStatusSnap st = axis->fast_status_buf[axis->fast_status_idx];
     AxisFeedback fb = st.feedback;
     SensorFusion_StepOuter(&axis->fusion, axis->axis_index, axis->outer_dt_s, &fb);
+    if (axis->fusion.last_output_valid || axis->fusion.multiturn_locked)
+    {
+        axis->last_output_update_ms = now_ms;
+        axis->output_seen = true;
+    }
 
     /* 3. 低速温度采集与智能栅驱故障 */
     if (axis->board->has_mosfet_temp)
@@ -784,7 +795,42 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
         switch (cmd.op)
         {
         case CMD_OP_DISABLE:
+            if (axis->state == AXIS_STATE_CALIBRATE)
+            {
+                axis->last_comm_result = 3U; /* CANCELLED */
+            }
             transition_state(axis, AXIS_STATE_OFF, &fb);
+            break;
+
+        case CMD_OP_START_MODE:
+            if (axis->state == AXIS_STATE_OFF && st.offsets_ready &&
+                axis->active_cfg.electrical.identified_valid &&
+                (cmd.mode == CTRL_MODE_CURRENT_IQ || cmd.mode == CTRL_MODE_TORQUE ||
+                 cmd.mode == CTRL_MODE_SPEED || cmd.mode == CTRL_MODE_POSITION_OTG))
+            {
+                AxisCommand hold_target;
+                memset(&hold_target, 0, sizeof(hold_target));
+                hold_target.op = CMD_OP_SET_TARGET;
+                hold_target.mode = cmd.mode;
+                axis->host_pos_unlimited =
+                    (cmd.mode == CTRL_MODE_POSITION_OTG && cmd.payload.start.flags == 1U);
+                if (cmd.mode == CTRL_MODE_POSITION_OTG)
+                {
+                    hold_target.payload.position.pos_rad = fb.joint_pos_rad;
+                    hold_target.payload.position.unlimited = axis->host_pos_unlimited;
+                }
+                axis->active_target = hold_target;
+                axis->active_mode = cmd.mode;
+                Safety_FeedCommWatchdog(&axis->safety, now_ms);
+                transition_state(axis, AXIS_STATE_RUN, &fb);
+            }
+            break;
+
+        case CMD_OP_RENEW_LEASE:
+            if (axis->state == AXIS_STATE_RUN)
+            {
+                Safety_FeedCommWatchdog(&axis->safety, now_ms);
+            }
             break;
 
         case CMD_OP_SET_TARGET:
@@ -793,6 +839,10 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
             {
                 bool mode_changed = (axis->active_mode != cmd.mode);
                 axis->active_target = cmd;
+                if (cmd.mode == CTRL_MODE_POSITION_OTG && axis->host_pos_unlimited)
+                {
+                    axis->active_target.payload.position.unlimited = true;
+                }
                 axis->active_mode = cmd.mode;
                 if (axis->state != AXIS_STATE_RUN)
                 {
@@ -826,6 +876,9 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
                     fb.joint_pos_rad = 0.0f;
                     fb.health_flags |= SENSOR_HEALTH_ZERO_SET | SENSOR_HEALTH_MULTITURN_READY;
                     MotionCtrl_Reset(&axis->motion, 0.0f, fb.joint_vel_rad_s);
+                    axis->comm_epoch++;
+                    axis->last_comm_result = 1U;
+                    axis->last_comm_committed = 0U;
                     axis->pending_comm_save = 3U; /* 持久化至 Page B，不擦写 Page A 出厂标定 */
                 }
                 else if (Commissioning_Start(&axis->commissioning,
@@ -834,6 +887,9 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
                                              &axis->active_cfg,
                                              &axis->active_load) == PLAT_OK)
                 {
+                    axis->comm_epoch++;
+                    axis->last_comm_result = 1U;
+                    axis->last_comm_committed = 0U;
                     axis->pending_comm_save = 0U;
                     transition_state(axis, AXIS_STATE_CALIBRATE, &fb);
                 }
@@ -844,6 +900,7 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
         case CMD_OP_CANCEL_COMMISSIONING:
             if (axis->state == AXIS_STATE_CALIBRATE)
             {
+                axis->last_comm_result = 3U; /* CANCELLED */
                 transition_state(axis, AXIS_STATE_OFF, &fb);
             }
             break;
@@ -953,12 +1010,17 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
             run_cmd.d_ref = 0.0f;
             run_cmd.q_ref = iq_ref_a;
         }
+        axis->last_iq_ref_a = run_cmd.q_ref;
         publish_fast_cmd(axis, &run_cmd);
     }
     else if (axis->state == AXIS_STATE_CALIBRATE)
     {
         if (axis->pending_comm_save != 0U || axis->commissioning.active_task == COMM_TASK_NONE)
         {
+            if (axis->pending_comm_save == 0U && axis->last_comm_result == 1U)
+            {
+                axis->last_comm_result = 4U; /* FAILED */
+            }
             transition_state(axis, AXIS_STATE_OFF, &fb);
         }
     }
@@ -974,7 +1036,7 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
         publish_fast_cmd(axis, &brake_cmd);
     }
 
-    /* 9. 发布遥测快照（含实测广义出力与 DOB 外部扰动估计） */
+    /* 9. 发布遥测快照（含实测广义出力、DOB 扰动与现役 45B/126 所需完整字段） */
     uint8_t next_t = axis->telemetry_idx ^ 1U;
     AxisTelemetry *tel = &axis->telemetry_buf[next_t];
     tel->seq = axis->telemetry_buf[axis->telemetry_idx].seq + 1U;
@@ -984,16 +1046,87 @@ void Axis_ControlTickOuter(AxisRuntime *axis)
     tel->warning_bits = axis->safety.warning_bits;
     tel->joint_pos_rad = fb.joint_pos_rad;
     tel->joint_vel_rad_s = fb.joint_vel_rad_s;
+    tel->ref_pos_rad =
+        (axis->state == AXIS_STATE_RUN && axis->active_mode == CTRL_MODE_POSITION_OTG)
+            ? axis->motion.otg_pos
+            : ((axis->state == AXIS_STATE_RUN && axis->active_mode == CTRL_MODE_SYNC_POSITION)
+                   ? axis->active_target.payload.position.pos_rad
+                   : NAN);
+    tel->ref_vel_rad_s =
+        (axis->state == AXIS_STATE_RUN &&
+         (axis->active_mode == CTRL_MODE_SPEED || axis->active_mode == CTRL_MODE_POSITION_OTG ||
+          axis->active_mode == CTRL_MODE_SYNC_POSITION))
+            ? axis->motion.speed_ramped
+            : NAN;
+    tel->rotor_pos_rad = fb.rotor_pos_rad;
+    tel->rotor_vel_rad_s = fb.rotor_vel_rad_s;
+    tel->iq_ref_a = (axis->state == AXIS_STATE_RUN) ? axis->last_iq_ref_a : NAN;
     tel->iq_a = st.iq_a;
     tel->id_a = st.id_a;
+    tel->ibus_a = st.ibus_a;
+    tel->vq_v = st.vq_v;
+    tel->vd_v = st.vd_v;
     tel->torque_est_nm = applied_out_effort;
     tel->dist_effort_est = axis->load_dob.dist_effort_hat;
     tel->vbus_v = st.vbus_v;
     tel->mosfet_temp_c = axis->mosfet_temp_c;
     tel->motor_temp_c = axis->motor_temp_c;
+    tel->output_zero_rad = axis->fusion.calib.joint_zero_rad;
+    tel->gear_ratio = axis->active_load.transmission.trans_ratio_rad_per_unit;
+    tel->output_direction = axis->active_load.transmission.output_direction;
+    tel->session_epoch = axis->session_epoch;
+    tel->output_age_ms = axis->output_seen ? (now_ms - axis->last_output_update_ms) : 0xFFFFFFFFU;
+    tel->sample_counter = axis->outer_tick_count;
+    tel->comm_epoch = axis->comm_epoch;
+    bool has_hall = (axis->fusion.output_kind == SENSOR_KIND_LINEAR_HALL);
+    bool hall_fresh = has_hall && axis->fusion.last_output_valid && tel->output_age_ms <= 10U;
+    bool tracked_fresh =
+        ((fb.health_flags & SENSOR_HEALTH_MULTITURN_READY) != 0U) && tel->output_age_ms <= 10U;
+    tel->output_hall_rad =
+        hall_fresh
+            ? MathFast_Wrap2Pi(axis->fusion.last_output_angle_rad - axis->fusion.calib.joint_zero_rad)
+            : NAN;
+    uint8_t oflags = 0U;
+    if (hall_fresh)
+    {
+        oflags |= (1U << 0U);
+    }
+    if (tracked_fresh)
+    {
+        oflags |= (1U << 1U);
+    }
+    if ((axis->fusion.calib.calib_flags & SENSOR_CALIB_FLAG_JOINT_ZERO) != 0U)
+    {
+        oflags |= (1U << 2U);
+    }
+    if ((axis->fusion.calib.calib_flags & SENSOR_CALIB_FLAG_DUAL_ALIGNED) != 0U ||
+        axis->fusion.gear_ratio == 1.0f)
+    {
+        oflags |= (1U << 3U);
+    }
+    if (has_hall)
+    {
+        oflags |= (1U << 4U);
+    }
+    tel->output_flags = oflags;
     tel->sensor_health = fb.health_flags;
+    tel->pwm_actually_off = st.pwm_actually_off ? 1U : 0U;
+    tel->offsets_ready = st.offsets_ready ? 1U : 0U;
+    tel->motor_temp_valid = axis->motor_temp_valid ? 1U : 0U;
+    tel->calib_ready =
+        (axis->active_cfg.electrical.identified_valid &&
+         (((axis->fusion.calib.calib_flags & SENSOR_CALIB_FLAG_ELEC_ZERO) != 0U) ||
+          axis->fusion.mode == FUSION_MODE_SENSORLESS))
+            ? 1U
+            : 0U;
     tel->commissioning_state = (uint8_t)axis->commissioning.active_task;
     tel->commissioning_progress_pct = axis->commissioning.progress_pct;
+    tel->last_comm_result = axis->last_comm_result;
+    tel->last_comm_committed = axis->last_comm_committed;
+    tel->legacy_calib_loaded = axis->param_store.legacy_calib_loaded ? 1U : 0U;
+    tel->elec_zero_q15 = axis->fusion.calib.elec_zero_q15;
+    tel->mech_zero_q15 = axis->param_store.legacy_mech_zero_q15;
+    tel->rotor_direction = axis->fusion.calib.direction;
     Mcu_MemoryBarrier();
     axis->telemetry_idx = next_t;
 
@@ -1205,7 +1338,9 @@ AXIS_COLD void Axis_ServicePoll(AxisRuntime *axis)
                 write_f32_param(axis, 0x0608U, res->load_coulomb_friction);
                 write_f32_param(axis, 0x060AU, res->load_static_bias_effort);
             }
-            (void)Axis_SaveUserParams(axis);
+            PlatformStatus st_save = Axis_SaveUserParams(axis);
+            axis->last_comm_result = (st_save == PLAT_OK) ? 2U : 5U;
+            axis->last_comm_committed = (st_save == PLAT_OK) ? 1U : 0U;
         }
         else if (save_kind == 2U)
         {
@@ -1213,11 +1348,24 @@ AXIS_COLD void Axis_ServicePoll(AxisRuntime *axis)
                 !save_factory_calib_merged(axis, Commissioning_GetResult(&axis->commissioning)))
             {
                 axis->pending_comm_fault = FAULT_BIT_CALIBRATION_FAIL;
+                axis->last_comm_result = 5U;
+                axis->last_comm_committed = 0U;
+            }
+            else
+            {
+                axis->last_comm_result = 2U;
+                axis->last_comm_committed = 1U;
             }
         }
         else if (save_kind == 3U)
         {
-            (void)Axis_SaveUserParams(axis);
+            if (axis->param_store.ram_revision < 0xFFFFFFFFU)
+            {
+                axis->param_store.ram_revision++;
+            }
+            PlatformStatus st_save = Axis_SaveUserParams(axis);
+            axis->last_comm_result = (st_save == PLAT_OK) ? 2U : 5U;
+            axis->last_comm_committed = (st_save == PLAT_OK) ? 1U : 0U;
         }
     }
 #endif
@@ -1487,4 +1635,69 @@ AXIS_COLD PlatformStatus Axis_RestoreUserDefaults(AxisRuntime *axis)
     axis->fusion.multiturn_locked = false;
     Mcu_CriticalExit(primask);
     return PLAT_OK;
+}
+
+AXIS_COLD PlatformStatus Axis_ReadSavedParam(const AxisRuntime *axis,
+                                             uint16_t param_id,
+                                             ParamType *out_type,
+                                             uint32_t *out_raw_bits)
+{
+    if (axis == NULL)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    if (!Axis_IsSafeForFlash(axis))
+    {
+        return PLAT_ERR_DENIED_STATE;
+    }
+    return ParamStore_ReadSaved(
+        &axis->param_store, axis->preset_fn, param_id, out_type, out_raw_bits);
+}
+
+AXIS_COLD void Axis_ReadParamStatus(const AxisRuntime *axis,
+                                    uint32_t *out_rev,
+                                    uint32_t *out_saved_rev,
+                                    uint8_t *out_flags)
+{
+    if (axis == NULL)
+    {
+        return;
+    }
+    uint32_t rev = axis->param_store.ram_revision;
+    uint32_t srev = axis->param_store.saved_revision;
+    uint8_t flags = 0U;
+    if (srev != 0U)
+    {
+        flags |= (1U << 0U);
+    }
+    if (srev == 0U || rev != srev)
+    {
+        flags |= (1U << 1U);
+    }
+    if (axis->param_store.last_save_failed)
+    {
+        flags |= (1U << 2U);
+    }
+    if (out_rev != NULL)
+    {
+        *out_rev = rev;
+    }
+    if (out_saved_rev != NULL)
+    {
+        *out_saved_rev = srev;
+    }
+    if (out_flags != NULL)
+    {
+        *out_flags = flags;
+    }
+}
+
+AXIS_COLD bool Axis_ReadCoordinateCrc(const AxisRuntime *axis, bool saved_only, uint32_t *out_crc)
+{
+    if (axis == NULL || !Axis_IsSafeForFlash(axis))
+    {
+        return false;
+    }
+    return ParamStore_ComputeCoordinateCrc(
+        &axis->param_store, &axis->fusion.calib, saved_only, out_crc);
 }

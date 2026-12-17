@@ -81,6 +81,23 @@ static PlatformStatus svc_restore(void *ctx, uint8_t axis)
     return Axis_RestoreUserDefaults(&((AxisRuntime *)ctx)[axis]);
 }
 
+static PlatformStatus
+svc_read_saved(void *ctx, uint8_t axis, uint16_t id, ParamType *type, uint32_t *raw)
+{
+    return Axis_ReadSavedParam(&((AxisRuntime *)ctx)[axis], id, type, raw);
+}
+
+static void
+svc_param_status(void *ctx, uint8_t axis, uint32_t *rev, uint32_t *saved_rev, uint8_t *flags)
+{
+    Axis_ReadParamStatus(&((AxisRuntime *)ctx)[axis], rev, saved_rev, flags);
+}
+
+static bool svc_coord_crc(void *ctx, uint8_t axis, bool saved_only, uint32_t *crc)
+{
+    return Axis_ReadCoordinateCrc(&((AxisRuntime *)ctx)[axis], saved_only, crc);
+}
+
 static PlatformStatus svc_boot(void *ctx, uint8_t axis, uint32_t arg)
 {
     AxisCommand cmd;
@@ -125,17 +142,21 @@ static bool svc_confirm_boot(void *ctx, uint32_t ver, uint32_t crc)
     return false;
 }
 
-static void
-send_yg_req(uint8_t dst_node, uint16_t msg_type, uint16_t seq, const uint8_t *payload, uint32_t len)
+static void send_yg_req_from(uint8_t src_node,
+                             uint8_t dst_node,
+                             uint16_t msg_type,
+                             uint16_t seq,
+                             const uint8_t *payload,
+                             uint32_t len)
 {
-    yg_protocol_can_id_fields_t idf = {3U, 2U, dst_node};
+    yg_protocol_can_id_fields_t idf = {3U, src_node, dst_node};
     uint32_t can_id = 0U;
     assert(yg_protocol_can_id_encode(&idf, &can_id) == YG_PROTOCOL_OK);
 
     yg_protocol_frame_view_t msg = {
         .version = YG_PROTOCOL_VERSION,
         .flags = YG_PROTOCOL_FLAGS_ACK_REQUEST,
-        .source_node = 2U,
+        .source_node = src_node,
         .destination_node = dst_node,
         .message_type = msg_type,
         .sequence = seq,
@@ -161,6 +182,30 @@ send_yg_req(uint8_t dst_node, uint16_t msg_type, uint16_t seq, const uint8_t *pa
     f.dlc = aligned;
     f.flags = CAN_FRAME_FLAG_EXT_ID | CAN_FRAME_FLAG_FDF | CAN_FRAME_FLAG_BRS;
     SimMcu_PushCanRx(0U, &f);
+}
+
+static void
+send_yg_req(uint8_t dst_node, uint16_t msg_type, uint16_t seq, const uint8_t *payload, uint32_t len)
+{
+    send_yg_req_from(2U, dst_node, msg_type, seq, payload, len);
+}
+
+static void step_axis_ticks(AxisRuntime *axis, unsigned fast_ticks)
+{
+    for (unsigned t = 0U; t < fast_ticks; ++t)
+    {
+        SimMcu_StepPhysics(0U, axis->fast_dt_s);
+        Axis_FastTick20kHz(axis);
+        if (SimMcu_ConsumeOuterIrq(0U))
+        {
+            Axis_ControlTickOuter(axis);
+        }
+        if ((t % 20U) == 19U)
+        {
+            SimMcu_AdvanceTimeMs(1U);
+            Axis_ServicePoll(axis);
+        }
+    }
 }
 
 static yg_protocol_frame_view_t expect_yg_reply(CanFrame *storage, uint16_t expected_type)
@@ -210,6 +255,9 @@ int main(void)
         .read_diagnostics = svc_read_diag,
         .scope_arm = svc_scope_arm,
         .scope_read = svc_scope_read,
+        .read_saved_param = svc_read_saved,
+        .read_param_status = svc_param_status,
+        .read_coord_crc = svc_coord_crc,
     };
     ProtocolBusLink link = {.bus_index = 0U, .pop_rx = Mcu_CanPopRx, .push_tx = Mcu_CanPushTx};
     assert(Protocol_Init(&svc, &link, 6U) == PLAT_OK);
@@ -337,12 +385,22 @@ int main(void)
         }
     }
 
-    send_yg_req(6U, 108U, 5U, NULL, 0U);
+    /* v5 扩展 44B (0x80) 与现役 45B (空载荷) 双模共存校验 */
+    uint8_t sel_v5 = 0x80U;
+    send_yg_req(6U, 108U, 5U, &sel_v5, 1U);
     Protocol_Poll(&svc, &link, Mcu_TimeMs());
     rep = expect_yg_reply(&tx, 108U);
     assert(rep.payload_length == 44U && rep.payload[41] == 6U); /* RUNNING */
     float vel_meas = (float)(int32_t)YgProtocol_ReadU32Le(rep.payload + 20U) * 0.001f;
     assert(fabsf(vel_meas - 12.0f) < 0.4f);
+
+    send_yg_req(6U, 108U, 50U, NULL, 0U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 108U);
+    assert(rep.payload_length == 45U && rep.payload[42] == 6U && rep.payload[43] == 6U &&
+           rep.payload[44] == 2U);
+    float vel_meas_45 = (float)(int32_t)YgProtocol_ReadU32Le(rep.payload + 20U) * 0.001f;
+    assert(fabsf(vel_meas_45 - 12.0f) < 0.4f);
 
     /* 2.5. 验证速度启动后片上录波已录满 32 帧并可通过 op=2 导出 2 帧/包 */
     uint8_t scope_st = 0U;
@@ -359,35 +417,23 @@ int main(void)
     assert(rep.payload_length == 38U && YgProtocol_ReadU16Le(rep.payload) == 0U &&
            rep.payload[4] == 2U);
 
-    /* 3. STOP + Type 160 SET_JOINT_ZERO (kind=6) 置机械零位 + Type 116 mode=4 MIT 阻抗跟踪 */
+    /* 3. STOP（运行中先回 ACCEPTED 1/1，关波后回 OK 0/0） + Type 160 SET_JOINT_ZERO + MIT */
     send_yg_req(6U, 110U, 6U, NULL, 0U);
     Protocol_Poll(&svc, &link, Mcu_TimeMs());
     rep = expect_yg_reply(&tx, 110U);
-    assert(YgProtocol_ReadU16Le(rep.payload) == 0U);
-    for (unsigned t = 0U; t < 200U; ++t)
-    {
-        SimMcu_StepPhysics(0U, axis.fast_dt_s);
-        Axis_FastTick20kHz(&axis);
-        if (SimMcu_ConsumeOuterIrq(0U))
-        {
-            Axis_ControlTickOuter(&axis);
-        }
-    }
+    assert(YgProtocol_ReadU16Le(rep.payload) == 1U && YgProtocol_ReadU16Le(rep.payload + 2U) == 1U);
+    step_axis_ticks(&axis, 200U);
+    send_yg_req(6U, 110U, 51U, NULL, 0U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 110U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 0U && YgProtocol_ReadU16Le(rep.payload + 2U) == 0U);
     uint8_t zero_pl[2] = {1U, (uint8_t)COMM_TASK_SET_JOINT_ZERO};
     send_yg_req(6U, 160U, 7U, zero_pl, 2U);
     Protocol_Poll(&svc, &link, Mcu_TimeMs());
     rep = expect_yg_reply(&tx, 160U);
     assert(YgProtocol_ReadU16Le(rep.payload) == 0U);
-    for (unsigned t = 0U; t < 40U; ++t)
-    {
-        SimMcu_StepPhysics(0U, axis.fast_dt_s);
-        Axis_FastTick20kHz(&axis);
-        if (SimMcu_ConsumeOuterIrq(0U))
-        {
-            Axis_ControlTickOuter(&axis);
-        }
-    }
-    send_yg_req(6U, 108U, 8U, NULL, 0U);
+    step_axis_ticks(&axis, 40U);
+    send_yg_req(6U, 108U, 8U, &sel_v5, 1U);
     Protocol_Poll(&svc, &link, Mcu_TimeMs());
     rep = expect_yg_reply(&tx, 108U);
     float pos_after_zero = (float)(int32_t)YgProtocol_ReadU32Le(rep.payload + 12U) * 0.001f;
@@ -405,25 +451,243 @@ int main(void)
     Protocol_Poll(&svc, &link, Mcu_TimeMs());
     rep = expect_yg_reply(&tx, 116U);
     assert(rep.payload_length == 44U && YgProtocol_ReadU16Le(rep.payload) == 0U);
-    for (unsigned t = 0U; t < 8000U; ++t)
-    {
-        SimMcu_StepPhysics(0U, axis.fast_dt_s);
-        Axis_FastTick20kHz(&axis);
-        if (SimMcu_ConsumeOuterIrq(0U))
-        {
-            Axis_ControlTickOuter(&axis);
-        }
-        if ((t % 20U) == 19U)
-        {
-            SimMcu_AdvanceTimeMs(1U);
-            Axis_ServicePoll(&axis);
-        }
-    }
-    send_yg_req(6U, 108U, 10U, NULL, 0U);
+    step_axis_ticks(&axis, 8000U);
+    send_yg_req(6U, 108U, 10U, &sel_v5, 1U);
     Protocol_Poll(&svc, &link, Mcu_TimeMs());
     rep = expect_yg_reply(&tx, 108U);
     float mit_pos = (float)(int32_t)YgProtocol_ReadU32Le(rep.payload + 12U) * 0.001f;
     assert(rep.payload[41] == 6U && rep.payload[42] == 4U && fabsf(mit_pos - 0.50f) < 0.05f);
+
+    /* 3.5. 路线 A 5号机现役协议全套黄金向量回归（101/108-45B/116-20B+124/117/118/120-125/126/160-162） */
+    send_yg_req(6U, 110U, 100U, NULL, 0U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    (void)expect_yg_reply(&tx, 110U);
+    step_axis_ticks(&axis, 120U);
+
+    /* A. GET_CAPS 校验声明完整现役能力位 + 500ms 租约 */
+    uint8_t caps_req[12];
+    memset(caps_req, 0, sizeof(caps_req));
+    send_yg_req(6U, 2U, 101U, caps_req, 12U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 2U);
+    uint32_t caps_f = YgProtocol_ReadU32Le(rep.payload);
+    assert(rep.payload_length == 16U);
+    assert((caps_f & (PROTOCOL_FEATURE_MOTION_LEASE | PROTOCOL_FEATURE_PARAMETER_SERVICE |
+                      PROTOCOL_FEATURE_JOB_STATUS | PROTOCOL_FEATURE_OUTPUT_FEEDBACK |
+                      (1UL << 18U) | PROTOCOL_FEATURE_OUTPUT_COORDINATES |
+                      PROTOCOL_FEATURE_MOTOR_AXIS_SPEED | PROTOCOL_FEATURE_FEEDBACK_METADATA |
+                      (1UL << 29U))) != 0U);
+    assert(YgProtocol_ReadU16Le(rep.payload + 4U) == 0x000EU);
+    assert(YgProtocol_ReadU16Le(rep.payload + 12U) == 500U &&
+           YgProtocol_ReadU16Le(rep.payload + 14U) == 500U);
+
+    /* B. CMD 101 ENABLE: enable=1 必须拒绝且不得启相；非主站来源返回 FORBIDDEN(7) */
+    uint8_t en1[4] = {1U, 0U, 0U, 0U};
+    send_yg_req(6U, 101U, 102U, en1, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 101U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 2U); /* UNSUPPORTED */
+    send_yg_req_from(5U, 6U, 101U, 103U, en1, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    assert(SimMcu_PopCanTx(0U, &tx));
+    {
+        uint32_t pl = YgProtocol_ReadU32Le(tx.data + 10U);
+        yg_protocol_frame_view_t rf;
+        assert(yg_protocol_frame_decode(tx.data, 18U + pl, &rf) == YG_PROTOCOL_OK);
+        assert(rf.destination_node == 5U && YgProtocol_ReadU16Le(rf.payload) == 7U);
+    }
+
+    /* C. 现役 20B 黄金电流向量 (+250 mA)：未 117 启动前发 116 须拒绝且并发 124 (45B)，绝不隐式启相 */
+    uint8_t cur_250ma[20] = {1U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
+                             0U, 0U, 0xFAU, 0U, 0U, 0U, 0U, 0U, 0U, 0U};
+    send_yg_req(6U, 116U, 120U, cur_250ma, 20U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 116U);
+    assert(rep.payload_length == 4U && YgProtocol_ReadU16Le(rep.payload) == 5U); /* DENIED */
+    rep = expect_yg_reply(&tx, 124U);
+    assert(rep.flags == 0U && rep.payload_length == 45U &&
+           YgProtocol_ReadU16Le(rep.payload) == 5U &&
+           YgProtocol_ReadU16Le(rep.payload + 2U) == 120U && rep.payload[43] == 5U);
+
+    /* D. 117 START(mode=1) -> 108(45B) -> 116(20B +250mA) + 124(45B) -> 精确 250mA 闭环 + 去重防重放 */
+    uint8_t start_cur[4] = {1U, 0U, 0U, 0U};
+    send_yg_req(6U, 117U, 122U, start_cur, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 117U);
+    assert(rep.payload_length == 4U && YgProtocol_ReadU16Le(rep.payload) == 1U &&
+           YgProtocol_ReadU16Le(rep.payload + 2U) == 0U);
+    step_axis_ticks(&axis, 40U);
+
+    send_yg_req(6U, 116U, 123U, cur_250ma, 20U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 116U);
+    assert(rep.payload_length == 4U && YgProtocol_ReadU16Le(rep.payload) == 0U);
+    rep = expect_yg_reply(&tx, 124U);
+    assert(rep.flags == 0U && rep.payload_length == 45U &&
+           YgProtocol_ReadU16Le(rep.payload + 2U) == 123U);
+
+    step_axis_ticks(&axis, 300U); /* 15 ms 电流环收敛 */
+    send_yg_req(6U, 108U, 124U, NULL, 0U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 108U);
+    assert(rep.payload_length == 45U && rep.payload[43] == 6U && rep.payload[44] == 1U);
+    int16_t iq_ref_ma = (int16_t)YgProtocol_ReadU16Le(rep.payload + 30U);
+    int16_t iq_act_ma = (int16_t)YgProtocol_ReadU16Le(rep.payload + 32U);
+    assert(iq_ref_ma == 250 && iq_act_ma > 220 && iq_act_ma < 280);
+
+    /* 同序号同目标幂等回 OK，同序号异目标回 BAD_FIELD(4)，旧序号回 DENIED(5) */
+    send_yg_req(6U, 116U, 123U, cur_250ma, 20U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 116U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 0U);
+    (void)expect_yg_reply(&tx, 124U);
+
+    uint8_t cur_300ma[20];
+    memcpy(cur_300ma, cur_250ma, 20U);
+    YgProtocol_WriteU32Le(cur_300ma + 12U, 300U);
+    send_yg_req(6U, 116U, 123U, cur_300ma, 20U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 116U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 4U); /* BAD_FIELD */
+    (void)expect_yg_reply(&tx, 124U);
+
+    send_yg_req(6U, 116U, 122U, cur_300ma, 20U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 116U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 5U); /* DENIED stale seq */
+    (void)expect_yg_reply(&tx, 124U);
+
+    /* E. 118 RENEW_MOTION 运动租约黄金向量 (1 / repeat denied / 256 OK) + 0.5s 高阻尼制动与恢复 */
+    uint8_t ren1[4] = {1U, 0U, 0U, 0U};
+    uint8_t ren256[4] = {0U, 1U, 0U, 0U};
+    send_yg_req(6U, 118U, 130U, ren1, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 118U);
+    assert(rep.payload_length == 4U && YgProtocol_ReadU16Le(rep.payload) == 0U);
+
+    send_yg_req(6U, 118U, 131U, ren1, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 118U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 5U); /* repeat DENIED */
+
+    SimMcu_AdvanceTimeMs(350U);
+    step_axis_ticks(&axis, 20U);
+    send_yg_req(6U, 118U, 132U, ren256, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 118U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 0U);
+    step_axis_ticks(&axis, 40U);
+    assert(axis.state == AXIS_STATE_RUN);
+
+    /* 停止续租超 550 ms -> 触发 0x0040 COMM_TIMEOUT 且进入低侧高阻尼制动 */
+    SimMcu_AdvanceTimeMs(550U);
+    step_axis_ticks(&axis, 40U);
+    send_yg_req(6U, 108U, 133U, NULL, 0U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 108U);
+    assert(rep.payload_length == 45U && YgProtocol_ReadU32Le(rep.payload + 4U) == 0x00000040U &&
+           rep.payload[43] == 8U);
+    assert(axis.fast_cmd_buf[axis.fast_cmd_idx].primitive == DRIVE_PRIM_BRAKE_LOWSIDE);
+
+    /* 故障态 118 拒绝，107 清错后干净回 IDLE */
+    uint8_t ren257[4] = {1U, 1U, 0U, 0U};
+    send_yg_req(6U, 118U, 134U, ren257, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 118U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 5U);
+
+    send_yg_req(6U, 107U, 135U, NULL, 0U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 107U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 0U);
+    step_axis_ticks(&axis, 40U);
+    assert(axis.state == AXIS_STATE_OFF && axis.safety.latched_faults == FAULT_BIT_NONE);
+
+    /* F. 126 (32B) 输出反馈 + 108 [01] 电机轴遥测 + 120/121/122/123 (20B) + 0x71 CAN 波特率 */
+    send_yg_req(6U, 126U, 140U, NULL, 0U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 126U);
+    assert(rep.payload_length == 32U && YgProtocol_ReadU16Le(rep.payload) == 0U &&
+           YgProtocol_ReadU16Le(rep.payload + 4U) == 1U &&
+           YgProtocol_ReadU32Le(rep.payload + 24U) == 1000U);
+
+    uint8_t sel_motor = 0x01U;
+    send_yg_req(6U, 108U, 141U, &sel_motor, 1U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 108U);
+    assert(rep.payload_length == 45U && YgProtocol_ReadU16Le(rep.payload) == 0U);
+
+    uint8_t rd_rev[4] = {0U, 0U, 0U, 0U};
+    send_yg_req(6U, 120U, 142U, rd_rev, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 120U);
+    assert(rep.payload_length == 20U && YgProtocol_ReadU16Le(rep.payload) == 0U);
+    uint32_t cur_rev = YgProtocol_ReadU32Le(rep.payload + 12U);
+
+    /* 121 写 0x71 = 1M/3M (0x03E80BB8) 校验版本冲突与保存回读 */
+    uint8_t wr_br[12];
+    memset(wr_br, 0, sizeof(wr_br));
+    wr_br[0] = 0x71U;
+    wr_br[1] = 2U; /* u32 */
+    wr_br[2] = 4U;
+    YgProtocol_WriteU32Le(wr_br + 4U, cur_rev + 99U); /* 故意错版本 */
+    YgProtocol_WriteU32Le(wr_br + 8U, 0x03E80BB8U);
+    send_yg_req(6U, 121U, 143U, wr_br, 12U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 121U);
+    assert(rep.payload_length == 4U && YgProtocol_ReadU16Le(rep.payload) == 5U &&
+           YgProtocol_ReadU16Le(rep.payload + 2U) == 6U);
+
+    YgProtocol_WriteU32Le(wr_br + 4U, cur_rev);
+    send_yg_req(6U, 121U, 144U, wr_br, 12U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 121U);
+    assert(rep.payload_length == 20U && YgProtocol_ReadU16Le(rep.payload) == 0U &&
+           YgProtocol_ReadU32Le(rep.payload + 8U) == 0x03E80BB8U);
+    uint32_t new_rev = YgProtocol_ReadU32Le(rep.payload + 12U);
+    assert(new_rev > cur_rev);
+
+    uint8_t sv_req[4];
+    YgProtocol_WriteU32Le(sv_req, new_rev);
+    send_yg_req(6U, 122U, 145U, sv_req, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 122U);
+    assert(rep.payload_length == 20U && YgProtocol_ReadU16Le(rep.payload) == 0U &&
+           YgProtocol_ReadU32Le(rep.payload + 16U) == new_rev);
+
+    uint8_t rd_br[4] = {0x71U, 0U, 0U, 0U};
+    send_yg_req(6U, 123U, 146U, rd_br, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 123U);
+    assert(rep.payload_length == 20U && YgProtocol_ReadU16Le(rep.payload) == 0U &&
+           YgProtocol_ReadU32Le(rep.payload + 8U) == 0x03E80BB8U);
+
+    /* G. 160 (4B kind=6) + 161 标定票据机械设零 + 117 不限位位置会话 (start_flags=1) */
+    uint8_t job_zero[4] = {6U, 0U, 0U, 0U};
+    send_yg_req(6U, 160U, 150U, job_zero, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 160U);
+    assert(rep.payload_length == 12U && YgProtocol_ReadU16Le(rep.payload) == 1U &&
+           rep.payload[10] == 1U);
+    uint32_t ticket = YgProtocol_ReadU32Le(rep.payload + 4U);
+    assert(ticket > 0U);
+    step_axis_ticks(&axis, 40U);
+    uint8_t q_ticket[4];
+    YgProtocol_WriteU32Le(q_ticket, ticket);
+    send_yg_req(6U, 161U, 151U, q_ticket, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 161U);
+    assert(rep.payload_length == 12U && YgProtocol_ReadU16Le(rep.payload) == 0U &&
+           rep.payload[10] == 2U && rep.payload[11] == 2U); /* COMPLETED + COMMITTED */
+
+    /* 重新进入运行态以承接 Section 4 的带载运行态 Type 56 BOOT_ENTER 交接测试 */
+    uint8_t start_pos_unlim[4] = {3U, 1U, 0U, 0U};
+    send_yg_req(6U, 117U, 152U, start_pos_unlim, 4U);
+    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    rep = expect_yg_reply(&tx, 117U);
+    assert(YgProtocol_ReadU16Le(rep.payload) == 1U);
+    step_axis_ticks(&axis, 40U);
+    assert(axis.state == AXIS_STATE_RUN && axis.host_pos_unlimited);
 
     /* 4. Type 56 BOOT_ENTER: 运行态先回 ACCEPTED+PENDING(1,1) 并停机，关波后回 ACCEPTED+READY(1,0) */
     uint8_t nonce_pl[8] = {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U};
@@ -458,7 +722,7 @@ int main(void)
     Axis_ServicePoll(&axis);
     assert(SimMcu_GetBootloadMagic() == 0x424F4F54U);
 
-    puts("[PASS] YG 29-bit Extended-ID CAN-FD protocol (3-page GET_INFO, Type 56/57 OTA, 116 "
-         "CTRL/MIT, SET_ZERO, 44B feedback)");
+    puts("[PASS] YG 29-bit Extended-ID CAN-FD dual-mode protocol (3-page GET_INFO, Type 56/57 OTA, "
+         "v5 16B MIT/44B + Route A legacy 101/108-45B/116-20B+124/117/118/120-125/126/160-162)");
     return 0;
 }

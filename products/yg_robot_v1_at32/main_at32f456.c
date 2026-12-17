@@ -124,6 +124,33 @@ static PlatformStatus svc_restore_defaults(void *ctx, uint8_t axis)
     return Axis_RestoreUserDefaults(&axes[axis]);
 }
 
+static PlatformStatus svc_read_saved_param(
+    void *ctx, uint8_t axis, uint16_t param_id, ParamType *out_type, uint32_t *out_raw_bits)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis >= PRODUCT_AXIS_COUNT)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    return Axis_ReadSavedParam(&axes[axis], param_id, out_type, out_raw_bits);
+}
+
+static void svc_read_param_status(
+    void *ctx, uint8_t axis, uint32_t *out_rev, uint32_t *out_saved_rev, uint8_t *out_flags)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    if (axis < PRODUCT_AXIS_COUNT)
+    {
+        Axis_ReadParamStatus(&axes[axis], out_rev, out_saved_rev, out_flags);
+    }
+}
+
+static bool svc_read_coord_crc(void *ctx, uint8_t axis, bool saved_only, uint32_t *out_crc)
+{
+    AxisRuntime *axes = (AxisRuntime *)ctx;
+    return axis < PRODUCT_AXIS_COUNT && Axis_ReadCoordinateCrc(&axes[axis], saved_only, out_crc);
+}
+
 static PlatformStatus svc_request_bootloader(void *ctx, uint8_t axis, uint32_t arg)
 {
     AxisRuntime *axes = (AxisRuntime *)ctx;
@@ -306,6 +333,9 @@ int main(void)
         .read_diagnostics = svc_read_diagnostics,
         .scope_arm = svc_scope_arm,
         .scope_read = svc_scope_read,
+        .read_saved_param = svc_read_saved_param,
+        .read_param_status = svc_read_param_status,
+        .read_coord_crc = svc_read_coord_crc,
     };
     const ProtocolBusLink link = {
         .bus_index = 0U,

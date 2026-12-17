@@ -139,6 +139,7 @@ static bool validate_user_page(uint32_t page_addr,
 #define LEGACY_S14_OFF_LQ 28U
 #define LEGACY_S14_OFF_FLUX 32U
 #define LEGACY_S14_OFF_ELEC_ZERO 36U
+#define LEGACY_S14_OFF_MECH_ZERO 38U
 #define LEGACY_S14_OFF_CALIB_FLAG 40U
 #define LEGACY_S14_OFF_REVERSE 41U
 #define LEGACY_S14_OFF_ROTOR_LUT 44U
@@ -146,6 +147,7 @@ static bool validate_user_page(uint32_t page_addr,
 #define LEGACY_S14_OFF_CRC32 2140U
 #define LEGACY_S14_OFF_SCHEMA 2160U
 #define LEGACY_S14_OFF_MAGIC 2164U
+#define LEGACY_S14_OFF_CAN_BITRATE 2168U
 #define LEGACY_S14_OFF_HALL_SIN_OFF 2188U
 #define LEGACY_S14_OFF_HALL_COS_OFF 2192U
 #define LEGACY_S14_OFF_HALL_SIN_AMP 2196U
@@ -153,6 +155,8 @@ static bool validate_user_page(uint32_t page_addr,
 #define LEGACY_S14_OFF_HALL_STATUS 2204U
 #define LEGACY_HALL_V1_TAG 0x48410100U
 #define LEGACY_HALL_OK_BIT 0x80U
+#define LEGACY_CAN_BITRATE_V1 0x43420100U
+#define LEGACY_CALIB_FLAG_MECH_ZERO 0x04U
 
 #define LEGACY_OEN1_MAGIC 0x314E454FU
 #define LEGACY_OEN2_MAGIC 0x324E454FU
@@ -182,6 +186,11 @@ typedef struct
     float flux_wb;
     bool has_gear_ratio;
     float gear_ratio;
+    bool has_can_bitrate;
+    uint32_t can_nominal_bps;
+    uint32_t can_data_bps;
+    uint16_t mech_zero_q15;
+    bool has_oen3;
 } LegacyS14Seed;
 
 static uint32_t read_le_u32(const uint8_t *p)
@@ -232,6 +241,7 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
     float pp_f = read_le_f32(base + LEGACY_S14_OFF_PP);
     uint32_t seed_pp = (isfinite(pp_f) && pp_f >= 1.0f && pp_f <= 64.0f) ? (uint32_t)pp_f : 7U;
     uint16_t ez_mech = read_le_u16(base + LEGACY_S14_OFF_ELEC_ZERO);
+    uint16_t mz_mech = read_le_u16(base + LEGACY_S14_OFF_MECH_ZERO);
     uint8_t cflag = base[LEGACY_S14_OFF_CALIB_FLAG];
     uint8_t rev = base[LEGACY_S14_OFF_REVERSE];
     /* 现役 schema14 存机械角零位且对应反相 PWM（相差 180° = 32768 Q15），折算至 5D 标准正相电角零位 */
@@ -247,6 +257,7 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
 
     /* 恢复线性霍尔零偏/幅值（仅当带 Hall v1 成功标签时采用） */
     uint32_t hall_sts = read_le_u32(base + LEGACY_S14_OFF_HALL_STATUS);
+    bool hall_restored = false;
     if ((hall_sts & 0xFFFFFF00U) == LEGACY_HALL_V1_TAG && (hall_sts & LEGACY_HALL_OK_BIT) != 0U)
     {
         float sin_off = read_le_f32(base + LEGACY_S14_OFF_HALL_SIN_OFF);
@@ -260,11 +271,13 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
             out_calib->hall_sin_amp = sin_amp;
             out_calib->hall_cos_amp = cos_amp;
             out_calib->calib_flags |= SENSOR_CALIB_FLAG_HALL_INVERTED;
+            hall_restored = true;
         }
     }
 
     if (out_seed != NULL)
     {
+        static const uint16_t s_legacy_data_kbps[6] = {2000U, 500U, 1000U, 3000U, 4000U, 5000U};
         float node_f = read_le_f32(base + LEGACY_S14_OFF_NODE);
         out_seed->valid = true;
         out_seed->node_id =
@@ -276,9 +289,20 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
         out_seed->flux_wb = read_le_f32(base + LEGACY_S14_OFF_FLUX);
         out_seed->has_gear_ratio = false;
         out_seed->gear_ratio = 1.0f;
+        out_seed->mech_zero_q15 = mz_mech;
+        out_seed->has_oen3 = false;
+        uint32_t can_word = read_le_u32(base + LEGACY_S14_OFF_CAN_BITRATE);
+        uint8_t profile = (uint8_t)(can_word & 0xFFU);
+        if ((can_word & 0xFFFFFF00U) == LEGACY_CAN_BITRATE_V1 && profile < 12U)
+        {
+            out_seed->has_can_bitrate = true;
+            out_seed->can_nominal_bps = (profile < 6U) ? 500000U : 1000000U;
+            out_seed->can_data_bps = (uint32_t)s_legacy_data_kbps[profile % 6U] * 1000U;
+        }
     }
 
     /* 可选恢复 OEN1 / OEN2 / OEN3 双编输出相位与 1024/128 点 Hall LUT（零 RAM 拷贝 XIP） */
+    bool oen_loaded = false;
     if (page_bytes >= LEGACY_OEN3_TOTAL_BYTES)
     {
         const uint8_t *oen = base + LEGACY_OEN_OFF_BASE;
@@ -315,6 +339,15 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
                     out_calib->dual_phase_offset_rad = phase;
                     out_calib->joint_zero_rad = zero;
                     out_calib->output_direction = (int8_t)dir;
+                    if (!hall_restored)
+                    {
+                        /* 现役 LinearHall_Init 默认系数与反向 atan2 约定 */
+                        out_calib->hall_sin_offset = 1930.5f;
+                        out_calib->hall_cos_offset = 1906.0f;
+                        out_calib->hall_sin_amp = 1829.5f;
+                        out_calib->hall_cos_amp = 1787.0f;
+                        out_calib->calib_flags |= SENSOR_CALIB_FLAG_HALL_INVERTED;
+                    }
                     if ((sts & 0x80U) != 0U)
                     {
                         out_calib->calib_flags |= SENSOR_CALIB_FLAG_DUAL_ALIGNED;
@@ -333,10 +366,18 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
                     {
                         out_seed->has_gear_ratio = true;
                         out_seed->gear_ratio = gear;
+                        out_seed->has_oen3 = (oen_magic == LEGACY_OEN3_MAGIC);
                     }
+                    oen_loaded = true;
                 }
             }
         }
+    }
+    if (!oen_loaded && (cflag & LEGACY_CALIB_FLAG_MECH_ZERO) != 0U)
+    {
+        /* 直驱轴（如 Roll 0x05）无 OEN3 时，继承 schema14 基础段机械零位 */
+        out_calib->joint_zero_rad = (float)mz_mech * PLAT_Q15_TO_RAD;
+        out_calib->calib_flags |= SENSOR_CALIB_FLAG_JOINT_ZERO;
     }
     return true;
 }
@@ -644,6 +685,13 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
             store->ram.load_trans_ratio = legacy_seed.gear_ratio;
             store->ram.load_output_direction = out_calib->output_direction;
         }
+        if (legacy_seed.has_can_bitrate)
+        {
+            store->ram.can_nominal_bps = legacy_seed.can_nominal_bps;
+            store->ram.can_data_bps = legacy_seed.can_data_bps;
+        }
+        store->legacy_mech_zero_q15 = legacy_seed.mech_zero_q15;
+        store->legacy_oen3_valid = legacy_seed.has_oen3;
     }
 
     const McuFlashLayout *layout = Mcu_FlashGetLayout();
@@ -708,6 +756,10 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
         out_calib->calib_flags |= SENSOR_CALIB_FLAG_JOINT_ZERO;
     }
 
+    store->ram_revision = 1U;
+    store->saved_revision = (store->loaded_from_flash || store->legacy_calib_loaded) ? 1U : 0U;
+    store->last_save_failed = false;
+
     return ParamStore_ExportModels(store, board, out_cfg, out_load);
 }
 
@@ -760,12 +812,20 @@ PlatformStatus ParamStore_Write(ParamStoreContext *store,
     {
         return PLAT_ERR_INVALID_ARG;
     }
+    uint32_t prev_bits = read_field_bits(&store->ram, meta);
     uint32_t checked_bits = raw_bits;
     if (!validate_value(meta, board, &checked_bits))
     {
         return PLAT_ERR_OUT_OF_RANGE;
     }
-    write_field_bits(&store->ram, meta, checked_bits);
+    if (checked_bits != prev_bits)
+    {
+        write_field_bits(&store->ram, meta, checked_bits);
+        if (store->ram_revision < 0xFFFFFFFFU)
+        {
+            store->ram_revision++;
+        }
+    }
     if (out_needs_recompute != NULL)
     {
         *out_needs_recompute = (meta->flags & PARAM_FLAG_RECOMPUTE_DERIVED) != 0U;
@@ -815,11 +875,15 @@ PlatformStatus ParamStore_SaveUser(ParamStoreContext *store, uint8_t axis)
     PlatformStatus st = Mcu_FlashErasePage(target_addr);
     if (st != PLAT_OK)
     {
+        store->saved_revision = 0U;
+        store->last_save_failed = true;
         return st;
     }
     st = Mcu_FlashWrite(target_addr, &page_buf, total_bytes);
     if (st != PLAT_OK)
     {
+        store->saved_revision = 0U;
+        store->last_save_failed = true;
         return st;
     }
 
@@ -827,11 +891,15 @@ PlatformStatus ParamStore_SaveUser(ParamStoreContext *store, uint8_t axis)
     const ParamKvRecord *verify_rec = NULL;
     if (!validate_user_page(target_addr, layout->user_page_bytes, &verify_hdr, &verify_rec))
     {
+        store->saved_revision = 0U;
+        store->last_save_failed = true;
         return PLAT_ERR_CRC;
     }
     store->active_page_addr = target_addr;
     store->active_sequence = verify_hdr.sequence;
     store->loaded_from_flash = true;
+    store->saved_revision = store->ram_revision;
+    store->last_save_failed = false;
     return PLAT_OK;
 }
 
@@ -853,6 +921,10 @@ PlatformStatus ParamStore_RestoreDefaults(ParamStoreContext *store,
     if (preset_fn != NULL)
     {
         (void)preset_fn(preserved_preset, &store->ram);
+    }
+    if (store->ram_revision < 0xFFFFFFFFU)
+    {
+        store->ram_revision++;
     }
     return ParamStore_ExportModels(store, board, out_cfg, out_load);
 }
@@ -885,5 +957,206 @@ PlatformStatus ParamStore_SaveFactoryCalib(ParamStoreContext *store,
     }
     store->factory_calib_valid =
         load_factory_calib_xip(axis, out_calib, NULL, &store->legacy_calib_loaded);
+    store->legacy_oen3_valid = false;
     return store->factory_calib_valid ? PLAT_OK : PLAT_ERR_CRC;
+}
+
+PlatformStatus ParamStore_ReadSaved(const ParamStoreContext *store,
+                                    MotorPresetApplyFn preset_fn,
+                                    uint16_t param_id,
+                                    ParamType *out_type,
+                                    uint32_t *out_raw_bits)
+{
+    if (store == NULL || out_type == NULL || out_raw_bits == NULL)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    const ParamMeta *meta = ParamStore_FindMeta(param_id);
+    if (meta == NULL)
+    {
+        return PLAT_ERR_UNSUPPORTED;
+    }
+    const McuFlashLayout *layout = Mcu_FlashGetLayout();
+    UserParamPageHeader hdr_a;
+    UserParamPageHeader hdr_b;
+    const ParamKvRecord *rec_a = NULL;
+    const ParamKvRecord *rec_b = NULL;
+    bool ok_a =
+        validate_user_page(layout->user_page_a_addr, layout->user_page_bytes, &hdr_a, &rec_a);
+    bool ok_b =
+        validate_user_page(layout->user_page_b_addr, layout->user_page_bytes, &hdr_b, &rec_b);
+
+    const UserParamPageHeader *chosen_hdr = NULL;
+    const ParamKvRecord *chosen_rec = NULL;
+    if (ok_a && (!ok_b || hdr_a.sequence >= hdr_b.sequence))
+    {
+        chosen_hdr = &hdr_a;
+        chosen_rec = rec_a;
+    }
+    else if (ok_b)
+    {
+        chosen_hdr = &hdr_b;
+        chosen_rec = rec_b;
+    }
+
+    if (chosen_hdr != NULL)
+    {
+        for (uint16_t i = 0U; i < chosen_hdr->record_count; ++i)
+        {
+            if (chosen_rec[i].id == param_id && chosen_rec[i].type == meta->type)
+            {
+                *out_type = (ParamType)meta->type;
+                *out_raw_bits = chosen_rec[i].raw_bits;
+                return PLAT_OK;
+            }
+        }
+        *out_type = (ParamType)meta->type;
+        *out_raw_bits = scalar_to_bits(meta->default_val);
+        return PLAT_OK;
+    }
+
+    /* 尚未写过 Page B 但存在有效现役 schema14 产线记录：从 Page A XIP + 预设重构真实落盘值，绝不回传未保存 RAM */
+    if (!store->legacy_calib_loaded)
+    {
+        return PLAT_ERR_IO;
+    }
+    const uint8_t *base = (const uint8_t *)Mcu_FlashXipPtr(layout->factory_page_addr);
+    if (base == NULL)
+    {
+        return PLAT_ERR_IO;
+    }
+    SensorCalibView dummy_calib;
+    LegacyS14Seed seed;
+    memset(&dummy_calib, 0, sizeof(dummy_calib));
+    memset(&seed, 0, sizeof(seed));
+    if (!try_load_legacy_s14_xip(base, layout->factory_page_bytes, &dummy_calib, &seed))
+    {
+        return PLAT_ERR_IO;
+    }
+    UserParamRam tmp;
+    apply_platform_defaults(&tmp);
+    tmp.can_node_id = seed.node_id;
+    tmp.motor_preset_id = seed.node_id;
+    if (preset_fn != NULL)
+    {
+        (void)preset_fn(seed.node_id, &tmp);
+    }
+    tmp.motor_pole_pairs = seed.pole_pairs;
+    if (isfinite(seed.rs_ohm) && seed.rs_ohm >= 0.005f && seed.rs_ohm <= 50.0f)
+    {
+        tmp.motor_rs_ohm = seed.rs_ohm;
+    }
+    if (isfinite(seed.ld_h) && seed.ld_h >= 5e-6f && seed.ld_h <= 0.1f)
+    {
+        tmp.motor_ld_h = seed.ld_h;
+    }
+    if (isfinite(seed.lq_h) && seed.lq_h >= 5e-6f && seed.lq_h <= 0.1f)
+    {
+        tmp.motor_lq_h = seed.lq_h;
+    }
+    if (isfinite(seed.flux_wb) && seed.flux_wb >= 1e-4f && seed.flux_wb <= 0.5f)
+    {
+        tmp.motor_flux_wb = seed.flux_wb;
+    }
+    if (seed.has_gear_ratio && seed.gear_ratio >= 1.0f)
+    {
+        tmp.load_trans_ratio = seed.gear_ratio;
+        tmp.load_output_direction = dummy_calib.output_direction;
+    }
+    if (seed.has_can_bitrate)
+    {
+        tmp.can_nominal_bps = seed.can_nominal_bps;
+        tmp.can_data_bps = seed.can_data_bps;
+    }
+    *out_type = (ParamType)meta->type;
+    *out_raw_bits = read_field_bits(&tmp, meta);
+    return PLAT_OK;
+}
+
+bool ParamStore_ComputeCoordinateCrc(const ParamStoreContext *store,
+                                     const SensorCalibView *calib,
+                                     bool saved_only,
+                                     uint32_t *out_crc)
+{
+    if (store == NULL || calib == NULL || out_crc == NULL)
+    {
+        return false;
+    }
+    const McuFlashLayout *layout = Mcu_FlashGetLayout();
+    const uint8_t *base = (const uint8_t *)Mcu_FlashXipPtr(layout->factory_page_addr);
+
+    if (store->legacy_calib_loaded && base != NULL)
+    {
+        /* 严格对齐现役 Param_CoordinateCrc (schema14 + OEN3 ISO-HDLC CRC32 串接顺序) */
+        if (store->legacy_oen3_valid && layout->factory_page_bytes >= LEGACY_OEN3_TOTAL_BYTES)
+        {
+            uint32_t crc = 0xFFFFFFFFU;
+            crc = MathFast_Crc32Update(crc, base + LEGACY_S14_OFF_PP, 4U);
+            crc = MathFast_Crc32Update(
+                crc, base + LEGACY_S14_OFF_ELEC_ZERO, (LEGACY_S14_OFF_ROTOR_LUT + 2048U) - LEGACY_S14_OFF_ELEC_ZERO);
+            crc = MathFast_Crc32Update(crc, base + LEGACY_S14_OFF_HALL_SIN_OFF, 20U);
+            const uint8_t *oen = base + LEGACY_OEN_OFF_BASE;
+            crc = MathFast_Crc32Update(crc, oen, 4U); /* output.magic */
+            uint8_t oen_params[20];
+            memcpy(oen_params, oen + LEGACY_OEN_OFF_GEAR, 20U);
+            if (!saved_only && fabsf(store->ram.joint_zero_offset_rad) > 1e-6f)
+            {
+                float active_zero = calib->joint_zero_rad;
+                memcpy(oen_params + 8U, &active_zero, 4U);
+                uint32_t sts = read_le_u32(oen_params + 16U) | 0x100U;
+                memcpy(oen_params + 16U, &sts, 4U);
+            }
+            crc = MathFast_Crc32Update(crc, oen_params, 20U);
+            crc = MathFast_Crc32Update(crc, oen + LEGACY_OEN_OFF_LUT_STATUS, 4U + 2048U);
+            *out_crc = ~crc;
+            return true;
+        }
+        if (saved_only && layout->factory_page_bytes >= LEGACY_OEN3_TOTAL_BYTES)
+        {
+            uint32_t oen_magic = read_le_u32(base + LEGACY_OEN_OFF_BASE);
+            if (oen_magic == LEGACY_OEN1_MAGIC || oen_magic == LEGACY_OEN2_MAGIC)
+            {
+                return false; /* 现役契约：旧 OEN1/OEN2 未升 OEN3 前，保存指纹读回返回失败 */
+            }
+        }
+        uint32_t crc = 0xFFFFFFFFU;
+        crc = MathFast_Crc32Update(crc, base + LEGACY_S14_OFF_PP, 4U);
+        crc = MathFast_Crc32Update(
+            crc, base + LEGACY_S14_OFF_ELEC_ZERO, (LEGACY_S14_OFF_ROTOR_LUT + 2048U) - LEGACY_S14_OFF_ELEC_ZERO);
+        crc = MathFast_Crc32Update(crc, base + LEGACY_S14_OFF_HALL_SIN_OFF, 20U);
+        if (!saved_only && fabsf(store->ram.joint_zero_offset_rad) > 1e-6f)
+        {
+            float z = calib->joint_zero_rad;
+            crc = MathFast_Crc32Update(crc, &z, 4U);
+        }
+        *out_crc = ~crc;
+        return true;
+    }
+
+    if (!store->factory_calib_valid)
+    {
+        return false;
+    }
+    uint32_t crc = 0xFFFFFFFFU;
+    uint32_t pp = store->ram.motor_pole_pairs;
+    float zero_v =
+        saved_only ? MathFast_Wrap2Pi(calib->joint_zero_rad - store->ram.joint_zero_offset_rad)
+                   : calib->joint_zero_rad;
+    crc = MathFast_Crc32Update(crc, &pp, 4U);
+    crc = MathFast_Crc32Update(crc, &calib->elec_zero_q15, 2U);
+    crc = MathFast_Crc32Update(crc, &calib->direction, 1U);
+    crc = MathFast_Crc32Update(crc, &calib->output_direction, 1U);
+    crc = MathFast_Crc32Update(crc, &calib->dual_phase_offset_rad, 4U);
+    crc = MathFast_Crc32Update(crc, &zero_v, 4U);
+    if (calib->rotor_lut_q15_xip != NULL && calib->lut_size > 0U)
+    {
+        crc = MathFast_Crc32Update(crc, calib->rotor_lut_q15_xip, (size_t)calib->lut_size * 2U);
+    }
+    if (calib->output_lut_q15_xip != NULL && calib->output_lut_size > 0U)
+    {
+        crc = MathFast_Crc32Update(
+            crc, calib->output_lut_q15_xip, (size_t)calib->output_lut_size * 2U);
+    }
+    *out_crc = ~crc;
+    return true;
 }

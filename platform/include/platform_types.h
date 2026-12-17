@@ -49,6 +49,7 @@ typedef enum
     CTRL_MODE_POSITION_OTG = 3,  /* 内部零超调加加速度受限 OTG 位置伺服 */
     CTRL_MODE_MIT_IMPEDANCE = 4, /* effort = kp*(p_ref-p) + kd*(v_ref-v) + effort_ff */
     CTRL_MODE_SYNC_POSITION = 5, /* 外部高频插补直通 CSP */
+    CTRL_MODE_CURRENT_IQ = 6,    /* 电机侧直接 Iq 电流闭环（现役主控 mode=1 零折算误差） */
 } ControlMode;
 
 /* 参数基础值类型（参数字典与协议共享） */
@@ -102,7 +103,9 @@ typedef enum
 {
     CMD_OP_NONE = 0,
     CMD_OP_DISABLE,
+    CMD_OP_START_MODE,
     CMD_OP_SET_TARGET,
+    CMD_OP_RENEW_LEASE,
     CMD_OP_START_COMMISSIONING,
     CMD_OP_CANCEL_COMMISSIONING,
     CMD_OP_CLEAR_FAULT,
@@ -123,6 +126,14 @@ typedef struct
         } torque;
         struct
         {
+            float iq_a; /* 电机侧直接 Iq 给定 (A) */
+        } current;
+        struct
+        {
+            uint8_t flags; /* 1=HOST_POSITION_UNLIMITED */
+        } start;
+        struct
+        {
             float speed_rad_s;  /* 广义速度：rad/s 或 m/s */
             float torque_ff_nm; /* 外部前馈出力（如上位机多连杆重力） */
         } speed;
@@ -130,6 +141,7 @@ typedef struct
         {
             float pos_rad;         /* 广义位置：rad 或 m */
             float max_speed_rad_s; /* 本次动作速度上限（<=0 则沿用全局限速） */
+            bool unlimited;        /* 本次位置会话跳过软限位（Type 117 start_flags=1） */
         } position;
         struct
         {
@@ -157,16 +169,43 @@ typedef struct
     uint32_t warning_bits;
     float joint_pos_rad;   /* 广义输出位移（rad 或 m） */
     float joint_vel_rad_s; /* 广义输出速度（rad/s 或 m/s） */
+    float ref_pos_rad;     /* 输出轴参考位置（无位置参考时为 NAN） */
+    float ref_vel_rad_s;   /* 输出轴参考速度（无速度参考时为 NAN） */
+    float rotor_pos_rad;   /* 电机侧多圈机械位置 (rad) */
+    float rotor_vel_rad_s; /* 电机侧机械转速 (rad/s) */
+    float iq_ref_a;        /* 电流环 Iq 给定 (A，非 RUN 态为 NAN) */
     float iq_a;
     float id_a;
+    float ibus_a;
+    float vq_v;
+    float vd_v;
     float torque_est_nm;   /* 广义输出估计出力（N·m 或 N） */
     float dist_effort_est; /* DOB 实时估计的外部等效扰动出力 */
     float vbus_v;
     float mosfet_temp_c;
     float motor_temp_c;
+    float output_hall_rad; /* 独立线性霍尔去零后单圈角 [0, 2pi) 或 NAN */
+    float output_zero_rad; /* 当前有效输出轴机械零位 (rad) */
+    float gear_ratio;      /* 广义传动比（电机轴/输出轴） */
+    uint32_t session_epoch;
+    uint32_t output_age_ms;
+    uint32_t sample_counter;
+    uint32_t comm_epoch;
     uint16_t sensor_health;
+    int8_t output_direction;
+    uint8_t output_flags; /* Type 126 flags: bit0=hall bit1=tracked bit2=zero bit3=cal bit4=has_hall */
+    uint8_t pwm_actually_off;
+    uint8_t offsets_ready;
+    uint8_t motor_temp_valid;
+    uint8_t calib_ready;
     uint8_t commissioning_state;
     uint8_t commissioning_progress_pct;
+    uint8_t last_comm_result;    /* 0=NONE 1=IN_PROG 2=DONE 3=CANCEL 4=FAIL 5=SAVE_FAIL */
+    uint8_t last_comm_committed; /* 1=已写入 Flash */
+    uint8_t legacy_calib_loaded; /* 1=当前 Page A 为只读现役 schema14 记录 */
+    uint16_t elec_zero_q15;
+    uint16_t mech_zero_q15;
+    int8_t rotor_direction;
 } AxisTelemetry;
 
 /* 首板安全自检（Bring-up Self-Test）分项通过掩码 */

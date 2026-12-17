@@ -14,6 +14,17 @@
 #include <string.h>
 
 static bool s_boot_confirmed = false;
+static bool s_single_ptb_busy = false;
+
+static bool single_ptb_push_tx(uint8_t bus, const CanFrame *frame)
+{
+    if (s_single_ptb_busy)
+    {
+        return false;
+    }
+    s_single_ptb_busy = true;
+    return Mcu_CanPushTx(bus, frame);
+}
 
 static bool svc_post_cmd(void *ctx, uint8_t axis, const AxisCommand *cmd)
 {
@@ -497,13 +508,19 @@ int main(void)
         assert(rf.destination_node == 5U && YgProtocol_ReadU16Le(rf.payload) == 7U);
     }
 
-    /* C. 现役 20B 黄金电流向量 (+250 mA)：未 117 启动前发 116 须拒绝且并发 124 (45B)，绝不隐式启相 */
+    /* C. 现役 20B 黄金电流向量 (+250 mA)：模拟 AT32 单 PTB 忙槽验证 116+124 背靠背双帧零丢包 */
+    ProtocolBusLink ptb_link = {
+        .bus_index = 0U, .pop_rx = Mcu_CanPopRx, .push_tx = single_ptb_push_tx};
+    s_single_ptb_busy = false;
     uint8_t cur_250ma[20] = {1U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U, 0U,
                              0U, 0U, 0xFAU, 0U, 0U, 0U, 0U, 0U, 0U, 0U};
     send_yg_req(6U, 116U, 120U, cur_250ma, 20U);
-    Protocol_Poll(&svc, &link, Mcu_TimeMs());
+    Protocol_Poll(&svc, &ptb_link, Mcu_TimeMs());
     rep = expect_yg_reply(&tx, 116U);
     assert(rep.payload_length == 4U && YgProtocol_ReadU16Le(rep.payload) == 5U); /* DENIED */
+    assert(!SimMcu_PopCanTx(0U, &tx)); /* PTB 忙时 124 暂存软件 TX 队列 */
+    s_single_ptb_busy = false;         /* 模拟硬件 PTB 发送完成 */
+    Protocol_Poll(&svc, &ptb_link, Mcu_TimeMs());
     rep = expect_yg_reply(&tx, 124U);
     assert(rep.flags == 0U && rep.payload_length == 45U &&
            YgProtocol_ReadU16Le(rep.payload) == 5U &&

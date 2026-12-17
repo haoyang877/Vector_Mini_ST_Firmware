@@ -68,6 +68,37 @@
 static uint8_t s_node_id = 1U;
 static uint32_t s_cmd_seq = 0U;
 
+/* 非阻塞软件 TX 队列：适配 AT32 CAN1 单 PTB 硬件槽位，确保 116+124 等背靠背双帧零丢包 */
+#define YG_TX_QUEUE_CAP 4U
+static CanFrame s_tx_q[YG_TX_QUEUE_CAP];
+static uint8_t s_tx_head = 0U;
+static uint8_t s_tx_tail = 0U;
+static uint8_t s_tx_count = 0U;
+
+static void tx_queue_flush(const ProtocolBusLink *link)
+{
+    while (s_tx_count > 0U && link->push_tx(link->bus_index, &s_tx_q[s_tx_tail]))
+    {
+        s_tx_tail = (uint8_t)((s_tx_tail + 1U) % YG_TX_QUEUE_CAP);
+        s_tx_count--;
+    }
+}
+
+static void tx_queue_enqueue(const ProtocolBusLink *link, const CanFrame *tx)
+{
+    tx_queue_flush(link);
+    if (s_tx_count == 0U && link->push_tx(link->bus_index, tx))
+    {
+        return;
+    }
+    if (s_tx_count < YG_TX_QUEUE_CAP)
+    {
+        s_tx_q[s_tx_head] = *tx;
+        s_tx_head = (uint8_t)((s_tx_head + 1U) % YG_TX_QUEUE_CAP);
+        s_tx_count++;
+    }
+}
+
 #if CFG_ENABLE_LEGACY_HOST_COMPAT
 /* 现役 5 号机主控会话状态（去重/防重放/运动租约/标定票据），纯 Service 域串行访问 */
 static uint16_t s_legacy_fb_seq = 0U;
@@ -357,7 +388,7 @@ static void send_yg_frame(const ProtocolBusLink *link,
     tx.id = can_id;
     tx.dlc = aligned;
     tx.flags = CAN_FRAME_FLAG_EXT_ID | CAN_FRAME_FLAG_FDF | CAN_FRAME_FLAG_BRS;
-    (void)link->push_tx(link->bus_index, &tx);
+    tx_queue_enqueue(link, &tx);
 }
 
 static void send_yg_reply(const ProtocolBusLink *link,
@@ -1192,6 +1223,9 @@ Protocol_Init(const DriveService *service, const ProtocolBusLink *link, uint8_t 
     }
     s_node_id = node_id;
     s_cmd_seq = 0U;
+    s_tx_head = 0U;
+    s_tx_tail = 0U;
+    s_tx_count = 0U;
 #if CFG_ENABLE_LEGACY_HOST_COMPAT
     s_legacy_fb_seq = 0U;
     s_legacy_has_target = false;
@@ -1207,9 +1241,11 @@ Protocol_Init(const DriveService *service, const ProtocolBusLink *link, uint8_t 
 
 void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uint32_t now_ms)
 {
+    tx_queue_flush(link);
     CanFrame rx;
     uint8_t budget = 8U;
-    while (budget-- > 0U && link->pop_rx(link->bus_index, &rx))
+    while (budget-- > 0U && (uint8_t)(YG_TX_QUEUE_CAP - s_tx_count) >= 2U &&
+           link->pop_rx(link->bus_index, &rx))
     {
         if ((rx.flags & CAN_FRAME_FLAG_EXT_ID) == 0U)
         {
@@ -1850,7 +1886,7 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
                 raw_tx.dlc = 64U;
                 raw_tx.flags = CAN_FRAME_FLAG_EXT_ID | CAN_FRAME_FLAG_FDF | CAN_FRAME_FLAG_BRS;
                 memcpy(raw_tx.data, &freeze, sizeof(freeze));
-                (void)link->push_tx(link->bus_index, &raw_tx);
+                tx_queue_enqueue(link, &raw_tx);
                 continue;
             }
             YgProtocol_WriteU16Le(rep, YG_RES_FAILED);
@@ -2062,4 +2098,5 @@ void Protocol_Poll(const DriveService *service, const ProtocolBusLink *link, uin
 
         send_yg_reply(link, &req, rep, rep_len);
     }
+    tx_queue_flush(link);
 }

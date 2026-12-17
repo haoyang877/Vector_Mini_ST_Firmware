@@ -220,6 +220,60 @@ class TestServoStudioOffline(unittest.TestCase):
             self.assertTrue(job["result"]["passed"])
             self.assertTrue(job["result"]["mock"])
 
+    def test_bus_scan_signal_generator_batch_write_and_events(self) -> None:
+        """总线节点扫描、波形激励器目标遥测、批量参数写入、枚举元信息与日志流须全闭环通过。"""
+        # 1. Mock 总线节点扫描
+        code, scan = self._req("/api/scan", {"mode": "mock", "start_node": 1, "end_node": 16})
+        self.assertEqual(code, 200)
+        node_ids = [n["node"] for n in scan["nodes"]]
+        self.assertIn(1, node_ids)
+        self.assertIn(7, node_ids)
+
+        # 2. 连接后验证枚举元信息与批量写参
+        self._req("/api/connect", {"mode": "mock", "node": 7, "gear_ratio": 40.0})
+        code, pdata = self._req("/api/params")
+        self.assertEqual(code, 200)
+        fusion = next(p for p in pdata["params"] if p["field"] == "sensor_fusion_mode")
+        self.assertIsNotNone(fusion["enum_options"])
+        self.assertGreaterEqual(len(fusion["enum_options"]), 4)
+
+        code, bw = self._req(
+            "/api/params/batch-write",
+            {
+                "items": [
+                    {"key": "speed_kp", "value": 0.45},
+                    {"key": "pos_kp", "value": 12.0},
+                ],
+                "save": True,
+            },
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(bw["count"], 2)
+        self.assertTrue(bw["saved"])
+
+        # 3. 波形激励发生器受安全锁保护；解锁后产生 ref_vel 目标曲线，急停自动终止
+        code, _ = self._req(
+            "/api/generator", {"mode": 2, "wave": "square", "amp": 1.5, "freq_hz": 1.0}
+        )
+        self.assertEqual(code, 400)
+
+        self._req("/api/arm", {"armed": True})
+        code, gen = self._req(
+            "/api/generator", {"mode": 2, "wave": "square", "amp": 1.5, "freq_hz": 1.0}
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(gen["enabled"])
+        time.sleep(0.18)
+
+        code, tel = self._req("/api/telemetry")
+        self.assertEqual(code, 200)
+        self.assertTrue(any(s.get("ref_vel") is not None for s in tel["samples"]))
+
+        code, st = self._req("/api/estop", {})
+        self.assertEqual(code, 200)
+        self.assertIsNone(st["generator"])
+        self.assertGreaterEqual(len(st["events"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

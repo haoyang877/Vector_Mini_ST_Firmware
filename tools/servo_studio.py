@@ -14,6 +14,7 @@ import argparse
 import collections
 import dataclasses
 import json
+import math
 import os
 import signal
 import sys
@@ -48,6 +49,32 @@ PARAM_GROUPS: dict[str, str] = {
     "0x04": "控制环与高阶 FOC",
     "0x05": "保护与看门狗",
     "0x06": "负载、陷波与 DOB",
+}
+
+PARAM_ENUMS: dict[str, list[dict[str, Any]]] = {
+    "sensor_fusion_mode": [
+        {"value": 0, "label": "0 · 单转子编码器"},
+        {"value": 1, "label": "1 · 双编多圈融合"},
+        {"value": 2, "label": "2 · 纯无感 (I/F + Ortega)"},
+        {"value": 3, "label": "3 · 混合热备 (断线切无感)"},
+    ],
+    "pos_limit_enabled": [
+        {"value": 0, "label": "0 · 关闭软限位"},
+        {"value": 1, "label": "1 · 启用广义软限位"},
+    ],
+    "comm_timeout_action": [
+        {"value": 0, "label": "0 · 超时关波回 IDLE"},
+        {"value": 1, "label": "1 · 零力矩滑行"},
+        {"value": 2, "label": "2 · 锁故障 FAULT"},
+    ],
+    "load_motion_kind": [
+        {"value": 0, "label": "0 · 旋转关节 / 直驱 (rad)"},
+        {"value": 1, "label": "1 · 直线丝杠 / 推杆 (m)"},
+    ],
+    "load_output_direction": [
+        {"value": 1, "label": "+1 · 正向"},
+        {"value": -1, "label": "-1 · 反向"},
+    ],
 }
 
 
@@ -159,17 +186,20 @@ class StudioSession:
 
         self._motion_armed = False
         self._active_ctrl: dict[str, Any] | None = None
+        self._generator: dict[str, Any] | None = None
         self._last_state: dict[str, Any] | None = None
         self._last_diag: dict[str, Any] | None = None
         self._last_scope: dict[str, Any] | None = None
         self._last_bode: dict[str, Any] | None = None
         self._last_freeze: dict[str, Any] | None = None
-        self._telemetry_ring: collections.deque[dict[str, Any]] = collections.deque(maxlen=600)
+        self._telemetry_ring: collections.deque[dict[str, Any]] = collections.deque(maxlen=1200)
+        self._events: collections.deque[dict[str, Any]] = collections.deque(maxlen=200)
         self._t0 = time.monotonic()
         self._discovery_cache: dict[str, Any] = {
             "dlls": discover_dll_candidates(),
             "ota_packages": discover_ota_packages(),
         }
+        self._event("info", "SYS", "5D Servo Studio 会话已就绪（默认未连接，安全锁已锁定）")
 
         self._job: dict[str, Any] = {
             "running": False,
@@ -265,10 +295,17 @@ class StudioSession:
             self._last_state = state.to_dict()
             self._last_diag = diag
             self._active_ctrl = None
+            self._generator = None
             self._motion_armed = False
             self._telemetry_ring.clear()
             self._t0 = time.monotonic()
             self._record_telemetry(state)
+            self._event(
+                "ok",
+                "CONN",
+                f"已连接 {mode.upper()} Node {info['node']} | ver={info['app_version']} | "
+                f"CRC32={info['image_crc32']} | Vbus={state.vbus_v}V",
+            )
 
             self._poll_stop.clear()
             self._poll_thread = threading.Thread(target=self._poll_loop, daemon=True)
@@ -284,7 +321,9 @@ class StudioSession:
         self._poll_thread = None
 
         with self._lock:
+            was_connected = self._connected
             self._active_ctrl = None
+            self._generator = None
             self._motion_armed = False
             if self._client is not None:
                 try:
@@ -309,7 +348,120 @@ class StudioSession:
             self._caps = None
             self._last_state = None
             self._last_diag = None
+            if was_connected:
+                self._event("warn", "CONN", "已安全关波并断开总线连接")
         return self.get_status()
+
+    def _event(self, level: str, tag: str, msg: str) -> None:
+        self._events.append(
+            {
+                "ts": datetime.now().strftime("%H:%M:%S.%f")[:-3],
+                "level": level,
+                "tag": tag,
+                "msg": msg,
+            }
+        )
+
+    def scan_bus(
+        self,
+        *,
+        mode: str = "hardware",
+        dll: str = "",
+        device: int = 0,
+        channel: int = 0,
+        arb_bps: int = 1_000_000,
+        data_bps: int = 5_000_000,
+        start_node: int = 1,
+        end_node: int = 16,
+    ) -> dict[str, Any]:
+        """快速扫描 CAN-FD 总线在线 5D 节点（Mock 模式返回模拟双节点）。"""
+        s_node = max(1, min(127, int(start_node)))
+        e_node = max(s_node, min(127, int(end_node)))
+        if mode == "mock":
+            nodes = [
+                {
+                    "node": 1,
+                    "app_version": "1.8.3",
+                    "image_crc32": "0x67946EA1",
+                    "sn": "G431-SIM-01",
+                    "boot_state": 1,
+                    "hint": "STM32G431 直驱预设",
+                },
+                {
+                    "node": 7,
+                    "app_version": "1.12.3",
+                    "image_crc32": "0xB7E10061",
+                    "sn": "YG-SIM-0007",
+                    "boot_state": 1,
+                    "hint": "AT32F456 Yaw 关节预设",
+                },
+            ]
+            self._event("info", "SCAN", f"离线仿真扫描完成，发现 {len(nodes)} 个模拟节点")
+            return {"mode": "mock", "scanned": [s_node, e_node], "nodes": nodes}
+
+        found: list[dict[str, Any]] = []
+        with self._lock:
+            reuse = (
+                self._connected
+                and self._mode == "hardware"
+                and self._bus is not None
+                and self._conn_cfg.get("channel") == int(channel)
+                and self._conn_cfg.get("arb_bps") == int(arb_bps)
+                and self._conn_cfg.get("data_bps") == int(data_bps)
+            )
+            temp_bus: ControlCanFd | None = None
+            bus = self._bus
+            if not reuse:
+                dll_path = Path(dll) if dll else None
+                if dll_path is None or not dll_path.is_file():
+                    cands = self._discovery_cache.get("dlls") or discover_dll_candidates()
+                    if not cands:
+                        raise FileNotFoundError("未找到 ControlCANFD.dll，无法扫描 CAN-FD 总线")
+                    dll_path = Path(cands[0])
+                if hasattr(os, "add_dll_directory"):
+                    os.add_dll_directory(str(dll_path.parent))
+                temp_bus = ControlCanFd(
+                    dll_path,
+                    device_index=int(device),
+                    channel_index=int(channel),
+                    nominal_bps=int(arb_bps),
+                    data_bps=int(data_bps),
+                )
+                temp_bus.__enter__()
+                bus = temp_bus
+
+            try:
+                for nid in range(s_node, e_node + 1):
+                    probe = cli.Platform5dClient(
+                        bus, nid, catalog=self.catalog, retries=1, default_timeout_s=0.045
+                    )
+                    try:
+                        info = probe.identify()
+                        found.append(
+                            {
+                                "node": info["node"],
+                                "app_version": info["app_version"],
+                                "image_crc32": info["image_crc32"],
+                                "sn": info.get("sn", ""),
+                                "uid_hex": info["uid_hex"],
+                                "boot_state": info["boot_state"],
+                            }
+                        )
+                    except Exception:
+                        continue
+            finally:
+                if temp_bus is not None:
+                    try:
+                        temp_bus.__exit__(None, None, None)
+                    except Exception:
+                        pass
+
+        self._event(
+            "ok" if found else "warn",
+            "SCAN",
+            f"CAN-FD ch{channel} ({arb_bps // 1000}K/{data_bps // 1000000}M) 扫描 {s_node}..{e_node}：发现 {len(found)} 个节点",
+        )
+        return {"mode": "hardware", "scanned": [s_node, e_node], "nodes": found}
 
     def _require_client(self) -> cli.Platform5dClient:
         if not self._connected or self._client is None:
@@ -317,6 +469,21 @@ class StudioSession:
         return self._client
 
     def _record_telemetry(self, snap: cli.AxisStateSnapshot) -> None:
+        ctrl = self._active_ctrl if self._motion_armed else None
+        ref_pos: float | None = None
+        ref_vel: float | None = None
+        ref_trq: float | None = None
+        if ctrl is not None:
+            m = int(ctrl["mode"])
+            if m == 1:
+                ref_trq = round(float(ctrl["value"]), 4)
+            elif m == 2:
+                ref_vel = round(float(ctrl["value"]), 4)
+            elif m == 3:
+                ref_pos = round(float(ctrl["value"]), 4)
+            elif m == 4:
+                ref_pos = round(float(ctrl["value"]), 4)
+                ref_vel = round(float(ctrl["aux"]), 4)
         self._telemetry_ring.append(
             {
                 "t": round(time.monotonic() - self._t0, 3),
@@ -326,11 +493,45 @@ class StudioSession:
                 "vbus": snap.vbus_v,
                 "trq": snap.torque_est_nm,
                 "dist": snap.dist_effort_est,
+                "ref_pos": ref_pos,
+                "ref_vel": ref_vel,
+                "ref_trq": ref_trq,
                 "state": snap.state,
                 "state_name": cli.STATE_NAMES.get(snap.state, f"STATE_{snap.state}"),
                 "fault_bits": snap.fault_bits,
             }
         )
+
+    def _eval_generator(self) -> dict[str, Any] | None:
+        g = self._generator
+        if g is None:
+            return None
+        dt = time.monotonic() - float(g["t0"])
+        phase = 2.0 * math.pi * float(g["freq_hz"]) * dt
+        wave = str(g["wave"])
+        amp = float(g["amp"])
+        offset = float(g["offset"])
+        if wave == "square":
+            val = offset + (amp if math.sin(phase) >= 0.0 else -amp)
+            aux = 0.0
+        elif wave == "triangle":
+            val = offset + (2.0 * amp / math.pi) * math.asin(math.sin(phase))
+            aux = 0.0
+        else:
+            val = offset + amp * math.sin(phase)
+            aux = (
+                amp * 2.0 * math.pi * float(g["freq_hz"]) * math.cos(phase)
+                if g["mode"] == 4
+                else 0.0
+            )
+        return {
+            "mode": int(g["mode"]),
+            "value": round(val, 4),
+            "aux": round(aux, 4),
+            "kp": float(g["kp"]),
+            "kd": float(g["kd"]),
+            "tff": float(g["tff"]),
+        }
 
     def _poll_loop(self) -> None:
         while not self._poll_stop.is_set():
@@ -341,6 +542,8 @@ class StudioSession:
                 with self._lock:
                     if not self._connected or self._client is None or self._job["running"]:
                         continue
+                    if self._generator is not None and self._motion_armed:
+                        self._active_ctrl = self._eval_generator()
                     ctrl = self._active_ctrl
                     if ctrl is not None and self._motion_armed:
                         snap = self._client.send_control(
@@ -353,6 +556,12 @@ class StudioSession:
                         )
                         if snap.fault_bits != 0:
                             self._active_ctrl = None
+                            self._generator = None
+                            self._event(
+                                "err",
+                                "FAULT",
+                                f"运行期触发故障 0x{snap.fault_bits:08X}，已中止下发",
+                            )
                     else:
                         snap = self._client.get_state()
                     self._last_state = snap.to_dict()
@@ -369,11 +578,15 @@ class StudioSession:
             self._motion_armed = bool(armed)
             if not self._motion_armed:
                 self._active_ctrl = None
+                self._generator = None
                 if self._client is not None and not self._job["running"]:
                     try:
                         self._client.stop()
                     except Exception:
                         pass
+                self._event("info", "SAFE", "运动安全锁已上锁并关波")
+            else:
+                self._event("warn", "SAFE", "运动安全锁已解锁，允许下发控制指令")
         return self.get_status()
 
     def estop(self) -> dict[str, Any]:
@@ -381,6 +594,7 @@ class StudioSession:
         self._job_cancel.set()
         with self._lock:
             self._active_ctrl = None
+            self._generator = None
             self._motion_armed = False
             if self._client is not None:
                 try:
@@ -394,6 +608,7 @@ class StudioSession:
                     self._record_telemetry(snap)
                 except Exception:
                     pass
+            self._event("err", "ESTOP", "急停已触发：已中止任务并下发 Type 110 关波")
         return self.get_status()
 
     def clear_fault(self) -> dict[str, Any]:
@@ -414,15 +629,18 @@ class StudioSession:
                 raise RuntimeError("当前有标定/扫频/OTA 任务运行中，禁止并发下发运动指令")
             if body.get("stop"):
                 self._active_ctrl = None
+                self._generator = None
                 client.stop()
                 snap = client.get_state()
                 self._last_state = snap.to_dict()
                 self._record_telemetry(snap)
+                self._event("info", "CTRL", "停止输出，回退 IDLE")
                 return {"active": False, "state": self._last_state}
 
             if not (self._motion_armed or bool(body.get("confirm_motion_safe"))):
                 raise RuntimeError("运动安全锁未解锁：请先打开顶部「允许运动」开关")
             self._motion_armed = True
+            self._generator = None
             mode, args = _normalize_control_args(body)
             self._active_ctrl = {"mode": mode, **args}
             snap = client.send_control(
@@ -435,7 +653,73 @@ class StudioSession:
             )
             self._last_state = snap.to_dict()
             self._record_telemetry(snap)
+            if not body.get("silent"):
+                self._event("info", "CTRL", f"下发控制 Mode {mode} = {args['value']}")
             return {"active": True, "control": self._active_ctrl, "state": self._last_state}
+
+    def set_generator(self, body: dict[str, Any]) -> dict[str, Any]:
+        """启停 20 Hz 周期波形激励发生器（方波阶跃 / 正弦 / 三角），便于实时调 PID。"""
+        with self._lock:
+            client = self._require_client()
+            if self._job["running"]:
+                raise RuntimeError("任务运行中禁止启动波形激励")
+            if body.get("stop") or not body.get("enabled", True):
+                self._generator = None
+                self._active_ctrl = None
+                client.stop()
+                snap = client.get_state()
+                self._last_state = snap.to_dict()
+                self._record_telemetry(snap)
+                self._event("info", "GEN", "波形激励器已停止并回 IDLE")
+                return {"enabled": False, "generator": None}
+
+            if not (self._motion_armed or bool(body.get("confirm_motion_safe"))):
+                raise RuntimeError("运动安全锁未解锁：请先打开顶部「允许运动」开关")
+            self._motion_armed = True
+            mode, args = _normalize_control_args(body)
+            wave = str(body.get("wave", "square")).strip().lower()
+            if wave not in ("sine", "square", "triangle"):
+                raise ValueError(f"不支持的激励波形: {wave}")
+            freq_hz = max(0.05, min(5.0, float(body.get("freq_hz", 0.5))))
+            amp = float(body.get("amp", 1.0))
+            offset = float(body.get("offset", 0.0))
+            self._generator = {
+                "enabled": True,
+                "mode": mode,
+                "wave": wave,
+                "offset": offset,
+                "amp": amp,
+                "freq_hz": freq_hz,
+                "kp": args["kp"],
+                "kd": args["kd"],
+                "tff": args["tff"],
+                "t0": time.monotonic(),
+            }
+            self._active_ctrl = self._eval_generator()
+            assert self._active_ctrl is not None
+            snap = client.send_control(
+                self._active_ctrl["mode"],
+                self._active_ctrl["value"],
+                mit_vel=self._active_ctrl["aux"],
+                mit_kp=self._active_ctrl["kp"],
+                mit_kd=self._active_ctrl["kd"],
+                mit_tff=self._active_ctrl["tff"],
+            )
+            self._last_state = snap.to_dict()
+            self._record_telemetry(snap)
+            self._event(
+                "ok",
+                "GEN",
+                f"启动激励器：{wave.upper()} Mode {mode} | 偏置={offset} 幅值=±{amp} 频率={freq_hz}Hz",
+            )
+            return {
+                "enabled": True,
+                "generator": {k: v for k, v in self._generator.items() if k != "t0"},
+            }
+
+    def get_telemetry_full(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return list(self._telemetry_ring)
 
     def refresh_discovery(self) -> dict[str, Any]:
         with self._lock:
@@ -457,6 +741,11 @@ class StudioSession:
                 "mode": self._mode,
                 "motion_armed": self._motion_armed,
                 "active_control": dict(self._active_ctrl) if self._active_ctrl else None,
+                "generator": (
+                    {k: v for k, v in self._generator.items() if k != "t0"}
+                    if self._generator
+                    else None
+                ),
                 "identity": identity_pub,
                 "state": self._last_state,
                 "diag": self._last_diag,
@@ -464,7 +753,8 @@ class StudioSession:
                     **self._job,
                     "logs": list(self._job["logs"][-80:]),
                 },
-                "telemetry_tail": list(self._telemetry_ring)[-120:],
+                "telemetry_tail": list(self._telemetry_ring)[-240:],
+                "events": list(self._events)[-60:],
             }
             if light:
                 return base
@@ -511,6 +801,7 @@ class StudioSession:
                         "unit": entry.unit,
                         "description": entry.description,
                         "value": round(val, 6) if isinstance(val, float) else val,
+                        "enum_options": PARAM_ENUMS.get(entry.field),
                     }
                 )
             return {"count": len(items), "params": items}
@@ -523,11 +814,44 @@ class StudioSession:
             entry = self.catalog.resolve(key)
             client.write_param(entry.param_id, value)
             _, readback = client.read_param(entry.param_id)
+            out_val = round(readback, 6) if isinstance(readback, float) else readback
+            self._event("info", "PARAM", f"写 RAM: {entry.field} = {out_val}")
             return {
                 "id_hex": f"0x{entry.param_id:04X}",
                 "field": entry.field,
-                "value": round(readback, 6) if isinstance(readback, float) else readback,
+                "value": out_val,
             }
+
+    def batch_write_params(
+        self, items: list[dict[str, Any]], *, save: bool = False
+    ) -> dict[str, Any]:
+        with self._lock:
+            client = self._require_client()
+            if self._job["running"]:
+                raise RuntimeError("任务运行中暂不可批量写参数")
+            written: list[dict[str, Any]] = []
+            for item in items:
+                entry = self.catalog.resolve(item["key"])
+                client.write_param(entry.param_id, item["value"])
+                _, rb = client.read_param(entry.param_id)
+                written.append(
+                    {
+                        "field": entry.field,
+                        "value": round(rb, 6) if isinstance(rb, float) else rb,
+                    }
+                )
+            if save:
+                self._active_ctrl = None
+                self._generator = None
+                client.stop()
+                client.save_params()
+            self._event(
+                "ok",
+                "PARAM",
+                f"批量写入 {len(written)} 项参数"
+                + (" 并已落盘 Flash Page B" if save else " (RAM)"),
+            )
+            return {"written": written, "count": len(written), "saved": save}
 
     def save_params(self) -> dict[str, Any]:
         with self._lock:
@@ -535,8 +859,10 @@ class StudioSession:
             if self._job["running"]:
                 raise RuntimeError("任务运行中暂不可保存 Flash")
             self._active_ctrl = None
+            self._generator = None
             client.stop()
             client.save_params()
+            self._event("ok", "FLASH", "已将全部 RAM 参数写入 Flash Page B")
             return {"saved": True}
 
     def restore_defaults(self) -> dict[str, Any]:
@@ -545,8 +871,10 @@ class StudioSession:
             if self._job["running"]:
                 raise RuntimeError("任务运行中暂不可恢复默认参数")
             self._active_ctrl = None
+            self._generator = None
             client.stop()
             client.restore_defaults()
+            self._event("warn", "FLASH", "已恢复默认参数（保留 Page A 出厂标定）")
             return {"restored": True}
 
     def import_params(self, mapping: dict[str, Any], *, save: bool = False) -> dict[str, Any]:
@@ -614,6 +942,7 @@ class StudioSession:
                 self._motion_armed = True
 
             self._active_ctrl = None
+            self._generator = None
             self._job_cancel.clear()
             self._job = {
                 "running": True,
@@ -627,6 +956,7 @@ class StudioSession:
                 "finished_at": None,
             }
             self._log_job(f"启动任务: {kind}")
+            self._event("info", "JOB", f"启动异步任务: {kind}")
 
         def _run() -> None:
             try:
@@ -635,10 +965,12 @@ class StudioSession:
                 self._job["progress_pct"] = 100
                 self._job["stage"] = "完成"
                 self._log_job(f"任务完成: {kind}")
+                self._event("ok", "JOB", f"任务完成: {kind}")
             except Exception as exc:
                 self._job["error"] = str(exc)
                 self._job["stage"] = f"失败: {exc}"
                 self._log_job(f"任务异常: {exc}")
+                self._event("err", "JOB", f"任务失败 [{kind}]: {exc}")
                 try:
                     client.calibration_rpc(2, 0)
                 except Exception:
@@ -1059,6 +1391,8 @@ def make_handler(session: StudioSession) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.OK, session.get_diagnostics(reset_peaks=reset))
                 elif path == "/api/freeze-frame":
                     self._send_json(HTTPStatus.OK, session.read_freeze_frame())
+                elif path == "/api/telemetry":
+                    self._send_json(HTTPStatus.OK, {"samples": session.get_telemetry_full()})
                 elif path == "/api/stream":
                     self._handle_sse()
                 else:
@@ -1101,6 +1435,20 @@ def make_handler(session: StudioSession) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.OK, res)
                 elif path == "/api/disconnect":
                     self._send_json(HTTPStatus.OK, session.disconnect())
+                elif path == "/api/scan":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        session.scan_bus(
+                            mode=str(body.get("mode", "hardware")),
+                            dll=str(body.get("dll", "")),
+                            device=int(body.get("device", 0)),
+                            channel=int(body.get("channel", 0)),
+                            arb_bps=int(body.get("arb_bps", 1_000_000)),
+                            data_bps=int(body.get("data_bps", 5_000_000)),
+                            start_node=int(body.get("start_node", 1)),
+                            end_node=int(body.get("end_node", 16)),
+                        ),
+                    )
                 elif path == "/api/arm":
                     self._send_json(
                         HTTPStatus.OK, session.set_motion_armed(bool(body.get("armed", False)))
@@ -1111,8 +1459,17 @@ def make_handler(session: StudioSession) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.OK, session.clear_fault())
                 elif path == "/api/control":
                     self._send_json(HTTPStatus.OK, session.set_control(body))
+                elif path == "/api/generator":
+                    self._send_json(HTTPStatus.OK, session.set_generator(body))
                 elif path == "/api/params/write":
                     self._send_json(HTTPStatus.OK, session.write_param(body["key"], body["value"]))
+                elif path == "/api/params/batch-write":
+                    self._send_json(
+                        HTTPStatus.OK,
+                        session.batch_write_params(
+                            list(body.get("items", [])), save=bool(body.get("save", False))
+                        ),
+                    )
                 elif path == "/api/params/save":
                     self._send_json(HTTPStatus.OK, session.save_params())
                 elif path == "/api/params/restore":

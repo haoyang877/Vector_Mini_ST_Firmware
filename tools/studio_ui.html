@@ -3,721 +3,1003 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>5D Servo Studio · 通用电机驱动平台可视化调试台</title>
+<title>5D Servo Studio · 工业伺服可视化调试工作台</title>
 <style>
 :root {
-  --bg: #080d19;
-  --panel: #101829;
-  --panel-2: #152036;
-  --border: #22314d;
-  --border-hi: #334a73;
-  --text: #e6eefb;
-  --muted: #8fa3c4;
+  --bg: #0a0d12;
+  --rail: #0d1118;
+  --panel: #121722;
+  --panel-2: #171e2c;
+  --plot: #070a0f;
+  --border: #202838;
+  --border-hi: #32405a;
+  --text: #e6edf7;
+  --muted: #7f8ea8;
+  --dim: #526078;
   --sky: #38bdf8;
   --emerald: #34d399;
-  --amber: #fbbf24;
+  --amber: #f59e0b;
   --rose: #fb7185;
   --red: #e11d48;
-  --violet: #a78bfa;
+  --violet: #c084fc;
   --mono: ui-monospace, "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
   --sans: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
 }
 * { box-sizing: border-box; }
 html, body {
-  margin: 0; padding: 0; background: var(--bg); color: var(--text);
-  font-family: var(--sans); font-size: 13px; line-height: 1.45;
+  margin: 0; padding: 0; width: 100vw; height: 100vh; overflow: hidden;
+  background: var(--bg); color: var(--text);
+  font-family: var(--sans); font-size: 12.5px; line-height: 1.4;
 }
-button, input, select {
-  font-family: inherit; font-size: 12.5px; color: var(--text);
-}
+button, input, select { font-family: inherit; font-size: 12px; color: var(--text); }
 code, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #263147; border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: #394969; }
 
-/* ── Top sticky workbench bar ── */
+/* ── App Shell (100vh desktop workbench) ── */
+.app { display: flex; flex-direction: column; width: 100vw; height: 100vh; }
+
+/* ── Single-Line Top Bar (48px strict, zero wrap) ── */
 .topbar {
-  position: sticky; top: 0; z-index: 40;
-  background: rgba(11, 17, 32, 0.96);
-  backdrop-filter: blur(8px);
-  border-bottom: 1px solid var(--border);
-  padding: 10px 16px;
+  height: 48px; min-height: 48px; padding: 0 12px;
+  background: var(--rail); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 10px; overflow: hidden;
 }
-.topbar-row {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+.brand { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.brand-mark {
+  width: 26px; height: 26px; border-radius: 6px;
+  background: linear-gradient(135deg, #0284c7, #0ea5e9);
+  display: grid; place-items: center; font-weight: 800; font-size: 12px; color: #fff;
+  letter-spacing: -.3px;
 }
-.topbar-row + .topbar-row {
-  margin-top: 8px; padding-top: 8px; border-top: 1px solid #18233a;
-}
-.brand {
-  display: flex; align-items: center; gap: 8px; margin-right: 6px;
-}
-.brand-dot {
-  width: 10px; height: 10px; border-radius: 50%;
-  background: #475569; box-shadow: 0 0 0 3px rgba(71,85,105,.25);
-  transition: .2s;
-}
-.brand-dot.online { background: var(--emerald); box-shadow: 0 0 10px rgba(52,211,153,.6); }
-.brand-dot.fault { background: var(--red); box-shadow: 0 0 10px rgba(225,29,72,.8); }
-.brand-title { font-weight: 700; font-size: 15px; letter-spacing: .2px; }
-.pill {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 3px 9px; border-radius: 999px;
-  border: 1px solid var(--border); background: #0c1425;
-  font-size: 11.5px; color: var(--muted); white-space: nowrap;
-}
-.pill.ok { border-color: rgba(52,211,153,.45); color: var(--emerald); background: rgba(16,185,129,.1); }
-.pill.warn { border-color: rgba(251,191,36,.45); color: var(--amber); background: rgba(245,158,11,.12); }
-.pill.err { border-color: rgba(251,113,133,.5); color: var(--rose); background: rgba(225,29,72,.14); }
-.pill.info { border-color: rgba(56,189,248,.45); color: var(--sky); background: rgba(56,189,248,.1); }
+.brand-name { font-weight: 700; font-size: 13.5px; letter-spacing: .2px; }
 
-/* ── Controls & Buttons ── */
-.inp, .sel {
-  background: #0b1222; border: 1px solid var(--border);
-  border-radius: 7px; padding: 5px 8px; outline: none;
+.conn-btn {
+  display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0;
+  height: 30px; padding: 0 10px; border-radius: 7px; cursor: pointer;
+  background: var(--panel-2); border: 1px solid var(--border-hi);
+  transition: .15s;
 }
-.inp:focus, .sel:focus { border-color: var(--sky); }
-.inp-sm { width: 64px; }
-.inp-md { width: 112px; }
-.inp-dll { width: 170px; }
+.conn-btn:hover { border-color: var(--sky); background: #1c2638; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #4b5563; flex-shrink: 0; }
+.dot.online { background: var(--emerald); box-shadow: 0 0 8px rgba(52,211,153,.7); }
+.dot.mock { background: var(--sky); box-shadow: 0 0 8px rgba(56,189,248,.6); }
+.dot.fault { background: var(--red); box-shadow: 0 0 8px rgba(225,29,72,.85); }
+
+.top-metrics {
+  display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0;
+  overflow: hidden; justify-content: center;
+}
+.tm {
+  display: inline-flex; align-items: baseline; gap: 5px;
+  padding: 3px 8px; border-radius: 5px; background: #0f141e; border: 1px solid #1b2333;
+  white-space: nowrap;
+}
+.tm-k { font-size: 10.5px; color: var(--muted); }
+.tm-v { font-family: var(--mono); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.top-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+.arm-switch {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px;
+  border-radius: 7px; border: 1px solid var(--border-hi); background: #101622;
+  cursor: pointer; user-select: none; font-weight: 600; font-size: 12px;
+}
+.arm-switch.armed {
+  border-color: var(--amber); background: rgba(245,158,11,.15); color: var(--amber);
+}
+.arm-switch input { accent-color: var(--amber); margin: 0; cursor: pointer; }
+
 .btn {
-  border: 1px solid var(--border-hi); background: #162238;
-  border-radius: 7px; padding: 5px 11px; cursor: pointer;
-  font-weight: 500; transition: .15s; white-space: nowrap;
+  height: 29px; padding: 0 10px; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--border-hi); background: var(--panel-2); color: var(--text);
+  font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  transition: .14s; white-space: nowrap;
 }
-.btn:hover:not(:disabled) { background: #1e2f4d; border-color: var(--sky); }
-.btn:disabled { opacity: .45; cursor: not-allowed; }
-.btn-primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
-.btn-primary:hover:not(:disabled) { background: #0369a1; }
-.btn-success { background: #059669; border-color: #34d399; color: #fff; }
-.btn-success:hover:not(:disabled) { background: #047857; }
-.btn-warn { background: #b45309; border-color: #fbbf24; color: #fff; }
+.btn:hover:not(:disabled) { border-color: var(--sky); background: #1e283b; }
+.btn:disabled { opacity: .4; cursor: not-allowed; }
+.btn-xs { height: 24px; padding: 0 7px; font-size: 11px; }
+.btn-pri { background: #0284c7; border-color: #38bdf8; color: #fff; }
+.btn-pri:hover:not(:disabled) { background: #0369a1; }
+.btn-ok { background: #059669; border-color: #34d399; color: #fff; }
+.btn-ok:hover:not(:disabled) { background: #047857; }
+.btn-warn { background: #b45309; border-color: #f59e0b; color: #fff; }
 .btn-warn:hover:not(:disabled) { background: #92400e; }
 .btn-ghost { background: transparent; border-color: var(--border); color: var(--muted); }
-.btn-ghost:hover:not(:disabled) { color: var(--text); border-color: var(--border-hi); background: #131f35; }
-.btn-preset {
-  padding: 4px 9px; font-size: 11.5px; border-radius: 6px;
-  border: 1px solid #283a5c; background: #101b30; color: #bcd0ec; cursor: pointer;
-}
-.btn-preset:hover { border-color: var(--sky); color: #fff; background: #172744; }
+.btn-ghost:hover:not(:disabled) { color: var(--text); border-color: var(--border-hi); background: #161d2b; }
 .btn-estop {
+  height: 30px; padding: 0 12px; border-radius: 7px; cursor: pointer; font-weight: 700;
   background: linear-gradient(180deg, #e11d48, #9f1239);
-  border: 1px solid #fb7185; color: #fff; font-weight: 700;
-  padding: 6px 14px; border-radius: 8px; cursor: pointer;
-  box-shadow: 0 0 14px rgba(225,29,72,.35);
+  border: 1px solid #fb7185; color: #fff;
+  box-shadow: 0 0 12px rgba(225,29,72,.35);
 }
 .btn-estop:hover { filter: brightness(1.12); }
 
-.arm-toggle {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 5px 10px; border-radius: 8px; cursor: pointer; user-select: none;
-  border: 1px solid var(--border-hi); background: #0e1628; font-weight: 600;
-}
-.arm-toggle.armed {
-  border-color: var(--amber); background: rgba(245,158,11,.16); color: var(--amber);
-}
-.arm-toggle input { accent-color: var(--amber); cursor: pointer; }
+/* ── Main Workbench Body ── */
+.body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
 
-/* ── Live KPI strip ── */
-.kpi-strip { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; }
-.kpi {
-  background: #0c1425; border: 1px solid #1b2842; border-radius: 7px;
-  padding: 3px 9px; display: flex; align-items: baseline; gap: 6px;
+/* ── Left Icon Navigation Rail (66px) ── */
+.nav-rail {
+  width: 66px; min-width: 66px; background: var(--rail);
+  border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; align-items: center; padding: 8px 5px; gap: 4px;
 }
-.kpi-k { font-size: 11px; color: var(--muted); }
-.kpi-v { font-family: var(--mono); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.nav-item {
+  width: 54px; padding: 7px 2px; border-radius: 8px; border: 1px solid transparent;
+  background: transparent; color: var(--muted); cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 3px;
+  font-size: 10.5px; font-weight: 600; transition: .14s;
+}
+.nav-item svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+.nav-item:hover { color: var(--text); background: #141a26; }
+.nav-item.active {
+  color: var(--sky); background: rgba(56,189,248,.12); border-color: rgba(56,189,248,.35);
+}
+.nav-spacer { flex: 1; }
+.nav-sep { width: 32px; height: 1px; background: var(--border); margin: 4px 0; }
 
-/* ── Tabs & Layout ── */
-.shell { max-width: 1540px; margin: 0 auto; padding: 12px 16px 28px; }
-.nav-tabs {
-  display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px;
-  border-bottom: 1px solid var(--border); padding-bottom: 8px;
-}
-.nav-tab {
-  padding: 7px 14px; border-radius: 8px; border: 1px solid transparent;
-  background: transparent; color: var(--muted); cursor: pointer; font-weight: 600;
-}
-.nav-tab:hover { color: var(--text); background: #111c32; }
-.nav-tab.active {
-  color: #fff; background: #142542; border-color: rgba(56,189,248,.5);
-}
-.tab-pane { display: none; }
-.tab-pane.active { display: block; }
+/* ── Center Column (Job Strip + Main View + Bottom Dock) ── */
+.center-col { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 
-.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.grid-asymm { display: grid; grid-template-columns: 1.25fr 1fr; gap: 12px; }
-@media (max-width: 1020px) { .grid-2, .grid-3, .grid-asymm { grid-template-columns: 1fr; } }
+.job-strip {
+  display: none; align-items: center; gap: 10px; padding: 6px 12px;
+  background: #10192b; border-bottom: 1px solid #26395c; flex-shrink: 0;
+}
+.job-strip.show { display: flex; }
+.job-strip.error { background: #261018; border-color: #7f1d1d; }
+.job-strip.done { background: #0d1f1a; border-color: #14532d; }
+.job-bar-wrap { width: 140px; height: 6px; background: #080b10; border-radius: 99px; overflow: hidden; }
+.job-bar-fill { height: 100%; background: linear-gradient(90deg, #0284c7, #34d399); width: 0%; transition: width .15s; }
 
+.workspace { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; }
+.pane { display: none; height: 100%; }
+.pane.active { display: flex; flex-direction: column; gap: 10px; }
+.pane-scroll.active { display: block; height: auto; }
+
+/* ── Bottom Persistent Dock (Live Mini Scope + Event Console) ── */
+.bottom-dock {
+  height: 204px; min-height: 30px; background: var(--panel);
+  border-top: 1px solid var(--border); display: flex; flex-direction: column; flex-shrink: 0;
+  transition: height .16s ease;
+}
+.bottom-dock.collapsed { height: 30px; }
+.dock-head {
+  height: 30px; min-height: 30px; padding: 0 10px;
+  background: #0e131d; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.dock-tabs { display: flex; align-items: center; gap: 4px; }
+.dock-tab {
+  height: 22px; padding: 0 9px; border-radius: 5px; border: 1px solid transparent;
+  background: transparent; color: var(--muted); cursor: pointer; font-size: 11.5px; font-weight: 600;
+}
+.dock-tab.active { color: var(--text); background: var(--panel-2); border-color: var(--border-hi); }
+.dock-body { flex: 1; min-height: 0; overflow: hidden; position: relative; }
+.dock-pane { display: none; width: 100%; height: 100%; }
+.dock-pane.active { display: flex; flex-direction: column; }
+
+.console-list {
+  flex: 1; overflow-y: auto; padding: 6px 10px; background: var(--plot);
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.5;
+}
+.log-row { display: flex; gap: 8px; }
+.log-ts { color: var(--dim); flex-shrink: 0; }
+.log-tag { width: 46px; flex-shrink: 0; font-weight: 700; }
+.log-ok { color: var(--emerald); }
+.log-warn { color: var(--amber); }
+.log-err { color: var(--rose); }
+.log-info { color: var(--sky); }
+
+/* ── Right Persistent Axis Inspector & Control Dock (314px) ── */
+.right-dock {
+  width: 314px; min-width: 314px; background: var(--rail);
+  border-left: 1px solid var(--border);
+  display: flex; flex-direction: column; overflow-y: auto; padding: 10px; gap: 10px;
+}
+.right-dock.hidden { display: none; }
+
+/* ── Reusable Cards, Inputs, Pills ── */
 .card {
   background: var(--panel); border: 1px solid var(--border);
-  border-radius: 12px; padding: 14px 16px; margin-bottom: 12px;
+  border-radius: 9px; padding: 10px 12px;
 }
-.card-head {
+.card + .card { margin-top: 10px; }
+.card-h {
   display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; flex-wrap: wrap; margin-bottom: 10px;
+  gap: 8px; margin-bottom: 8px; flex-wrap: wrap;
 }
-.card-title { margin: 0; font-size: 14px; font-weight: 700; color: #dbeafe; }
-.sub { font-size: 11.5px; color: var(--muted); }
+.card-t { font-weight: 700; font-size: 12.5px; color: #dbe7f9; margin: 0; }
+.sub { font-size: 11px; color: var(--muted); }
 
-/* ── Global Job Progress Banner ── */
-.job-banner {
-  display: none; background: #0e1a30; border: 1px solid #2b4570;
-  border-radius: 10px; padding: 10px 14px; margin-bottom: 12px;
+.pill {
+  display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px;
+  border-radius: 99px; font-size: 10.5px; font-weight: 600;
+  border: 1px solid var(--border); background: #0d121c; color: var(--muted);
 }
-.job-banner.show { display: block; }
-.job-banner.error { border-color: rgba(251,113,133,.6); background: rgba(136,19,55,.18); }
-.job-banner.done { border-color: rgba(52,211,153,.5); }
-.prog-track {
-  height: 7px; background: #091020; border-radius: 99px; overflow: hidden; margin: 7px 0;
-}
-.prog-fill {
-  height: 100%; background: linear-gradient(90deg, #0284c7, #34d399);
-  width: 0%; transition: width .15s linear;
-}
-.log-box {
-  background: #070c17; border: 1px solid #1a263e; border-radius: 7px;
-  padding: 7px 10px; font-family: var(--mono); font-size: 11.5px;
-  max-height: 110px; overflow-y: auto; color: #b9cae3; white-space: pre-wrap;
-}
+.pill.ok { border-color: rgba(52,211,153,.4); color: var(--emerald); background: rgba(16,185,129,.1); }
+.pill.warn { border-color: rgba(245,158,11,.45); color: var(--amber); background: rgba(245,158,11,.12); }
+.pill.err { border-color: rgba(251,113,133,.5); color: var(--rose); background: rgba(225,29,72,.14); }
+.pill.info { border-color: rgba(56,189,248,.4); color: var(--sky); background: rgba(56,189,248,.1); }
 
-/* ── Canvas / SVG Charts ── */
-.chart-wrap {
-  background: #070c17; border: 1px solid #1b2842; border-radius: 10px;
-  padding: 8px; position: relative;
+.inp, .sel {
+  height: 28px; background: #0a0e16; border: 1px solid var(--border);
+  border-radius: 6px; padding: 0 7px; outline: none;
 }
-canvas.live-chart { width: 100%; height: 250px; display: block; }
-svg.plot-svg { width: 100%; height: 250px; display: block; background: #070c17; border-radius: 8px; }
-.chan-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-.chan-chk {
-  display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer;
-}
-.swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.inp:focus, .sel:focus { border-color: var(--sky); }
+.inp.dirty { border-color: var(--sky); background: rgba(56,189,248,.08); }
+.inp.unsaved { border-color: var(--amber); }
 
-/* ── Tables ── */
-.tbl-wrap { max-height: 540px; overflow: auto; border: 1px solid #1b2842; border-radius: 9px; }
-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-th, td { padding: 7px 9px; border-bottom: 1px solid #18233a; text-align: left; }
-th {
-  position: sticky; top: 0; background: #0e172a; color: #93c5fd;
-  font-weight: 600; z-index: 2;
+.seg {
+  display: inline-flex; background: #0a0e16; border: 1px solid var(--border);
+  border-radius: 7px; padding: 2px; gap: 2px;
 }
-tr:hover td { background: rgba(56,189,248,.04); }
-
-/* ── Control Panel / Meters ── */
-.seg-group { display: inline-flex; background: #0b1222; border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
-.seg-btn {
+.seg-b {
   border: none; background: transparent; color: var(--muted);
-  padding: 5px 11px; border-radius: 6px; cursor: pointer; font-weight: 600;
+  padding: 4px 8px; border-radius: 5px; cursor: pointer; font-weight: 600; font-size: 11.5px;
 }
-.seg-btn.active { background: #0284c7; color: #fff; }
-.form-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
-.field-lbl { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--muted); }
+.seg-b.active { background: #1d2d47; color: #fff; }
 
-.meter-bar {
-  height: 16px; background: #091020; border: 1px solid #1c2a45; border-radius: 6px;
-  overflow: hidden; display: flex; margin: 5px 0;
+.row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.fld { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
+.grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+
+/* ── Compass Gauge in Right Dock ── */
+.gauge-box { display: flex; align-items: center; gap: 10px; }
+.gauge-stats { flex: 1; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.bar-row { display: flex; flex-direction: column; gap: 2px; }
+.bar-lbl { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); }
+.bar-trk { height: 5px; background: #080b10; border-radius: 99px; overflow: hidden; border: 1px solid #1b2436; }
+.bar-fil { height: 100%; border-radius: 99px; transition: width .12s; }
+
+/* ── Pro Dual Oscilloscope ── */
+.scope-shell {
+  flex: 1; min-height: 280px; display: flex; flex-direction: column;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 9px; overflow: hidden;
 }
-.meter-seg-a { background: #38bdf8; height: 100%; }
-.meter-seg-b { background: #34d399; height: 100%; }
-.meter-seg-c { background: #fbbf24; height: 100%; }
+.scope-toolbar {
+  padding: 6px 10px; background: #0f141e; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.ch-tog { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; cursor: pointer; user-select: none; }
+.sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+.scope-canvas-wrap { flex: 1; min-height: 0; position: relative; background: var(--plot); }
+.scope-canvas-wrap canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
+.scope-hud {
+  position: absolute; pointer-events: none; display: none; z-index: 5;
+  background: rgba(13, 17, 24, 0.94); border: 1px solid var(--border-hi);
+  border-radius: 7px; padding: 6px 9px; font-family: var(--mono); font-size: 11px;
+  box-shadow: 0 8px 20px rgba(0,0,0,.5); line-height: 1.5;
+}
 
-.hw-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 8px; }
+/* ── DWT & HW Check Compact Strip on Tab 1 ── */
+.diag-strip {
+  display: grid; grid-template-columns: 1fr 1.25fr; gap: 10px; flex-shrink: 0;
+}
 .hw-chip {
-  padding: 5px 7px; border-radius: 7px; border: 1px solid #1f2d47;
-  background: #0a1222; font-size: 11px; text-align: center; font-family: var(--mono);
+  padding: 3px 5px; border-radius: 5px; border: 1px solid #1d2638; background: #0b0f17;
+  font-size: 10px; text-align: center; font-family: var(--mono); color: var(--muted);
 }
-.hw-chip.pass { border-color: rgba(52,211,153,.5); color: var(--emerald); background: rgba(16,185,129,.1); }
+.hw-chip.pass { border-color: rgba(52,211,153,.45); color: var(--emerald); background: rgba(16,185,129,.1); }
 .hw-chip.fail { border-color: rgba(251,113,133,.5); color: var(--rose); background: rgba(225,29,72,.12); }
 
-.task-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-top: 8px; }
+/* ── Quick Tune Cards & Param Table ── */
+.tune-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.tune-row {
+  display: grid; grid-template-columns: 1fr 150px 52px; align-items: center; gap: 6px;
+  padding: 5px 0; border-bottom: 1px solid #182030;
+}
+.tune-row:last-child { border-bottom: none; }
+.tbl-box {
+  border: 1px solid var(--border); border-radius: 8px; overflow: auto;
+  max-height: calc(100vh - 365px); background: #0c1018;
+}
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th, td { padding: 6px 8px; border-bottom: 1px solid #171f2e; text-align: left; }
+th { position: sticky; top: 0; background: #111827; color: #93c5fd; font-weight: 600; z-index: 2; }
+tr:hover td { background: rgba(56,189,248,.04); }
+
+/* ── SVG Plots (Tab 4 / Tab 5) ── */
+svg.plot-svg { width: 100%; height: 235px; display: block; background: var(--plot); border-radius: 7px; border: 1px solid #1a2233; }
+
+/* ── Cards / Tasks / OTA ── */
 .task-btn {
-  text-align: left; padding: 8px 10px; border-radius: 8px;
-  border: 1px solid #223252; background: #0c1527; cursor: pointer;
+  text-align: left; padding: 7px 9px; border-radius: 7px;
+  border: 1px solid var(--border); background: #0d121c; cursor: pointer;
 }
-.task-btn:hover:not(:disabled) { border-color: var(--sky); background: #13213c; }
-.task-btn .t-top { display: flex; justify-content: space-between; font-weight: 700; font-size: 12px; }
-.task-btn .t-desc { font-size: 11px; color: var(--muted); margin-top: 3px; }
-
-.res-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
-.res-card {
-  background: #0a1222; border: 1px solid #1e2d48; border-radius: 8px; padding: 9px 11px;
-}
+.task-btn:hover { border-color: var(--sky); background: #141d2e; }
+.res-card { background: #0c111a; border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; }
 .res-card.pass { border-color: rgba(52,211,153,.45); }
-.res-card.fail { border-color: rgba(251,113,133,.55); }
-
-.ota-pkg {
-  background: #0b1324; border: 1px solid #223354; border-radius: 9px; padding: 9px 12px;
-  display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 7px;
-  cursor: pointer;
+.res-card.fail { border-color: rgba(251,113,133,.5); }
+.pkg-item {
+  background: #0c111a; border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px;
+  display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; cursor: pointer;
 }
-.ota-pkg.selected { border-color: var(--sky); background: #11213d; }
+.pkg-item.selected { border-color: var(--sky); background: #122036; }
 
-.toast-box {
-  position: fixed; right: 16px; bottom: 16px; z-index: 60;
-  display: flex; flex-direction: column; gap: 6px; max-width: 380px;
+/* ── Connection & Bus Scanner Modal ── */
+.modal-mask {
+  position: fixed; inset: 0; z-index: 80; background: rgba(5, 8, 14, 0.76);
+  backdrop-filter: blur(4px); display: none; place-items: center;
 }
+.modal-mask.show { display: grid; }
+.modal {
+  width: 680px; max-width: 94vw; max-height: 88vh; overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--border-hi); border-radius: 12px;
+  padding: 16px 18px; box-shadow: 0 24px 60px rgba(0,0,0,.65);
+}
+.preset-card {
+  border: 1px solid var(--border); background: #0c111a; border-radius: 8px;
+  padding: 10px 11px; cursor: pointer; transition: .15s;
+}
+.preset-card:hover, .preset-card.active { border-color: var(--sky); background: #132036; }
+.scan-node {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border); background: #0b1018;
+  margin-top: 6px; cursor: pointer;
+}
+.scan-node:hover { border-color: var(--emerald); background: #10201b; }
+
+/* ── Toast ── */
+.toasts { position: fixed; right: 14px; bottom: 38px; z-index: 90; display: flex; flex-direction: column; gap: 6px; max-width: 350px; }
 .toast {
-  background: #132038; border: 1px solid var(--border-hi); border-left: 4px solid var(--sky);
-  border-radius: 8px; padding: 9px 12px; font-size: 12.5px;
-  box-shadow: 0 8px 24px rgba(0,0,0,.45);
+  background: #151e2e; border: 1px solid var(--border-hi); border-left: 3px solid var(--sky);
+  border-radius: 7px; padding: 8px 11px; font-size: 12px; box-shadow: 0 10px 26px rgba(0,0,0,.5);
 }
 .toast.ok { border-left-color: var(--emerald); }
-.toast.err { border-left-color: var(--rose); }
 .toast.warn { border-left-color: var(--amber); }
+.toast.err { border-left-color: var(--rose); }
+
+@media (max-width: 1120px) {
+  .right-dock { width: 276px; min-width: 276px; }
+  .tune-grid, .diag-strip { grid-template-columns: 1fr; }
+}
 </style>
 </head>
 <body>
+<div class="app">
 
-<header class="topbar">
-  <div class="topbar-row">
+  <!-- ══════════ SINGLE-LINE TOP BAR (48px) ══════════ -->
+  <header class="topbar">
     <div class="brand">
-      <span id="brandDot" class="brand-dot"></span>
-      <span class="brand-title">5D Servo Studio</span>
-      <span id="connPill" class="pill">未连接</span>
+      <div class="brand-mark">5D</div>
+      <span class="brand-name">Servo Studio</span>
     </div>
-    <button class="btn-preset" id="presetG431" title="STM32G431 直驱板预设">G431 直驱 (ch1 · 500K/2M · N1)</button>
-    <button class="btn-preset" id="presetAt32" title="AT32F456 Yaw 关节板预设">AT32 Yaw 关节 (ch0 · 1M/5M · N7)</button>
-    <button class="btn-preset" id="presetMock" title="零硬件离线仿真预设">离线仿真 Mock (40:1)</button>
-    <span style="flex:1"></span>
-    <select id="cfgMode" class="sel" title="连接模式">
-      <option value="hardware">CAN-FD 实机</option>
-      <option value="mock">离线 Mock</option>
-    </select>
-    <select id="cfgChannel" class="sel" title="CAN 通道">
-      <option value="0">ch0</option>
-      <option value="1" selected>ch1</option>
-    </select>
-    <select id="cfgBaud" class="sel" title="仲裁/数据波特率">
-      <option value="500000,2000000">500K / 2M</option>
-      <option value="1000000,5000000">1M / 5M</option>
-    </select>
-    <input id="cfgNode" class="inp inp-sm mono" type="number" min="1" max="127" value="1" title="Node ID" placeholder="Node">
-    <input id="cfgGear" class="inp inp-sm mono" type="number" step="0.5" min="1" value="1" title="Mock 减速比" placeholder="减速比">
-    <input id="cfgDll" class="inp inp-dll mono" list="dllList" placeholder="ControlCANFD.dll（留空自动探测）" title="ControlCANFD.dll 路径">
-    <datalist id="dllList"></datalist>
-    <button id="btnConnect" class="btn btn-primary">连接</button>
-    <button id="btnDisconnect" class="btn btn-ghost" disabled>断开</button>
-  </div>
 
-  <div class="topbar-row">
-    <div class="kpi-strip">
-      <div class="kpi"><span class="kpi-k">状态</span><span id="kState" class="kpi-v">--</span></div>
-      <div class="kpi"><span class="kpi-k">母线</span><span id="kVbus" class="kpi-v">--</span></div>
-      <div class="kpi"><span class="kpi-k">Iq</span><span id="kIq" class="kpi-v">--</span></div>
-      <div class="kpi"><span class="kpi-k">位置</span><span id="kPos" class="kpi-v">--</span></div>
-      <div class="kpi"><span class="kpi-k">速度</span><span id="kVel" class="kpi-v">--</span></div>
-      <div class="kpi"><span class="kpi-k">力矩</span><span id="kTrq" class="kpi-v">--</span></div>
-      <div class="kpi"><span class="kpi-k">DOB</span><span id="kDob" class="kpi-v">--</span></div>
-      <div class="kpi"><span class="kpi-k">故障</span><span id="kFault" class="kpi-v">--</span></div>
-      <div class="kpi"><span class="kpi-k">固件</span><span id="kFw" class="kpi-v">--</span></div>
+    <button id="btnOpenConn" class="conn-btn" title="打开连接配置与 CAN-FD 节点扫描">
+      <span id="connDot" class="dot"></span>
+      <span id="connLabel" class="mono">未连接 · 点击配置</span>
+    </button>
+
+    <div class="top-metrics">
+      <div class="tm"><span class="tm-k">状态</span><span id="kState" class="tm-v">--</span></div>
+      <div class="tm"><span class="tm-k">母线</span><span id="kVbus" class="tm-v">--</span></div>
+      <div class="tm"><span class="tm-k">Iq</span><span id="kIq" class="tm-v">--</span></div>
+      <div class="tm"><span class="tm-k">位置</span><span id="kPos" class="tm-v">--</span></div>
+      <div class="tm"><span class="tm-k">速度</span><span id="kVel" class="tm-v">--</span></div>
+      <div class="tm"><span class="tm-k">故障</span><span id="kFault" class="tm-v">--</span></div>
     </div>
-    <label id="armWrap" class="arm-toggle" title="解锁后方可下发运动控制、扫频或运动标定">
-      <input id="chkArm" type="checkbox">
-      <span>允许运动</span>
-    </label>
-    <button id="btnClearFault" class="btn btn-ghost">清故障</button>
-    <button id="btnEstop" class="btn-estop" title="快捷键 Space：立即中止一切任务并下发 Type 110 关波">急停关波 (Space)</button>
-  </div>
-</header>
 
-<main class="shell">
-  <div id="jobBanner" class="job-banner">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+    <div class="top-right">
+      <label id="armWrap" class="arm-switch" title="解锁后方可下发运动控制、激励或扫频">
+        <input id="chkArm" type="checkbox">
+        <span>允许运动</span>
+      </label>
+      <button id="btnClearFault" class="btn btn-ghost">清故障</button>
+      <button id="btnEstop" class="btn-estop" title="快捷键 Space：中止任务并 Type 110 关波">急停 (Space)</button>
+    </div>
+  </header>
+
+  <!-- ══════════ MAIN WORKBENCH BODY ══════════ -->
+  <div class="body">
+
+    <!-- ── LEFT NAVIGATION RAIL ── -->
+    <nav class="nav-rail" id="navRail">
+      <button class="nav-item active" data-tab="scope-live" title="双屏专业示波器与实时诊断">
+        <svg viewBox="0 0 24 24"><polyline points="2 12 6 12 9 4 14 20 17 12 22 12"/></svg>
+        <span>示波</span>
+      </button>
+      <button class="nav-item" data-tab="params" title="5D 参数调优与 69 项参数中心">
+        <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><circle cx="9" cy="6" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="11" cy="18" r="2"/></svg>
+        <span>调参</span>
+      </button>
+      <button class="nav-item" data-tab="calib" title="产线一键标定与闭环验收">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 12l2 2 4-4"/></svg>
+        <span>标定</span>
+      </button>
+      <button class="nav-item" data-tab="hw-scope" title="20 kHz 片上高速示波器与 DFT">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 14l3-5 3 4 4-6"/></svg>
+        <span>20kHz</span>
+      </button>
+      <button class="nav-item" data-tab="bode" title="闭环 Bode 扫频与 Notch 自整定">
+        <svg viewBox="0 0 24 24"><path d="M3 19h18"/><path d="M4 16c4 0 5-9 9-9s4 7 7 9"/></svg>
+        <span>Bode</span>
+      </button>
+      <button class="nav-item" data-tab="ota" title="64B 故障黑匣子与 CAN-FD OTA">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>
+        <span>OTA</span>
+      </button>
+
+      <div class="nav-spacer"></div>
+      <div class="nav-sep"></div>
+      <button class="nav-item" id="btnToggleBottom" title="展开/收起底部波形与日志停靠区">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="14" x2="21" y2="14"/></svg>
+        <span>底栏</span>
+      </button>
+      <button class="nav-item" id="btnToggleRight" title="显示/隐藏右侧轴控制停靠栏">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+        <span>控轴</span>
+      </button>
+      <button class="nav-item" id="btnRailConn" title="设备连接与 CAN-FD 总线扫描">
+        <svg viewBox="0 0 24 24"><path d="M7 7h10v6a5 5 0 0 1-10 0V7z"/><line x1="9" y1="3" x2="9" y2="7"/><line x1="15" y1="3" x2="15" y2="7"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+        <span>连接</span>
+      </button>
+    </nav>
+
+    <!-- ── CENTER WORKSPACE + BOTTOM DOCK ── -->
+    <div class="center-col">
+      <!-- Slim Non-Intrusive Async Job Progress Strip -->
+      <div id="jobStrip" class="job-strip">
+        <strong id="jobTitle" class="mono">JOB</strong>
+        <div class="job-bar-wrap"><div id="jobBar" class="job-bar-fill"></div></div>
+        <span id="jobPct" class="mono" style="color:var(--sky);font-weight:700">0%</span>
+        <span id="jobStage" class="sub" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+        <button id="btnHideJob" class="btn btn-xs btn-ghost">隐藏</button>
+      </div>
+
+      <main class="workspace">
+        <!-- ═══ VIEW 1: PRO DUAL-AXIS OSCILLOSCOPE & DIAGNOSTICS ═══ -->
+        <section id="view-scope-live" class="pane active">
+          <div class="scope-shell">
+            <div class="scope-toolbar">
+              <div class="row">
+                <strong style="font-size:12px;color:#dbe7f9">双屏物理轴实时示波器</strong>
+                <span class="sub">虚线=目标 Ref · 实线=实测 Meas · 悬停读数 · 滚轮缩放</span>
+              </div>
+              <div class="row">
+                <label class="ch-tog"><input type="checkbox" class="sc-ch" data-ch="pos" checked><span class="sw" style="background:var(--sky)"></span>Pos</label>
+                <label class="ch-tog"><input type="checkbox" class="sc-ch" data-ch="vel" checked><span class="sw" style="background:var(--emerald)"></span>Vel</label>
+                <label class="ch-tog"><input type="checkbox" class="sc-ch" data-ch="iq" checked><span class="sw" style="background:var(--amber)"></span>Iq</label>
+                <label class="ch-tog"><input type="checkbox" class="sc-ch" data-ch="trq" checked><span class="sw" style="background:var(--rose)"></span>Trq</label>
+                <label class="ch-tog"><input type="checkbox" class="sc-ch" data-ch="dist" checked><span class="sw" style="background:var(--violet)"></span>DOB</label>
+                <button id="btnScPause" class="btn btn-xs btn-ghost">暂停</button>
+                <button id="btnScReset" class="btn btn-xs btn-ghost">复位缩放</button>
+                <button id="btnScClear" class="btn btn-xs btn-ghost">清屏</button>
+                <button id="btnScCsv" class="btn btn-xs btn-ghost">导出 CSV</button>
+                <button id="btnScPng" class="btn btn-xs btn-ghost">PNG</button>
+              </div>
+            </div>
+            <div class="scope-canvas-wrap" id="mainScopeWrap">
+              <canvas id="mainScopeCanvas"></canvas>
+              <div id="mainScopeHud" class="scope-hud"></div>
+            </div>
+          </div>
+
+          <div class="diag-strip">
+            <div class="card" style="margin:0">
+              <div class="card-h" style="margin-bottom:6px">
+                <h3 class="card-t">DWT 实时 CPU 耗时剖析</h3>
+                <div class="row">
+                  <span id="dwtCpuMhz" class="pill mono">-- MHz</span>
+                  <button id="btnRefreshDiag" class="btn btn-xs btn-ghost">刷新</button>
+                  <button id="btnResetPeaks" class="btn btn-xs btn-ghost">清峰值</button>
+                </div>
+              </div>
+              <div class="bar-row">
+                <div class="bar-lbl" style="gap:6px"><span style="white-space:nowrap">20kHz (50µs)</span><span id="dwtFastTxt" class="mono" style="white-space:nowrap">--</span></div>
+                <div class="bar-trk" style="height:8px;display:flex">
+                  <div id="barSensor" style="background:var(--sky);height:100%;width:0%"></div>
+                  <div id="barCtrl" style="background:var(--emerald);height:100%;width:0%"></div>
+                </div>
+              </div>
+              <div class="bar-row" style="margin-top:6px">
+                <div class="bar-lbl" style="gap:6px"><span style="white-space:nowrap">4kHz (250µs) · Ovr <strong id="dwtOverrun" class="mono">0</strong></span><span id="dwtOuterTxt" class="mono" style="white-space:nowrap">--</span></div>
+                <div class="bar-trk" style="height:8px"><div id="barOuter" style="background:var(--amber);height:100%;width:0%"></div></div>
+              </div>
+            </div>
+
+            <div class="card" style="margin:0">
+              <div class="card-h" style="margin-bottom:6px">
+                <h3 class="card-t">首板 8/8 安全自检（零旋转微脉冲）</h3>
+                <div class="row">
+                  <span id="hwOverall" class="pill">未检测</span>
+                  <button id="btnRunSelfTest" class="btn btn-xs btn-pri">执行自检</button>
+                </div>
+              </div>
+              <div id="hwMeta" class="sub mono" style="margin-bottom:6px">尚未执行</div>
+              <div id="hwGrid" class="grid-4"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ═══ VIEW 2: ENGINEERED 5D PARAMETER CENTER ═══ -->
+        <section id="view-params" class="pane pane-scroll">
+          <div class="card">
+            <div class="card-h">
+              <div class="row">
+                <div class="seg" id="paramViewSeg">
+                  <button class="seg-b active" data-pv="quick">常用调参卡片 (Quick Tune)</button>
+                  <button class="seg-b" data-pv="all">全部 69 项参数表</button>
+                </div>
+                <span id="dirtyBadge" class="pill" style="display:none"></span>
+                <span id="unsavedBadge" class="pill warn" style="display:none"></span>
+              </div>
+              <div class="row">
+                <button id="btnReloadParams" class="btn btn-ghost">刷新</button>
+                <button id="btnBatchWrite" class="btn btn-pri" disabled>批量写 RAM</button>
+                <button id="btnSaveFlash" class="btn btn-ok">落盘 Flash (Page B)</button>
+                <button id="btnExportParams" class="btn btn-ghost">导出 JSON</button>
+                <label class="btn btn-ghost" style="cursor:pointer">导入<input id="fileImportParams" type="file" accept=".json" style="display:none"></label>
+                <button id="btnRestoreDefaults" class="btn btn-warn">恢复默认</button>
+              </div>
+            </div>
+
+            <!-- Quick Tune Cards View -->
+            <div id="pvQuick">
+              <div class="sub" style="margin-bottom:8px">提示：修改参数并写 RAM 后，可直接在右侧启动方波/正弦激励并观察底部实时同步波形变化！</div>
+              <div id="quickTuneGrid" class="tune-grid"></div>
+            </div>
+
+            <!-- Full 69-Param Table View -->
+            <div id="pvAll" style="display:none">
+              <div class="row" style="margin-bottom:8px">
+                <div class="seg" id="paramGroupTabs">
+                  <button class="seg-b active" data-grp="ALL">全部</button>
+                  <button class="seg-b" data-grp="0x01">0x01 系统</button>
+                  <button class="seg-b" data-grp="0x02">0x02 电机</button>
+                  <button class="seg-b" data-grp="0x03">0x03 传感</button>
+                  <button class="seg-b" data-grp="0x04">0x04 控制/FOC</button>
+                  <button class="seg-b" data-grp="0x05">0x05 保护</button>
+                  <button class="seg-b" data-grp="0x06">0x06 负载/DOB</button>
+                </div>
+                <input id="paramSearch" class="inp" style="flex:1;min-width:160px" placeholder="检索参数名 / 0xID / 中文说明...">
+                <span id="paramCountLbl" class="pill">0 项</span>
+              </div>
+              <div class="tbl-box">
+                <table>
+                  <thead>
+                    <tr>
+                      <th style="width:68px">ID</th>
+                      <th style="width:195px">参数名</th>
+                      <th style="width:46px">类型</th>
+                      <th style="width:76px">权限</th>
+                      <th style="width:168px">当前值 (RAM)</th>
+                      <th style="width:62px">单位</th>
+                      <th>说明</th>
+                      <th style="width:72px">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="paramTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ═══ VIEW 3: CALIBRATION & CLOSED-LOOP VERIFICATION ═══ -->
+        <section id="view-calib" class="pane pane-scroll">
+          <div class="grid-2">
+            <div class="card" style="margin:0">
+              <div class="card-h">
+                <h3 class="card-t">产线一键标定套件 &amp; 单项任务 (Type 160)</h3>
+                <label class="ch-tog"><input id="chkCalibSave" type="checkbox"> 完成后落盘 Page B</label>
+              </div>
+              <div class="row" style="margin-bottom:8px">
+                <button class="btn btn-pri suite-btn" data-suite="direct-drive">直驱全套 (G431)</button>
+                <button class="btn btn-pri suite-btn" data-suite="dual-joint">双编关节全套 (AT32 Yaw)</button>
+                <button class="btn btn-ghost suite-btn" data-suite="quick-angle">快速角度</button>
+                <button class="btn btn-ghost suite-btn" data-suite="cogging-only">仅齿槽</button>
+              </div>
+              <div id="taskGrid" class="grid-3"></div>
+              <div id="calibResultBox" style="margin-top:8px"></div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div class="card" style="margin:0">
+                <div class="card-h"><h3 class="card-t">齿槽补偿闭环对比验收 (OFF vs ON)</h3></div>
+                <div class="row">
+                  <label class="fld"><span>恒速 (rad/s)</span><input id="cogSpeed" class="inp mono" style="width:76px" type="number" step="0.05" value="0.25"></label>
+                  <label class="fld"><span>齿槽阶次 (槽极 LCM)</span>
+                    <select id="cogOrder" class="sel">
+                      <option value="24">24 阶 (5708 / 12N14P 关节)</option>
+                      <option value="42">42 阶 (HT8115 / 36N42P 直驱)</option>
+                    </select>
+                  </label>
+                  <button id="btnVerifyCogging" class="btn btn-ok" style="align-self:flex-end">运行齿槽对比</button>
+                </div>
+                <div id="cogResultBox" class="sub" style="margin-top:8px">自动对比关闭/开启齿槽前馈的去均值 DFT 主频抑制 (dB) 与速度 RMS 降幅 (%)。</div>
+              </div>
+
+              <div class="card" style="margin:0">
+                <div class="card-h"><h3 class="card-t">跨机型自适应运动闭环验收 (OTG / MIT / DOB / 碰撞)</h3></div>
+                <div class="row">
+                  <label class="fld"><span>OTG 阶跃 (rad)</span><input id="otgStep" class="inp mono" style="width:76px" type="number" step="0.1" value="1.5"></label>
+                  <button id="btnVerifyMotion" class="btn btn-ok" style="align-self:flex-end">一键运行全套运动验收</button>
+                </div>
+                <div id="motionResultBox" class="sub" style="margin-top:8px">按减速比与负载参数自适应运行 OTG、MIT、4 kHz DOB 与碰撞保护测试，结束后自动恢复原参数。</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ═══ VIEW 4: 20 KHZ ON-CHIP SCOPE ═══ -->
+        <section id="view-hw-scope" class="pane pane-scroll">
+          <div class="card">
+            <div class="card-h">
+              <div>
+                <h3 class="card-t">20 kHz 片上高速示波器 (Type 130 · 384 × 8 通道)</h3>
+                <span class="sub">零额外 RAM 复用标定缓冲区，支持阶跃脉冲击发与 Hann 窗 DFT 频谱</span>
+              </div>
+              <div class="row">
+                <button id="btnScopeRun" class="btn btn-pri">开始片上录波</button>
+                <button id="btnScopeExport" class="btn btn-ghost" disabled>导出 JSON</button>
+              </div>
+            </div>
+            <div class="row">
+              <label class="fld"><span>触发模式</span>
+                <select id="scTrig" class="sel">
+                  <option value="immediate">立即触发 (immediate)</option>
+                  <option value="on-run">RUN 上升沿 (on-run)</option>
+                  <option value="on-iq">Iq 阈值 (on-iq)</option>
+                </select>
+              </label>
+              <label class="fld"><span>采样率</span>
+                <select id="scDecim" class="sel">
+                  <option value="1">20 kHz (19.2 ms)</option>
+                  <option value="2">10 kHz (38.4 ms)</option>
+                  <option value="5">4 kHz (96 ms)</option>
+                  <option value="10">2 kHz (192 ms)</option>
+                  <option value="20">1 kHz (384 ms)</option>
+                </select>
+              </label>
+              <label class="fld"><span>样本数</span><input id="scCount" class="inp mono" style="width:72px" type="number" min="32" max="384" value="384"></label>
+              <label class="fld"><span>脉冲力矩 (N·m)</span><input id="scPulse" class="inp mono" style="width:105px" type="number" step="0.05" placeholder="留空静采"></label>
+              <label class="fld"><span>脉宽 (ms)</span><input id="scPulseMs" class="inp mono" style="width:70px" type="number" min="5" max="200" value="25"></label>
+              <label class="fld"><span>FFT 通道</span>
+                <select id="scFftField" class="sel">
+                  <option value="iq_meas_a">iq_meas_a</option>
+                  <option value="iq_ref_a">iq_ref_a</option>
+                  <option value="vel_rad_s">vel_rad_s</option>
+                  <option value="iq_cog_a">iq_cog_a</option>
+                  <option value="trq_nm">trq_nm</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:10px">
+            <div class="card" style="margin:0">
+              <div class="card-h"><h3 class="card-t">时域高速波形</h3><span id="scMeta" class="sub mono">尚未采集</span></div>
+              <svg id="svgScopeTime" class="plot-svg" viewBox="0 0 700 235"></svg>
+            </div>
+            <div class="card" style="margin:0">
+              <div class="card-h"><h3 class="card-t">Hann 窗 DFT 频谱</h3><span id="scPeakMeta" class="sub mono">--</span></div>
+              <svg id="svgScopeFft" class="plot-svg" viewBox="0 0 700 235"></svg>
+            </div>
+          </div>
+        </section>
+
+        <!-- ═══ VIEW 5: BODE & AUTO-NOTCH ═══ -->
+        <section id="view-bode" class="pane pane-scroll">
+          <div class="card">
+            <div class="card-h">
+              <div>
+                <h3 class="card-t">闭环 Bode 扫频 &amp; 一键 Notch 陷波自整定</h3>
+                <span class="sub">支持 20 kHz 电流环宽带阶跃与机械/速度环步进正弦扫频</span>
+              </div>
+              <button id="btnRunBode" class="btn btn-pri">开始 Bode 扫频</button>
+            </div>
+            <div class="row">
+              <label class="fld"><span>扫频回路</span>
+                <select id="bdLoop" class="sel">
+                  <option value="current">电流环宽带阶跃 (current · 20 kHz)</option>
+                  <option value="plant">机械本体频响 (plant · vel/iq)</option>
+                  <option value="speed">速度闭环频响 (speed)</option>
+                </select>
+              </label>
+              <label class="fld"><span>起始 Hz</span><input id="bdFmin" class="inp mono" style="width:66px" type="number" value="5"></label>
+              <label class="fld"><span>终止 Hz</span><input id="bdFmax" class="inp mono" style="width:66px" type="number" value="80"></label>
+              <label class="fld"><span>频点数</span><input id="bdPts" class="inp mono" style="width:62px" type="number" value="10"></label>
+              <label class="fld"><span>阶跃重复</span><input id="bdRep" class="inp mono" style="width:62px" type="number" value="3"></label>
+              <label class="fld"><span>力矩/振幅</span><input id="bdAmp" class="inp mono" style="width:82px" type="number" step="0.05" placeholder="自动"></label>
+              <div id="bdKpis" class="row" style="align-self:flex-end"></div>
+            </div>
+          </div>
+          <div class="grid-2" style="margin-top:10px">
+            <div class="card" style="margin:0"><div class="card-h"><h3 class="card-t">幅频特性 Magnitude (dB)</h3></div><svg id="svgBodeMag" class="plot-svg" viewBox="0 0 700 235"></svg></div>
+            <div class="card" style="margin:0"><div class="card-h"><h3 class="card-t">相频特性 Phase (deg)</h3></div><svg id="svgBodePh" class="plot-svg" viewBox="0 0 700 235"></svg></div>
+          </div>
+          <div class="card" style="margin-top:10px">
+            <div class="card-h"><h3 class="card-t">自动推荐 Notch 陷波器 &amp; 手动微调</h3><span class="sub">支持热更新写入 RAM 或同步落盘 Flash</span></div>
+            <div id="notchRecList" class="sub" style="margin-bottom:8px">扫频完成后自动识别显著结构谐振峰并推荐槽位与参数。</div>
+            <div class="row">
+              <label class="fld"><span>槽位</span><select id="ntSlot" class="sel"><option value="0">Notch 0</option><option value="1">Notch 1</option></select></label>
+              <label class="fld"><span>中心频率 (Hz)</span><input id="ntFreq" class="inp mono" style="width:88px" type="number" step="0.5" value="120"></label>
+              <label class="fld"><span>品质因数 Q</span><input id="ntQ" class="inp mono" style="width:74px" type="number" step="0.1" value="4.0"></label>
+              <button id="btnApplyNotchRam" class="btn btn-pri" style="align-self:flex-end">写入 RAM</button>
+              <button id="btnApplyNotchSave" class="btn btn-ok" style="align-self:flex-end">写入并落盘 Flash</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ═══ VIEW 6: FREEZE FRAME & CAN-FD OTA ═══ -->
+        <section id="view-ota" class="pane pane-scroll">
+          <div class="grid-2">
+            <div class="card" style="margin:0">
+              <div class="card-h">
+                <div>
+                  <h3 class="card-t">64B 故障首因黑匣子 (Type 128)</h3>
+                  <span class="sub">精确还原保护触发瞬间电压、三相电流、dq 电压与电角度</span>
+                </div>
+                <button id="btnReadFreeze" class="btn btn-pri">读取黑匣子</button>
+              </div>
+              <div id="freezeBox" class="sub">点击「读取黑匣子」查询驱动器最近一次故障冻结帧。</div>
+            </div>
+            <div class="card" style="margin:0">
+              <div class="card-h">
+                <div>
+                  <h3 class="card-t">CAN-FD 固件一键 OTA 升级</h3>
+                  <span class="sub">自动发现 outputs/**/ota_pkg 中的官方固件包</span>
+                </div>
+                <button id="btnRunOta" class="btn btn-warn">开始 OTA 升级</button>
+              </div>
+              <div id="otaPkgList"></div>
+              <label class="fld" style="margin-top:6px">
+                <span>选中或自定义 OTA 升级包目录</span>
+                <input id="otaDir" class="inp mono" style="width:100%" placeholder="选择上方升级包或填写目录">
+              </label>
+              <div id="otaResultBox" class="sub" style="margin-top:8px">升级过程自动校验 UID、擦除、分片写入并验证重启后 CRC32。</div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- ── BOTTOM PERSISTENT DOCK (Mini Live Scope + Event Console) ── -->
+      <section id="bottomDock" class="bottom-dock collapsed">
+        <div class="dock-head">
+          <div class="dock-tabs">
+            <button class="dock-tab active" data-dock="mini-scope">实时同步波形 (调参/标定不丢曲线)</button>
+            <button class="dock-tab" data-dock="console">通信与事件日志 <span id="logCount" class="mono sub">(0)</span></button>
+          </div>
+          <div class="row">
+            <button id="btnClearConsole" class="btn btn-xs btn-ghost">清日志</button>
+            <button id="btnDockCollapse" class="btn btn-xs btn-ghost">展开</button>
+          </div>
+        </div>
+        <div class="dock-body">
+          <div id="dock-mini-scope" class="dock-pane active">
+            <div class="scope-canvas-wrap" id="miniScopeWrap" style="height:100%">
+              <canvas id="miniScopeCanvas"></canvas>
+              <div id="miniScopeHud" class="scope-hud"></div>
+            </div>
+          </div>
+          <div id="dock-console" class="dock-pane">
+            <div id="consoleList" class="console-list"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ── RIGHT PERSISTENT AXIS INSPECTOR & CONTROL DOCK (314px) ── -->
+    <aside id="rightDock" class="right-dock">
+      <!-- 1. Rotor/Joint Angle Compass & Key Gauges -->
+      <div class="card" style="margin:0">
+        <div class="card-h" style="margin-bottom:6px">
+          <h3 class="card-t">轴姿态表盘 &amp; 关键仪表</h3>
+          <span id="fwChip" class="pill mono">--</span>
+        </div>
+        <div class="gauge-box">
+          <svg id="compassSvg" width="106" height="106" viewBox="0 0 110 110" style="flex-shrink:0">
+            <circle cx="55" cy="55" r="46" fill="#080b10" stroke="#222d42" stroke-width="2"/>
+            <circle cx="55" cy="55" r="39" fill="none" stroke="#182234" stroke-width="4" stroke-dasharray="2 6"/>
+            <path id="velArc" d="" fill="none" stroke="#34d399" stroke-width="4" stroke-linecap="round"/>
+            <g id="needleGrp" transform="rotate(0 55 55)">
+              <line x1="55" y1="55" x2="55" y2="16" stroke="#38bdf8" stroke-width="2.6" stroke-linecap="round"/>
+              <circle cx="55" cy="16" r="3" fill="#38bdf8"/>
+            </g>
+            <circle cx="55" cy="55" r="22" fill="#111621" stroke="#253147" stroke-width="1.5"/>
+            <text id="gDeg" x="55" y="53" text-anchor="middle" fill="#e6edf7" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="700">0.0°</text>
+            <text id="gRad" x="55" y="65.5" text-anchor="middle" fill="#7f8ea8" font-family="ui-monospace,Consolas,monospace" font-size="8.2">0.00 rad</text>
+          </svg>
+          <div class="gauge-stats">
+            <div class="bar-row">
+              <div class="bar-lbl"><span>母线 Vbus</span><span id="gVbus" class="mono">-- V</span></div>
+              <div class="bar-trk"><div id="gVbusBar" class="bar-fil" style="background:var(--sky);width:0%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-lbl"><span>交轴 Iq</span><span id="gIq" class="mono">-- A</span></div>
+              <div class="bar-trk"><div id="gIqBar" class="bar-fil" style="background:var(--amber);width:0%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-lbl"><span>估算力矩</span><span id="gTrq" class="mono">-- N·m</span></div>
+              <div class="bar-trk"><div id="gTrqBar" class="bar-fil" style="background:var(--rose);width:0%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-lbl"><span>DOB 扰动</span><span id="gDob" class="mono" style="color:var(--violet)">-- N·m</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. Direct Real-Time Motion Control -->
+      <div class="card" style="margin:0">
+        <div class="card-h" style="margin-bottom:6px">
+          <h3 class="card-t">实时运动控制 (Type 116)</h3>
+          <span id="ctrlPill" class="pill">IDLE</span>
+        </div>
+        <div class="seg" id="ctrlModeSeg" style="width:100%;justify-content:space-between">
+          <button class="seg-b active" data-mode="1" style="flex:1">力矩</button>
+          <button class="seg-b" data-mode="2" style="flex:1">速度</button>
+          <button class="seg-b" data-mode="3" style="flex:1">位置</button>
+          <button class="seg-b" data-mode="4" style="flex:1">MIT</button>
+        </div>
+        <div style="margin-top:8px">
+          <div class="bar-lbl" style="margin-bottom:4px">
+            <span id="ctrlValLbl">目标力矩 (N·m)</span>
+            <span id="ctrlRangeLbl" class="mono">-2.0 ~ +2.0</span>
+          </div>
+          <div class="row">
+            <input id="ctrlVal" class="inp mono" style="width:84px" type="number" step="0.05" value="0">
+            <input id="ctrlSlider" type="range" min="-2" max="2" step="0.02" value="0" style="flex:1;accent-color:var(--sky)">
+          </div>
+          <div id="quickSteps" class="row" style="margin-top:6px;gap:4px"></div>
+        </div>
+        <div id="mitFields" style="display:none;margin-top:8px">
+          <div class="grid-2" style="gap:6px">
+            <label class="fld"><span>Vel (rad/s)</span><input id="mitVel" class="inp mono" type="number" step="0.1" value="0"></label>
+            <label class="fld"><span>Tff (N·m)</span><input id="mitTff" class="inp mono" type="number" step="0.05" value="0"></label>
+            <label class="fld"><span>Kp 刚度</span><input id="mitKp" class="inp mono" type="number" step="0.5" value="8.0"></label>
+            <label class="fld"><span>Kd 阻尼</span><input id="mitKd" class="inp mono" type="number" step="0.05" value="0.3"></label>
+          </div>
+          <div class="row" style="margin-top:6px;gap:4px">
+            <button class="btn btn-xs btn-ghost mit-pre" data-kp="2" data-kd="0.15">柔顺</button>
+            <button class="btn btn-xs btn-ghost mit-pre" data-kp="10" data-kd="0.4">标准</button>
+            <button class="btn btn-xs btn-ghost mit-pre" data-kp="30" data-kd="1.0">高刚度</button>
+          </div>
+        </div>
+        <div class="row" style="margin-top:9px">
+          <button id="btnSendCtrl" class="btn btn-ok" style="flex:1">下发运行</button>
+          <button id="btnStopCtrl" class="btn btn-warn">停机 IDLE</button>
+        </div>
+        <div class="sub" style="margin-top:5px">运行态拖动滑块或点击快捷点位可实时平滑跟随。</div>
+      </div>
+
+      <!-- 3. Built-in Periodic Signal Generator -->
+      <div class="card" style="margin:0">
+        <div class="card-h" style="margin-bottom:6px">
+          <h3 class="card-t">波形激励发生器 (调 PID 利器)</h3>
+          <span id="genPill" class="pill">关闭</span>
+        </div>
+        <div class="grid-2" style="gap:6px">
+          <label class="fld"><span>波形</span>
+            <select id="genWave" class="sel">
+              <option value="square">方波阶跃 (Square)</option>
+              <option value="sine">正弦波 (Sine)</option>
+              <option value="triangle">三角波 (Triangle)</option>
+            </select>
+          </label>
+          <label class="fld"><span>激励模式</span>
+            <select id="genMode" class="sel">
+              <option value="2">速度 (rad/s)</option>
+              <option value="3">位置 OTG (rad)</option>
+              <option value="1">力矩 (N·m)</option>
+              <option value="4">MIT 阻抗</option>
+            </select>
+          </label>
+          <label class="fld"><span>偏置 Offset</span><input id="genOff" class="inp mono" type="number" step="0.1" value="0"></label>
+          <label class="fld"><span>幅值 ±Amp</span><input id="genAmp" class="inp mono" type="number" step="0.1" value="1.5"></label>
+          <label class="fld" style="grid-column:span 2"><span>频率 Frequency (0.05 ~ 5 Hz)</span><input id="genFreq" class="inp mono" type="number" step="0.05" min="0.05" max="5" value="0.5"></label>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button id="btnGenStart" class="btn btn-pri" style="flex:1">启动周期激励</button>
+          <button id="btnGenStop" class="btn btn-ghost">停止</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- ══════════ CONNECTION & CAN-FD BUS SCANNER MODAL ══════════ -->
+<div id="connModal" class="modal-mask">
+  <div class="modal">
+    <div class="card-h" style="margin-bottom:12px">
       <div>
-        <strong id="jobTitle">任务状态</strong>
-        <span id="jobStage" class="sub" style="margin-left:8px"></span>
+        <h3 class="card-t" style="font-size:14.5px">设备连接配置 &amp; CAN-FD 总线节点扫描</h3>
+        <span class="sub">选择硬件预设、扫描在线节点，一键建立或切换连接（切换自动安全关波）</span>
       </div>
-      <div style="display:flex;align-items:center;gap:8px">
-        <span id="jobPct" class="mono" style="font-weight:700;color:var(--sky)">0%</span>
-        <button id="btnHideBanner" class="btn btn-ghost" style="padding:2px 8px;font-size:11px">收起</button>
+      <button id="btnCloseConn" class="btn btn-xs btn-ghost">关闭 (Esc)</button>
+    </div>
+
+    <div class="grid-3" style="margin-bottom:12px">
+      <div class="preset-card" id="preG431">
+        <div style="font-weight:700;color:#dbe7f9">STM32G431 直驱</div>
+        <div class="sub mono" style="margin-top:3px">ch1 · 500K/2M · Node 1</div>
+      </div>
+      <div class="preset-card" id="preAt32">
+        <div style="font-weight:700;color:#dbe7f9">AT32 Yaw 关节</div>
+        <div class="sub mono" style="margin-top:3px">ch0 · 1M/5M · Node 7</div>
+      </div>
+      <div class="preset-card" id="preMock">
+        <div style="font-weight:700;color:#dbe7f9">离线仿真 Mock</div>
+        <div class="sub mono" style="margin-top:3px">40:1 虚拟物理轴 · Node 7</div>
       </div>
     </div>
-    <div class="prog-track"><div id="jobBar" class="prog-fill"></div></div>
-    <div id="jobLogs" class="log-box"></div>
+
+    <div class="grid-2" style="gap:10px">
+      <label class="fld"><span>连接模式</span>
+        <select id="cfgMode" class="sel"><option value="hardware">CAN-FD 实机</option><option value="mock">离线仿真 Mock</option></select>
+      </label>
+      <label class="fld"><span>CAN-FD 通道</span>
+        <select id="cfgChannel" class="sel"><option value="0">通道 0 (ch0 · AT32 默认)</option><option value="1" selected>通道 1 (ch1 · G431 默认)</option></select>
+      </label>
+      <label class="fld"><span>仲裁 / 数据段波特率</span>
+        <select id="cfgBaud" class="sel">
+          <option value="500000,2000000">500K / 2M (STM32G431)</option>
+          <option value="1000000,5000000">1M / 5M (AT32F456)</option>
+        </select>
+      </label>
+      <div class="grid-2" style="gap:8px">
+        <label class="fld"><span>节点 ID (1..127)</span><input id="cfgNode" class="inp mono" type="number" min="1" max="127" value="7"></label>
+        <label class="fld"><span>Mock 减速比</span><input id="cfgGear" class="inp mono" type="number" step="0.5" min="1" value="40"></label>
+      </div>
+      <label class="fld" style="grid-column:span 2">
+        <span>ControlCANFD.dll 路径（留空自动探测本仓与同级 outputs）</span>
+        <input id="cfgDll" class="inp mono" list="dllList" placeholder="留空自动探测">
+        <datalist id="dllList"></datalist>
+      </label>
+    </div>
+
+    <div class="row" style="margin-top:12px;justify-content:space-between">
+      <div class="row">
+        <button id="btnScanBus" class="btn btn-ghost">扫描在线节点 (1..16)</button>
+        <span id="scanHint" class="sub"></span>
+      </div>
+      <div class="row">
+        <button id="btnDisconnect" class="btn btn-ghost" disabled>断开连接</button>
+        <button id="btnConnect" class="btn btn-pri">立即连接</button>
+      </div>
+    </div>
+    <div id="scanResults" style="margin-top:8px"></div>
   </div>
+</div>
 
-  <nav class="nav-tabs" id="navTabs">
-    <button class="nav-tab active" data-tab="monitor">1. 实时监控与运动</button>
-    <button class="nav-tab" data-tab="params">2. 5D 参数中心 (69)</button>
-    <button class="nav-tab" data-tab="calib">3. 标定与闭环验收</button>
-    <button class="nav-tab" data-tab="scope">4. 20 kHz 片上示波器</button>
-    <button class="nav-tab" data-tab="bode">5. Bode 扫频与 Notch</button>
-    <button class="nav-tab" data-tab="ota">6. 黑匣子与 CAN-FD OTA</button>
-  </nav>
-
-  <!-- ═══ TAB 1: MONITOR & MOTION ═══ -->
-  <section id="tab-monitor" class="tab-pane active">
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <h2 class="card-title">实时遥测示波器 (20 Hz CAN-FD 轮询流)</h2>
-          <span class="sub">自动归一化显示多通道波形，右上角实时标注各通道量程</span>
-        </div>
-        <div class="chan-bar">
-          <label class="chan-chk"><input type="checkbox" class="ch-tog" data-ch="pos" checked><span class="swatch" style="background:#38bdf8"></span>Pos (rad)</label>
-          <label class="chan-chk"><input type="checkbox" class="ch-tog" data-ch="vel" checked><span class="swatch" style="background:#34d399"></span>Vel (rad/s)</label>
-          <label class="chan-chk"><input type="checkbox" class="ch-tog" data-ch="iq" checked><span class="swatch" style="background:#fbbf24"></span>Iq (A)</label>
-          <label class="chan-chk"><input type="checkbox" class="ch-tog" data-ch="trq"><span class="swatch" style="background:#fb7185"></span>Trq (N·m)</label>
-          <label class="chan-chk"><input type="checkbox" class="ch-tog" data-ch="dist" checked><span class="swatch" style="background:#a78bfa"></span>DOB (N·m)</label>
-          <button id="btnPausePlot" class="btn btn-ghost">暂停画面</button>
-          <button id="btnClearPlot" class="btn btn-ghost">清屏</button>
-        </div>
-      </div>
-      <div class="chart-wrap">
-        <canvas id="liveCanvas" class="live-chart"></canvas>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">交互式运动控制面板 (Type 116)</h2>
-          <span id="ctrlStatusPill" class="pill">空闲 IDLE</span>
-        </div>
-        <div class="seg-group" id="ctrlModeSeg">
-          <button class="seg-btn active" data-mode="1">力矩 Torque</button>
-          <button class="seg-btn" data-mode="2">速度 Speed</button>
-          <button class="seg-btn" data-mode="3">位置 OTG</button>
-          <button class="seg-btn" data-mode="4">MIT 阻抗</button>
-        </div>
-        <div class="form-row">
-          <label class="field-lbl">
-            <span id="ctrlValLabel">目标力矩 (N·m)</span>
-            <input id="ctrlVal" class="inp inp-md mono" type="number" step="0.05" value="0.0">
-          </label>
-          <label class="field-lbl" style="flex:1;min-width:160px">
-            <span>快速微调滑块 (<span id="sliderRangeLbl">-2.0 ~ +2.0</span>)</span>
-            <input id="ctrlSlider" type="range" min="-2" max="2" step="0.02" value="0">
-          </label>
-        </div>
-        <div id="mitFields" class="form-row" style="display:none">
-          <label class="field-lbl"><span>Vel (rad/s)</span><input id="mitVel" class="inp inp-sm mono" type="number" step="0.1" value="0"></label>
-          <label class="field-lbl"><span>Kp</span><input id="mitKp" class="inp inp-sm mono" type="number" step="0.5" value="8.0"></label>
-          <label class="field-lbl"><span>Kd</span><input id="mitKd" class="inp inp-sm mono" type="number" step="0.05" value="0.3"></label>
-          <label class="field-lbl"><span>Tff (N·m)</span><input id="mitTff" class="inp inp-sm mono" type="number" step="0.05" value="0"></label>
-        </div>
-        <div class="form-row" style="margin-top:12px">
-          <button id="btnSendCtrl" class="btn btn-success">持续下发控制</button>
-          <button id="btnStopCtrl" class="btn btn-warn">停止回 IDLE</button>
-          <span class="sub">需先开启顶部「允许运动」开关；后端自动 20 Hz 喂狗续发。</span>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">DWT CPU 耗时剖析 &amp; 首板 8/8 安全自检</h2>
-          <div style="display:flex;gap:6px">
-            <button id="btnRefreshDiag" class="btn btn-ghost">刷新</button>
-            <button id="btnResetPeaks" class="btn btn-ghost">清峰值</button>
-            <button id="btnRunSelfTest" class="btn btn-primary">执行首板自检</button>
-          </div>
-        </div>
-        <div>
-          <div style="display:flex;justify-content:space-between;font-size:12px">
-            <span>20 kHz 内环 (50 µs 预算) · <span id="dwtCpuMhz" class="mono">-- MHz</span></span>
-            <span id="dwtFastText" class="mono">--</span>
-          </div>
-          <div class="meter-bar">
-            <div id="barSensor" class="meter-seg-a" style="width:0%" title="传感器采样"></div>
-            <div id="barCtrl" class="meter-seg-b" style="width:0%" title="FOC 算子"></div>
-          </div>
-          <div style="display:flex;justify-content:space-between;font-size:12px;margin-top:8px">
-            <span>4 kHz 外环 (250 µs 预算) · Overrun: <strong id="dwtOverrun" class="mono">0</strong></span>
-            <span id="dwtOuterText" class="mono">--</span>
-          </div>
-          <div class="meter-bar">
-            <div id="barOuter" class="meter-seg-c" style="width:0%"></div>
-          </div>
-        </div>
-        <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center">
-          <span class="sub">首板自检项 (无旋转)：<span id="hwMeta" class="mono">尚未执行</span></span>
-          <span id="hwOverall" class="pill">未检测</span>
-        </div>
-        <div id="hwGrid" class="hw-grid"></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ TAB 2: 5D PARAMS ═══ -->
-  <section id="tab-params" class="tab-pane">
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <h2 class="card-title">5D 参数中心 (单一数据源 params.def)</h2>
-          <span class="sub">支持分组筛选、在线编辑 RAM、一键落盘 Flash Page B 与 JSON 导入/导出</span>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button id="btnReloadParams" class="btn btn-primary">刷新全部参数</button>
-          <button id="btnSaveFlash" class="btn btn-success">保存到 Flash (Page B)</button>
-          <button id="btnExportParams" class="btn btn-ghost">导出 JSON</button>
-          <label class="btn btn-ghost" style="cursor:pointer">导入 JSON<input id="fileImportParams" type="file" accept=".json" style="display:none"></label>
-          <button id="btnRestoreDefaults" class="btn btn-warn">恢复默认 (保留 Page A)</button>
-        </div>
-      </div>
-      <div class="form-row" style="margin-bottom:10px">
-        <div id="paramGroupTabs" class="seg-group">
-          <button class="seg-btn active" data-grp="ALL">全部</button>
-          <button class="seg-btn" data-grp="0x01">0x01 系统</button>
-          <button class="seg-btn" data-grp="0x02">0x02 电机</button>
-          <button class="seg-btn" data-grp="0x03">0x03 传感</button>
-          <button class="seg-btn" data-grp="0x04">0x04 控制/高阶FOC</button>
-          <button class="seg-btn" data-grp="0x05">0x05 保护</button>
-          <button class="seg-btn" data-grp="0x06">0x06 负载/陷波/DOB</button>
-        </div>
-        <input id="paramSearch" class="inp" style="flex:1;min-width:180px" placeholder="按参数名 / 十六进制 ID / 中文说明检索...">
-        <span id="paramCountLbl" class="pill">0 项</span>
-      </div>
-      <div class="tbl-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th style="width:76px">ID</th>
-              <th style="width:210px">参数名</th>
-              <th style="width:55px">类型</th>
-              <th style="width:92px">权限</th>
-              <th style="width:140px">数值 (RAM)</th>
-              <th style="width:74px">单位</th>
-              <th>说明</th>
-              <th style="width:80px">操作</th>
-            </tr>
-          </thead>
-          <tbody id="paramTbody">
-            <tr><td colspan="8" class="sub" style="text-align:center;padding:24px">连接设备后点击「刷新全部参数」加载 69 项 5D 参数</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ TAB 3: CALIBRATION & VERIFICATION ═══ -->
-  <section id="tab-calib" class="tab-pane">
-    <div class="grid-asymm">
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">产线一键标定套件 &amp; 单项任务 (Type 160)</h2>
-          <label class="chan-chk"><input id="chkCalibSave" type="checkbox"> 完成后落盘 Page B</label>
-        </div>
-        <div class="form-row">
-          <button class="btn btn-primary suite-btn" data-suite="direct-drive">直驱全套 (direct-drive · G431)</button>
-          <button class="btn btn-primary suite-btn" data-suite="dual-joint">双编关节全套 (dual-joint · AT32 Yaw)</button>
-          <button class="btn btn-ghost suite-btn" data-suite="quick-angle">快速角度 (quick-angle)</button>
-          <button class="btn btn-ghost suite-btn" data-suite="cogging-only">仅齿槽 (cogging)</button>
-        </div>
-        <div id="taskGrid" class="task-grid"></div>
-        <div id="calibResultBox" style="margin-top:10px"></div>
-      </div>
-
-      <div>
-        <div class="card">
-          <div class="card-head">
-            <h2 class="card-title">齿槽补偿闭环对比验收 (OFF vs ON)</h2>
-          </div>
-          <div class="form-row">
-            <label class="field-lbl"><span>恒速 (rad/s)</span><input id="cogSpeed" class="inp inp-sm mono" type="number" step="0.05" value="0.25"></label>
-            <label class="field-lbl">
-              <span>齿槽阶次 (槽极 LCM)</span>
-              <select id="cogOrder" class="sel">
-                <option value="24">24 阶 (5708 / 12N14P 关节)</option>
-                <option value="42">42 阶 (HT8115 / 36N42P 直驱)</option>
-              </select>
-            </label>
-            <button id="btnVerifyCogging" class="btn btn-success" style="align-self:flex-end">运行齿槽对比</button>
-          </div>
-          <div id="cogResultBox" style="margin-top:10px" class="sub">自动对比关闭/开启齿槽前馈的去均值 DFT 主频抑制 (dB) 与速度 RMS 降幅 (%)。</div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <h2 class="card-title">跨机型自适应运动闭环验收</h2>
-          </div>
-          <div class="form-row">
-            <label class="field-lbl"><span>OTG 阶跃 (rad)</span><input id="otgStep" class="inp inp-sm mono" type="number" step="0.1" value="1.5"></label>
-            <button id="btnVerifyMotion" class="btn btn-success" style="align-self:flex-end">一键运行 OTG / MIT / DOB / 碰撞</button>
-          </div>
-          <div id="motionResultBox" style="margin-top:10px" class="sub">根据设备减速比与惯量自动匹配参数，依次验收 OTG、MIT、4 kHz DOB 与碰撞停机，完成后恢复原参数。</div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ TAB 4: 20 KHZ ON-CHIP SCOPE ═══ -->
-  <section id="tab-scope" class="tab-pane">
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <h2 class="card-title">20 kHz 片上高速示波器 (Type 130 · 384 × 8 通道)</h2>
-          <span class="sub">零额外 RAM 复用标定缓冲区，支持阶跃脉冲击发与 Hann 窗 DFT 频谱分析</span>
-        </div>
-        <div style="display:flex;gap:6px">
-          <button id="btnScopeRun" class="btn btn-primary">开始片上录波</button>
-          <button id="btnScopeExport" class="btn btn-ghost" disabled>导出波形 JSON</button>
-        </div>
-      </div>
-      <div class="form-row">
-        <label class="field-lbl"><span>触发模式</span>
-          <select id="scTrig" class="sel">
-            <option value="immediate">立即触发 (immediate)</option>
-            <option value="on-run">RUN 上升沿 (on-run)</option>
-            <option value="on-iq">Iq 阈值 (on-iq)</option>
-          </select>
-        </label>
-        <label class="field-lbl"><span>降采样率</span>
-          <select id="scDecim" class="sel">
-            <option value="1">1 (20 kHz · 19.2 ms)</option>
-            <option value="2">2 (10 kHz · 38.4 ms)</option>
-            <option value="5">5 (4 kHz · 96 ms)</option>
-            <option value="10">10 (2 kHz · 192 ms)</option>
-            <option value="20">20 (1 kHz · 384 ms)</option>
-          </select>
-        </label>
-        <label class="field-lbl"><span>样本数</span><input id="scCount" class="inp inp-sm mono" type="number" min="32" max="384" value="384"></label>
-        <label class="field-lbl"><span>可选脉冲力矩 (N·m)</span><input id="scPulse" class="inp inp-md mono" type="number" step="0.05" placeholder="留空静采"></label>
-        <label class="field-lbl"><span>脉宽 (ms)</span><input id="scPulseMs" class="inp inp-sm mono" type="number" min="5" max="200" value="25"></label>
-        <label class="field-lbl"><span>FFT 通道</span>
-          <select id="scFftField" class="sel">
-            <option value="iq_meas_a">iq_meas_a</option>
-            <option value="iq_ref_a">iq_ref_a</option>
-            <option value="vel_rad_s">vel_rad_s</option>
-            <option value="iq_cog_a">iq_cog_a</option>
-            <option value="trq_nm">trq_nm</option>
-          </select>
-        </label>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">时域高速波形</h2>
-          <span id="scMeta" class="sub">尚未采集</span>
-        </div>
-        <svg id="svgScopeTime" class="plot-svg" viewBox="0 0 700 250"></svg>
-      </div>
-      <div class="card">
-        <div class="card-head">
-          <h2 class="card-title">Hann 窗 DFT 频谱</h2>
-          <span id="scPeakMeta" class="sub">--</span>
-        </div>
-        <svg id="svgScopeFft" class="plot-svg" viewBox="0 0 700 250"></svg>
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ TAB 5: BODE & AUTO-NOTCH ═══ -->
-  <section id="tab-bode" class="tab-pane">
-    <div class="card">
-      <div class="card-head">
-        <div>
-          <h2 class="card-title">闭环 Bode 扫频 &amp; 一键 Notch 陷波自整定</h2>
-          <span class="sub">支持 20 kHz 电流环宽带阶跃 Bode 与机械/速度环步进正弦扫频</span>
-        </div>
-        <button id="btnRunBode" class="btn btn-primary">开始 Bode 扫频</button>
-      </div>
-      <div class="form-row">
-        <label class="field-lbl"><span>扫频回路</span>
-          <select id="bdLoop" class="sel">
-            <option value="current">电流环宽带阶跃 (current · 20 kHz)</option>
-            <option value="plant">机械本体频响 (plant · vel/iq)</option>
-            <option value="speed">速度闭环频响 (speed)</option>
-          </select>
-        </label>
-        <label class="field-lbl"><span>起始 Hz</span><input id="bdFmin" class="inp inp-sm mono" type="number" value="5"></label>
-        <label class="field-lbl"><span>终止 Hz</span><input id="bdFmax" class="inp inp-sm mono" type="number" value="80"></label>
-        <label class="field-lbl"><span>频点数</span><input id="bdPts" class="inp inp-sm mono" type="number" value="10"></label>
-        <label class="field-lbl"><span>阶跃重复</span><input id="bdRep" class="inp inp-sm mono" type="number" value="3"></label>
-        <label class="field-lbl"><span>阶跃力矩 / 振幅</span><input id="bdAmp" class="inp inp-sm mono" type="number" step="0.05" placeholder="自动"></label>
-        <div id="bdKpis" style="display:flex;gap:6px;flex-wrap:wrap;align-self:flex-end"></div>
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-head"><h2 class="card-title">幅频特性 Magnitude (dB vs log10 Hz)</h2></div>
-        <svg id="svgBodeMag" class="plot-svg" viewBox="0 0 700 250"></svg>
-      </div>
-      <div class="card">
-        <div class="card-head"><h2 class="card-title">相频特性 Phase (deg vs log10 Hz)</h2></div>
-        <svg id="svgBodePh" class="plot-svg" viewBox="0 0 700 250"></svg>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <h2 class="card-title">自动推荐 Notch 陷波器 &amp; 手动微调下发</h2>
-        <span class="sub">写入 load_notch0/1_freq_hz 与 load_notch0/1_q（支持热更新与落盘）</span>
-      </div>
-      <div id="notchRecList" class="sub" style="margin-bottom:10px">执行 Bode 扫频后将自动识别显著结构谐振峰并给出推荐参数。</div>
-      <div class="form-row">
-        <label class="field-lbl"><span>槽位</span>
-          <select id="ntSlot" class="sel"><option value="0">Notch 0</option><option value="1">Notch 1</option></select>
-        </label>
-        <label class="field-lbl"><span>中心频率 (Hz)</span><input id="ntFreq" class="inp inp-sm mono" type="number" step="0.5" value="120"></label>
-        <label class="field-lbl"><span>品质因数 Q</span><input id="ntQ" class="inp inp-sm mono" type="number" step="0.1" value="4.0"></label>
-        <button id="btnApplyNotchRam" class="btn btn-primary" style="align-self:flex-end">写入 RAM</button>
-        <button id="btnApplyNotchSave" class="btn btn-success" style="align-self:flex-end">写入并保存 Flash</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- ═══ TAB 6: FREEZE FRAME & CAN-FD OTA ═══ -->
-  <section id="tab-ota" class="tab-pane">
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">64B 故障首因黑匣子 (FreezeFrame · Type 128)</h2>
-            <span class="sub">精确还原保护触发瞬间的母线、三相电流、dq 电压、温度与电角度</span>
-          </div>
-          <button id="btnReadFreeze" class="btn btn-primary">读取黑匣子</button>
-        </div>
-        <div id="freezeBox" class="sub">点击「读取黑匣子」查询驱动器最近一次故障冻结帧。</div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">CAN-FD 一键固件 OTA 升级</h2>
-            <span class="sub">自动发现 outputs/**/ota_pkg 中的官方签名/CRC32 升级包</span>
-          </div>
-          <button id="btnRunOta" class="btn btn-warn">开始 CAN-FD OTA 升级</button>
-        </div>
-        <div id="otaPkgList"></div>
-        <div class="form-row">
-          <label class="field-lbl" style="flex:1">
-            <span>选中或自定义 OTA 升级包目录</span>
-            <input id="otaDir" class="inp mono" style="width:100%" placeholder="选择上方发现的升级包或输入目录路径">
-          </label>
-        </div>
-        <div id="otaResultBox" style="margin-top:10px" class="sub">升级过程自动校验 UID、擦除、分片写入、提交并验证重启后的 boot_state 与 CRC32。</div>
-      </div>
-    </div>
-  </section>
-</main>
-
-<div id="toastBox" class="toast-box"></div>
+<div id="toasts" class="toasts"></div>
 
 <script>
 const $ = id => document.getElementById(id);
+
 const S = {
+  tab: "scope-live",
+  dockTab: "mini-scope",
+  dockUserPinned: false,
   connected: false,
   mode: "disconnected",
   armed: false,
+  activeCtrl: null,
+  generator: null,
   ctrlMode: 1,
-  paused: false,
-  telemetry: [],
   params: [],
+  paramView: "quick",
   paramGroup: "ALL",
+  dirtyMap: new Map(),    // field -> edited value (not yet written to RAM)
+  unsavedSet: new Set(),  // fields written to RAM since last Flash save
+  telemetry: [],
+  paused: false,
   lastScope: null,
   lastBode: null,
   lastJobKey: "",
-  bannerHidden: false,
+  jobHidden: false,
   es: null,
+  sliderTimer: null,
 };
 
 function toast(msg, kind = "") {
   const el = document.createElement("div");
   el.className = "toast " + kind;
   el.textContent = msg;
-  $("toastBox").appendChild(el);
-  setTimeout(() => el.remove(), 3800);
+  $("toasts").appendChild(el);
+  setTimeout(() => el.remove(), 3500);
 }
 
 async function api(path, opts = {}) {
@@ -729,36 +1011,319 @@ async function api(path, opts = {}) {
   return data;
 }
 
-function fmt(v, digits = 3, unit = "") {
-  if (v === null || v === undefined || Number.isNaN(Number(v))) return "--";
-  return Number(v).toFixed(digits) + (unit ? " " + unit : "");
+const fmt = (v, d = 3, u = "") => (v === null || v === undefined || Number.isNaN(Number(v))) ? "--" : Number(v).toFixed(d) + (u ? " " + u : "");
+
+// ═══════════════════════ PRO DUAL-AXIS OSCILLOSCOPE ENGINE ═══════════════════════
+class ProScope {
+  constructor(canvasId, hudId, { dual = true } = {}) {
+    this.cv = $(canvasId);
+    this.hud = $(hudId);
+    this.dual = dual;
+    this.hoverX = null;
+    this.zoomSpan = null;   // seconds visible (null = all)
+    this.panEnd = null;     // rightmost timestamp when panned
+    this.dragging = false;
+    this.dragStartX = 0;
+    this.dragStartPan = 0;
+    this._bind();
+  }
+
+  _bind() {
+    this.cv.addEventListener("mousemove", e => {
+      const r = this.cv.getBoundingClientRect();
+      this.hoverX = e.clientX - r.left;
+      if (this.dragging && S.telemetry.length > 1) {
+        const span = this._curSpan();
+        const plotW = Math.max(10, r.width - 104);
+        const dx = e.clientX - this.dragStartX;
+        const dt = -(dx / plotW) * span;
+        const tMin = S.telemetry[0].t, tMax = S.telemetry[S.telemetry.length - 1].t;
+        this.panEnd = Math.max(tMin + span, Math.min(tMax, this.dragStartPan + dt));
+      }
+      this.draw();
+    });
+    this.cv.addEventListener("mouseleave", () => {
+      this.hoverX = null;
+      this.dragging = false;
+      this.hud.style.display = "none";
+      this.draw();
+    });
+    this.cv.addEventListener("mousedown", e => {
+      if (e.button !== 0 || S.telemetry.length < 2) return;
+      this.dragging = true;
+      this.dragStartX = e.clientX;
+      this.dragStartPan = this.panEnd ?? S.telemetry[S.telemetry.length - 1].t;
+    });
+    window.addEventListener("mouseup", () => { this.dragging = false; });
+    this.cv.addEventListener("wheel", e => {
+      if (S.telemetry.length < 2) return;
+      e.preventDefault();
+      const tMin = S.telemetry[0].t, tMax = S.telemetry[S.telemetry.length - 1].t;
+      const full = Math.max(1.0, tMax - tMin);
+      const cur = this.zoomSpan ?? full;
+      const factor = e.deltaY > 0 ? 1.25 : 0.8;
+      this.zoomSpan = Math.max(1.0, Math.min(full, cur * factor));
+      if (this.zoomSpan >= full * 0.99) { this.zoomSpan = null; this.panEnd = null; }
+      this.draw();
+    }, { passive: false });
+    this.cv.addEventListener("dblclick", () => { this.resetZoom(); });
+  }
+
+  resetZoom() {
+    this.zoomSpan = null;
+    this.panEnd = null;
+    this.draw();
+  }
+
+  _curSpan() {
+    if (S.telemetry.length < 2) return 10;
+    const full = Math.max(1.0, S.telemetry[S.telemetry.length - 1].t - S.telemetry[0].t);
+    return this.zoomSpan ?? full;
+  }
+
+  _niceRange(vals, minSpan = 0.2) {
+    if (!vals.length) return [-1, 1];
+    let mn = Math.min(...vals), mx = Math.max(...vals);
+    if (mx - mn < minSpan) { const c = (mn + mx) / 2; mn = c - minSpan / 2; mx = c + minSpan / 2; }
+    const pad = (mx - mn) * 0.14;
+    return [mn - pad, mx + pad];
+  }
+
+  draw() {
+    const rect = this.cv.getBoundingClientRect();
+    if (rect.width < 40 || rect.height < 40) return;
+    const dpr = window.devicePixelRatio || 1;
+    this.cv.width = Math.round(rect.width * dpr);
+    this.cv.height = Math.round(rect.height * dpr);
+    const ctx = this.cv.getContext("2d");
+    ctx.scale(dpr, dpr);
+    const W = rect.width, H = rect.height;
+    ctx.fillStyle = "#070a0f";
+    ctx.fillRect(0, 0, W, H);
+
+    const all = S.telemetry;
+    if (all.length < 2) {
+      ctx.fillStyle = "#526078";
+      ctx.font = "12.5px system-ui";
+      ctx.fillText(S.connected ? "正在采集 20 Hz 遥测数据..." : "点击左上角连接实机或启动离线 Mock 仿真", 20, H / 2);
+      return;
+    }
+
+    const tLast = all[all.length - 1].t;
+    const tFirst = all[0].t;
+    const tEnd = this.panEnd !== null ? Math.min(tLast, this.panEnd) : tLast;
+    const span = this.zoomSpan ?? Math.max(1.0, tLast - tFirst);
+    const tStart = Math.max(tFirst, tEnd - span);
+    const rows = all.filter(r => r.t >= tStart - 0.06 && r.t <= tEnd + 0.06);
+    if (rows.length < 2) return;
+
+    const activeCh = new Set([...document.querySelectorAll(".sc-ch:checked")].map(x => x.dataset.ch));
+    const padL = 52, padR = 52, padT = 18, padB = 22;
+    const plotW = W - padL - padR;
+    const tx = t => padL + ((t - tStart) / Math.max(tEnd - tStart, 1e-4)) * plotW;
+
+    const subplots = this.dual
+      ? [
+          {
+            title: "运动学 · 位置 (左 rad) / 速度 (右 rad/s)",
+            top: padT,
+            bot: Math.floor((H - padB) * 0.52),
+            leftSeries: activeCh.has("pos")
+              ? [{ key: "ref_pos", color: "#38bdf8", dash: [5, 4] }, { key: "pos", color: "#38bdf8", dash: [] }]
+              : [],
+            rightSeries: activeCh.has("vel")
+              ? [{ key: "ref_vel", color: "#34d399", dash: [5, 4] }, { key: "vel", color: "#34d399", dash: [] }]
+              : [],
+            leftColor: "#38bdf8", rightColor: "#34d399", leftUnit: "rad", rightUnit: "rad/s",
+          },
+          {
+            title: "动力学 · Iq (左 A) / 力矩 & DOB (右 N·m)",
+            top: Math.floor((H - padB) * 0.52) + 18,
+            bot: H - padB,
+            leftSeries: activeCh.has("iq") ? [{ key: "iq", color: "#f59e0b", dash: [] }] : [],
+            rightSeries: [
+              ...(activeCh.has("trq") ? [{ key: "ref_trq", color: "#fb7185", dash: [5, 4] }, { key: "trq", color: "#fb7185", dash: [] }] : []),
+              ...(activeCh.has("dist") ? [{ key: "dist", color: "#c084fc", dash: [] }] : []),
+            ],
+            leftColor: "#f59e0b", rightColor: "#fb7185", leftUnit: "A", rightUnit: "N·m",
+          },
+        ]
+      : [
+          {
+            title: "同步波形 · Pos/Ref (左 rad) · Vel/Ref (右 rad/s) · Iq (黄)",
+            top: 16,
+            bot: H - 20,
+            leftSeries: [{ key: "ref_pos", color: "#38bdf8", dash: [5, 4] }, { key: "pos", color: "#38bdf8", dash: [] }],
+            rightSeries: [{ key: "ref_vel", color: "#34d399", dash: [5, 4] }, { key: "vel", color: "#34d399", dash: [] }, { key: "iq", color: "#f59e0b", dash: [] }],
+            leftColor: "#38bdf8", rightColor: "#34d399", leftUnit: "rad", rightUnit: "rad/s·A",
+          },
+        ];
+
+    ctx.font = "10.5px ui-monospace, Consolas, monospace";
+    // Vertical time grid
+    const xTicks = 6;
+    for (let i = 0; i <= xTicks; i++) {
+      const tv = tStart + ((tEnd - tStart) * i) / xTicks;
+      const xp = tx(tv);
+      ctx.strokeStyle = "#121926";
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(xp, subplots[0].top); ctx.lineTo(xp, subplots[subplots.length - 1].bot); ctx.stroke();
+      ctx.fillStyle = "#6c7b96";
+      ctx.textAlign = "center";
+      ctx.fillText(tv.toFixed(1) + "s", xp, H - 6);
+    }
+
+    const drawSide = (sp, series, [ymin, ymax], sideColor, isLeft) => {
+      const h = sp.bot - sp.top;
+      const ty = v => sp.bot - ((v - ymin) / Math.max(ymax - ymin, 1e-6)) * h;
+      const nTicks = this.dual ? 4 : 3;
+      for (let i = 0; i <= nTicks; i++) {
+        const yv = ymin + ((ymax - ymin) * i) / nTicks;
+        const yp = ty(yv);
+        if (isLeft) {
+          ctx.strokeStyle = Math.abs(yv) < (ymax - ymin) * 0.04 ? "#25324a" : "#121926";
+          ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.moveTo(padL, yp); ctx.lineTo(W - padR, yp); ctx.stroke();
+        }
+        ctx.fillStyle = sideColor;
+        ctx.textAlign = isLeft ? "right" : "left";
+        ctx.fillText(yv.toFixed(2), isLeft ? padL - 5 : W - padR + 5, yp + 3.5);
+      }
+      ctx.save();
+      ctx.beginPath(); ctx.rect(padL, sp.top, plotW, h); ctx.clip();
+      for (const s of series) {
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = s.dash.length ? 1.5 : 2.0;
+        ctx.setLineDash(s.dash);
+        ctx.beginPath();
+        let pen = false;
+        for (const r of rows) {
+          const v = r[s.key];
+          if (v === null || v === undefined) { pen = false; continue; }
+          const xp = tx(r.t), yp = ty(v);
+          if (!pen) { ctx.moveTo(xp, yp); pen = true; } else ctx.lineTo(xp, yp);
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+    };
+
+    for (const sp of subplots) {
+      ctx.strokeStyle = "#1c2638";
+      ctx.strokeRect(padL, sp.top, plotW, sp.bot - sp.top);
+      ctx.fillStyle = "#8d9db8";
+      ctx.textAlign = "left";
+      ctx.fillText(sp.title, padL + 6, sp.top - 4);
+
+      const lVals = [];
+      sp.leftSeries.forEach(s => rows.forEach(r => { if (r[s.key] !== null && r[s.key] !== undefined) lVals.push(r[s.key]); }));
+      const rVals = [];
+      sp.rightSeries.forEach(s => rows.forEach(r => { if (r[s.key] !== null && r[s.key] !== undefined) rVals.push(r[s.key]); }));
+      drawSide(sp, sp.leftSeries, this._niceRange(lVals, 0.2), sp.leftColor, true);
+      if (sp.rightSeries.length) drawSide(sp, sp.rightSeries, this._niceRange(rVals, 0.2), sp.rightColor, false);
+    }
+
+    // Crosshair & Floating Exact Telemetry Readout HUD
+    if (this.hoverX !== null && this.hoverX >= padL && this.hoverX <= W - padR) {
+      const hoverT = tStart + ((this.hoverX - padL) / plotW) * (tEnd - tStart);
+      let best = rows[0], bestD = Infinity;
+      for (const r of rows) {
+        const d = Math.abs(r.t - hoverT);
+        if (d < bestD) { bestD = d; best = r; }
+      }
+      const cx = tx(best.t);
+      ctx.strokeStyle = "rgba(226, 232, 240, 0.45)";
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(cx, subplots[0].top); ctx.lineTo(cx, subplots[subplots.length - 1].bot); ctx.stroke();
+      ctx.setLineDash([]);
+
+      this.hud.style.display = "block";
+      this.hud.innerHTML = `
+        <div style="color:#94a3b8;margin-bottom:2px">t = ${best.t.toFixed(3)} s · ${best.state_name}</div>
+        <div style="color:#38bdf8">Pos: ${fmt(best.pos, 4, "rad")}${best.ref_pos !== null ? ` (Ref ${best.ref_pos})` : ""}</div>
+        <div style="color:#34d399">Vel: ${fmt(best.vel, 3, "rad/s")}${best.ref_vel !== null ? ` (Ref ${best.ref_vel})` : ""}</div>
+        <div style="color:#f59e0b">Iq : ${fmt(best.iq, 3, "A")}</div>
+        <div style="color:#fb7185">Trq: ${fmt(best.trq, 3, "N·m")}${best.ref_trq !== null ? ` (Ref ${best.ref_trq})` : ""}</div>
+        <div style="color:#c084fc">DOB: ${fmt(best.dist, 3, "N·m")}</div>
+      `;
+      const leftPos = cx + 14 + 210 > W ? Math.max(8, cx - 220) : cx + 14;
+      this.hud.style.left = leftPos + "px";
+      this.hud.style.top = "14px";
+    }
+  }
 }
 
-// ── Tabs ──
-$("navTabs").addEventListener("click", e => {
-  const btn = e.target.closest(".nav-tab");
+const mainScope = new ProScope("mainScopeCanvas", "mainScopeHud", { dual: true });
+const miniScope = new ProScope("miniScopeCanvas", "miniScopeHud", { dual: false });
+
+function redrawScopes() {
+  if (S.tab === "scope-live") mainScope.draw();
+  if (!$("bottomDock").classList.contains("collapsed") && S.dockTab === "mini-scope") miniScope.draw();
+}
+
+// ═══════════════════════ NAVIGATION & DOCK LAYOUT ═══════════════════════
+function setBottomCollapsed(collapsed) {
+  $("bottomDock").classList.toggle("collapsed", collapsed);
+  $("btnDockCollapse").textContent = collapsed ? "展开" : "收起";
+  setTimeout(redrawScopes, 180);
+}
+
+$("navRail").addEventListener("click", e => {
+  const btn = e.target.closest(".nav-item[data-tab]");
   if (!btn) return;
-  document.querySelectorAll(".nav-tab").forEach(b => b.classList.toggle("active", b === btn));
-  document.querySelectorAll(".tab-pane").forEach(p => p.classList.toggle("active", p.id === "tab-" + btn.dataset.tab));
-  if (btn.dataset.tab === "monitor") drawLiveChart();
+  S.tab = btn.dataset.tab;
+  document.querySelectorAll(".nav-item[data-tab]").forEach(b => b.classList.toggle("active", b === btn));
+  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("active", p.id === "view-" + S.tab));
+  // Auto-open live mini-scope dock on non-scope pages so tuning/calib NEVER loses live waveform!
+  if (!S.dockUserPinned) setBottomCollapsed(S.tab === "scope-live");
+  setTimeout(redrawScopes, 50);
 });
 
-// ── Presets ──
-function applyPreset(p) {
+$("btnToggleBottom").onclick = () => {
+  S.dockUserPinned = true;
+  setBottomCollapsed(!$("bottomDock").classList.contains("collapsed"));
+};
+$("btnDockCollapse").onclick = () => {
+  S.dockUserPinned = true;
+  setBottomCollapsed(!$("bottomDock").classList.contains("collapsed"));
+};
+$("btnToggleRight").onclick = () => {
+  $("rightDock").classList.toggle("hidden");
+  setTimeout(redrawScopes, 60);
+};
+document.querySelectorAll(".dock-tab").forEach(b => {
+  b.onclick = () => {
+    S.dockTab = b.dataset.dock;
+    document.querySelectorAll(".dock-tab").forEach(x => x.classList.toggle("active", x === b));
+    document.querySelectorAll(".dock-pane").forEach(p => p.classList.toggle("active", p.id === "dock-" + S.dockTab));
+    if ($("bottomDock").classList.contains("collapsed")) setBottomCollapsed(false);
+    setTimeout(redrawScopes, 50);
+  };
+});
+
+// ═══════════════════════ CONNECTION MODAL & BUS SCANNER ═══════════════════════
+function openConnModal() { $("connModal").classList.add("show"); }
+function closeConnModal() { $("connModal").classList.remove("show"); }
+$("btnOpenConn").onclick = openConnModal;
+$("btnRailConn").onclick = openConnModal;
+$("btnCloseConn").onclick = closeConnModal;
+$("connModal").addEventListener("click", e => { if (e.target === $("connModal")) closeConnModal(); });
+
+function setPreset(elId, p) {
+  document.querySelectorAll(".preset-card").forEach(c => c.classList.toggle("active", c.id === elId));
   $("cfgMode").value = p.mode;
   $("cfgChannel").value = String(p.channel);
   $("cfgBaud").value = `${p.arb},${p.data}`;
   $("cfgNode").value = String(p.node);
   $("cfgGear").value = String(p.gear);
   $("cogOrder").value = p.node === 1 ? "42" : "24";
-  toast(`已应用预设：${p.label}`, "ok");
 }
-$("presetG431").onclick = () => applyPreset({ mode: "hardware", channel: 1, arb: 500000, data: 2000000, node: 1, gear: 1, label: "STM32G431 直驱" });
-$("presetAt32").onclick = () => applyPreset({ mode: "hardware", channel: 0, arb: 1000000, data: 5000000, node: 7, gear: 40, label: "AT32F456 Yaw 关节" });
-$("presetMock").onclick = () => applyPreset({ mode: "mock", channel: 0, arb: 1000000, data: 5000000, node: 7, gear: 40, label: "离线 Mock 仿真 (40:1)" });
+$("preG431").onclick = () => setPreset("preG431", { mode: "hardware", channel: 1, arb: 500000, data: 2000000, node: 1, gear: 1 });
+$("preAt32").onclick = () => setPreset("preAt32", { mode: "hardware", channel: 0, arb: 1000000, data: 5000000, node: 7, gear: 40 });
+$("preMock").onclick = () => setPreset("preMock", { mode: "mock", channel: 0, arb: 1000000, data: 5000000, node: 7, gear: 40 });
 
-// ── Connect / Disconnect / Arm / E-Stop ──
-$("btnConnect").onclick = async () => {
+async function doConnect(overrideNode = null) {
   try {
     const [arb, data] = $("cfgBaud").value.split(",").map(Number);
     const body = {
@@ -766,409 +1331,536 @@ $("btnConnect").onclick = async () => {
       channel: Number($("cfgChannel").value),
       arb_bps: arb,
       data_bps: data,
-      node: Number($("cfgNode").value),
+      node: overrideNode ?? Number($("cfgNode").value),
       gear_ratio: Number($("cfgGear").value) || 1.0,
       dll: $("cfgDll").value.trim(),
     };
     $("btnConnect").disabled = true;
     const st = await api("/api/connect", { method: "POST", body });
+    S.dirtyMap.clear();
+    S.unsavedSet.clear();
     applyStatus(st);
-    toast(`连接成功：Node ${st.identity?.node ?? body.node} (${st.mode})`, "ok");
+    closeConnModal();
+    toast(`已连接 ${st.mode.toUpperCase()} Node ${st.identity?.node ?? body.node}`, "ok");
     loadParams().catch(() => {});
   } catch (err) {
     toast("连接失败：" + err.message, "err");
   } finally {
     $("btnConnect").disabled = false;
   }
-};
+}
+$("btnConnect").onclick = () => doConnect();
 
 $("btnDisconnect").onclick = async () => {
   try {
-    const st = await api("/api/disconnect", { method: "POST", body: {} });
-    applyStatus(st);
+    applyStatus(await api("/api/disconnect", { method: "POST", body: {} }));
     toast("已安全关波并断开连接", "warn");
   } catch (err) { toast(err.message, "err"); }
 };
 
+$("btnScanBus").onclick = async () => {
+  try {
+    const [arb, data] = $("cfgBaud").value.split(",").map(Number);
+    $("btnScanBus").disabled = true;
+    $("scanHint").textContent = "正在探测总线节点 1..16...";
+    const r = await api("/api/scan", {
+      method: "POST",
+      body: {
+        mode: $("cfgMode").value,
+        channel: Number($("cfgChannel").value),
+        arb_bps: arb,
+        data_bps: data,
+        dll: $("cfgDll").value.trim(),
+        start_node: 1,
+        end_node: 16,
+      },
+    });
+    $("scanHint").textContent = `发现 ${r.nodes.length} 个在线节点`;
+    if (!r.nodes.length) {
+      $("scanResults").innerHTML = `<div class="sub">未检测到应答节点，请检查供电、通道（ch0/ch1）与波特率（500K/2M 或 1M/5M）。</div>`;
+      return;
+    }
+    $("scanResults").innerHTML = r.nodes.map(n => `
+      <div class="scan-node" data-node="${n.node}">
+        <div>
+          <strong class="mono">Node ${n.node}</strong>
+          <span class="sub" style="margin-left:8px">${n.sn || n.hint || ""}</span>
+        </div>
+        <div class="row">
+          <span class="pill info mono">v${n.app_version} · ${n.image_crc32}</span>
+          <span class="btn btn-xs btn-ok">点击直连</span>
+        </div>
+      </div>
+    `).join("");
+    $("scanResults").querySelectorAll(".scan-node").forEach(el => {
+      el.onclick = () => {
+        const nid = Number(el.dataset.node);
+        $("cfgNode").value = String(nid);
+        doConnect(nid);
+      };
+    });
+  } catch (err) {
+    $("scanHint").textContent = "扫描失败";
+    toast("总线扫描失败：" + err.message, "err");
+  } finally {
+    $("btnScanBus").disabled = false;
+  }
+};
+
+// ═══════════════════════ SAFETY ARM / E-STOP / CLEAR FAULT ═══════════════════════
 $("chkArm").onchange = async () => {
   try {
-    const st = await api("/api/arm", { method: "POST", body: { armed: $("chkArm").checked } });
-    applyStatus(st);
-    toast($("chkArm").checked ? "已解锁运动安全锁，请确保电机可自由旋转" : "已锁定运动安全锁并关波", $("chkArm").checked ? "warn" : "ok");
-  } catch (err) {
-    $("chkArm").checked = false;
-    toast(err.message, "err");
-  }
+    applyStatus(await api("/api/arm", { method: "POST", body: { armed: $("chkArm").checked } }));
+    toast($("chkArm").checked ? "运动安全锁已解锁，可下发控制" : "安全锁已上锁并关波", $("chkArm").checked ? "warn" : "ok");
+  } catch (err) { $("chkArm").checked = false; toast(err.message, "err"); }
 };
 
 async function triggerEstop() {
   try {
-    const st = await api("/api/estop", { method: "POST", body: {} });
-    applyStatus(st);
-    toast("急停已触发：任务中止并下发 Type 110 关波！", "err");
-  } catch (err) { toast("急停异常：" + err.message, "err"); }
+    applyStatus(await api("/api/estop", { method: "POST", body: {} }));
+    toast("急停已触发：所有任务中止并下发 Type 110 关波！", "err");
+  } catch (err) { toast(err.message, "err"); }
 }
 $("btnEstop").onclick = triggerEstop;
+$("btnClearFault").onclick = async () => {
+  try { await api("/api/clear-fault", { method: "POST", body: {} }); toast("已发送清故障命令", "ok"); }
+  catch (err) { toast(err.message, "err"); }
+};
 window.addEventListener("keydown", e => {
+  if (e.code === "Escape") closeConnModal();
   if (e.code === "Space" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) {
     e.preventDefault();
     triggerEstop();
   }
 });
 
-$("btnClearFault").onclick = async () => {
-  try {
-    await api("/api/clear-fault", { method: "POST", body: {} });
-    toast("已发送清除故障命令 (Type 107)", "ok");
-  } catch (err) { toast(err.message, "err"); }
+// ═══════════════════════ DIRECT MOTION CONTROL & GENERATOR ═══════════════════════
+const CTRL_CFG = {
+  1: { label: "目标力矩 (N·m)", min: -2.0, max: 2.0, step: 0.02, presets: [-0.5, -0.2, 0, 0.2, 0.5] },
+  2: { label: "目标速度 (rad/s)", min: -10.0, max: 10.0, step: 0.1, presets: [-4, -1.5, 0, 1.5, 4] },
+  3: { label: "目标位置 OTG (rad)", min: -6.28, max: 6.28, step: 0.05, presets: [-3.14, -1.5, 0, 1.5, 3.14] },
+  4: { label: "MIT 目标位置 (rad)", min: -3.14, max: 3.14, step: 0.05, presets: [-1.5, -0.5, 0, 0.5, 1.5] },
 };
 
-// ── Motion Control Panel ──
-const CTRL_CFG = {
-  1: { label: "目标力矩 (N·m)", min: -2.0, max: 2.0, step: 0.02 },
-  2: { label: "目标速度 (rad/s)", min: -10.0, max: 10.0, step: 0.1 },
-  3: { label: "目标位置 OTG (rad)", min: -6.28, max: 6.28, step: 0.05 },
-  4: { label: "MIT 目标位置 (rad)", min: -3.14, max: 3.14, step: 0.05 },
-};
-$("ctrlModeSeg").addEventListener("click", e => {
-  const btn = e.target.closest(".seg-btn");
-  if (!btn) return;
-  S.ctrlMode = Number(btn.dataset.mode);
-  $("ctrlModeSeg").querySelectorAll(".seg-btn").forEach(b => b.classList.toggle("active", b === btn));
+function renderQuickSteps() {
   const c = CTRL_CFG[S.ctrlMode];
-  $("ctrlValLabel").textContent = c.label;
-  $("sliderRangeLbl").textContent = `${c.min} ~ +${c.max}`;
+  $("quickSteps").innerHTML = c.presets.map(v =>
+    `<button class="btn btn-xs btn-ghost q-step" data-v="${v}" style="flex:1">${v > 0 ? "+" + v : v}</button>`
+  ).join("");
+  $("quickSteps").querySelectorAll(".q-step").forEach(b => {
+    b.onclick = () => {
+      $("ctrlVal").value = b.dataset.v;
+      $("ctrlSlider").value = b.dataset.v;
+      if (S.activeCtrl && S.armed) sendDirectControl(true);
+    };
+  });
+}
+
+$("ctrlModeSeg").addEventListener("click", e => {
+  const b = e.target.closest(".seg-b");
+  if (!b) return;
+  S.ctrlMode = Number(b.dataset.mode);
+  $("ctrlModeSeg").querySelectorAll(".seg-b").forEach(x => x.classList.toggle("active", x === b));
+  const c = CTRL_CFG[S.ctrlMode];
+  $("ctrlValLbl").textContent = c.label;
+  $("ctrlRangeLbl").textContent = `${c.min} ~ +${c.max}`;
   $("ctrlSlider").min = c.min; $("ctrlSlider").max = c.max; $("ctrlSlider").step = c.step;
   $("ctrlSlider").value = 0; $("ctrlVal").value = 0;
-  $("mitFields").style.display = S.ctrlMode === 4 ? "flex" : "none";
+  $("mitFields").style.display = S.ctrlMode === 4 ? "block" : "none";
+  renderQuickSteps();
 });
-$("ctrlSlider").oninput = () => { $("ctrlVal").value = $("ctrlSlider").value; };
+
+document.querySelectorAll(".mit-pre").forEach(b => {
+  b.onclick = () => { $("mitKp").value = b.dataset.kp; $("mitKd").value = b.dataset.kd; };
+});
+
+async function sendDirectControl(silent = false) {
+  try {
+    await api("/api/control", {
+      method: "POST",
+      body: {
+        mode: S.ctrlMode,
+        value: Number($("ctrlVal").value) || 0,
+        aux: Number($("mitVel").value) || 0,
+        kp: Number($("mitKp").value) || 0,
+        kd: Number($("mitKd").value) || 0,
+        tff: Number($("mitTff").value) || 0,
+        silent,
+      },
+    });
+    if (!silent) toast("已开始持续下发控制指令", "ok");
+  } catch (err) {
+    if (!silent) toast(err.message, "err");
+  }
+}
+
+$("ctrlSlider").oninput = () => {
+  $("ctrlVal").value = $("ctrlSlider").value;
+  if (S.activeCtrl && S.armed && !S.generator) {
+    clearTimeout(S.sliderTimer);
+    S.sliderTimer = setTimeout(() => sendDirectControl(true), 65);
+  }
+};
 $("ctrlVal").oninput = () => { $("ctrlSlider").value = $("ctrlVal").value; };
-
-$("btnSendCtrl").onclick = async () => {
-  try {
-    const body = {
-      mode: S.ctrlMode,
-      value: Number($("ctrlVal").value) || 0,
-      aux: Number($("mitVel").value) || 0,
-      kp: Number($("mitKp").value) || 0,
-      kd: Number($("mitKd").value) || 0,
-      tff: Number($("mitTff").value) || 0,
-    };
-    await api("/api/control", { method: "POST", body });
-    toast("已开始持续下发运动指令", "ok");
-  } catch (err) { toast(err.message, "err"); }
-};
+$("btnSendCtrl").onclick = () => sendDirectControl(false);
 $("btnStopCtrl").onclick = async () => {
-  try {
-    await api("/api/control", { method: "POST", body: { stop: true } });
-    toast("已停止输出并回 IDLE", "ok");
-  } catch (err) { toast(err.message, "err"); }
+  try { await api("/api/control", { method: "POST", body: { stop: true } }); toast("已停止输出并回 IDLE", "ok"); }
+  catch (err) { toast(err.message, "err"); }
 };
 
-// ── Diagnostics & Self-test ──
+$("btnGenStart").onclick = async () => {
+  try {
+    await api("/api/generator", {
+      method: "POST",
+      body: {
+        enabled: true,
+        wave: $("genWave").value,
+        mode: Number($("genMode").value),
+        offset: Number($("genOff").value) || 0,
+        amp: Number($("genAmp").value) || 1.0,
+        freq_hz: Number($("genFreq").value) || 0.5,
+        kp: Number($("mitKp").value) || 8.0,
+        kd: Number($("mitKd").value) || 0.3,
+        tff: Number($("mitTff").value) || 0.0,
+      },
+    });
+    toast(`已启动 ${$("genWave").value.toUpperCase()} 周期激励`, "ok");
+  } catch (err) { toast(err.message, "err"); }
+};
+$("btnGenStop").onclick = async () => {
+  try { await api("/api/generator", { method: "POST", body: { stop: true } }); toast("激励器已停止", "ok"); }
+  catch (err) { toast(err.message, "err"); }
+};
+
+// ═══════════════════════ SCOPE TOOLBAR ACTIONS ═══════════════════════
+document.querySelectorAll(".sc-ch").forEach(el => el.onchange = redrawScopes);
+$("btnScPause").onclick = () => {
+  S.paused = !S.paused;
+  $("btnScPause").textContent = S.paused ? "恢复采集" : "暂停";
+};
+$("btnScReset").onclick = () => { mainScope.resetZoom(); miniScope.resetZoom(); };
+$("btnScClear").onclick = () => { S.telemetry = []; redrawScopes(); };
+$("btnScCsv").onclick = async () => {
+  try {
+    const r = await api("/api/telemetry");
+    const rows = r.samples || S.telemetry;
+    const cols = ["t", "pos", "ref_pos", "vel", "ref_vel", "iq", "trq", "ref_trq", "dist", "vbus", "state_name"];
+    const csv = [cols.join(","), ...rows.map(x => cols.map(k => x[k] ?? "").join(","))].join("\n");
+    downloadBlob(new Blob([csv], { type: "text/csv;charset=utf-8" }), `5d_telemetry_${Date.now()}.csv`);
+    toast(`已导出 ${rows.length} 点 CSV 波形`, "ok");
+  } catch (err) { toast(err.message, "err"); }
+};
+$("btnScPng").onclick = () => {
+  const a = document.createElement("a");
+  a.href = $("mainScopeCanvas").toDataURL("image/png");
+  a.download = `5d_scope_${Date.now()}.png`;
+  a.click();
+};
+
+// ═══════════════════════ DIAGNOSTICS & SELF-TEST ═══════════════════════
 $("btnRefreshDiag").onclick = async () => {
   try { renderDiag(await api("/api/diag?reset=0")); toast("已刷新 DWT 诊断", "ok"); }
   catch (err) { toast(err.message, "err"); }
 };
 $("btnResetPeaks").onclick = async () => {
-  try { renderDiag(await api("/api/diag?reset=1")); toast("已清零 DWT 峰值计数", "ok"); }
+  try { renderDiag(await api("/api/diag?reset=1")); toast("已清零 DWT 峰值", "ok"); }
   catch (err) { toast(err.message, "err"); }
 };
 $("btnRunSelfTest").onclick = async () => {
-  try {
-    S.bannerHidden = false;
-    await api("/api/self-test", { method: "POST", body: { clear_fault: true } });
-    toast("已启动首板 8 项安全自检", "ok");
-  } catch (err) { toast(err.message, "err"); }
+  try { S.jobHidden = false; await api("/api/self-test", { method: "POST", body: { clear_fault: true } }); }
+  catch (err) { toast(err.message, "err"); }
 };
 
 function renderDiag(diag) {
   if (!diag || !diag.dwt) return;
   const d = diag.dwt;
   $("dwtCpuMhz").textContent = `${d.cpu_mhz} MHz`;
-  $("dwtFastText").textContent = `sensor ${d.fast_sensor_us} µs + ctrl ${d.fast_ctrl_us} µs | avg ${d.fast_avg_us} µs (${d.fast_avg_pct}%) | max ${d.fast_max_us} µs`;
+  $("dwtFastTxt").textContent = `sens ${Number(d.fast_sensor_us).toFixed(1)} + ctrl ${Number(d.fast_ctrl_us).toFixed(1)} | avg ${Number(d.fast_avg_us).toFixed(1)}µs (${Number(d.fast_avg_pct).toFixed(1)}%) | max ${Number(d.fast_max_us).toFixed(1)}`;
   $("barSensor").style.width = `${Math.min(100, (d.fast_sensor_us / 50) * 100)}%`;
   $("barCtrl").style.width = `${Math.min(100, (d.fast_ctrl_us / 50) * 100)}%`;
   $("dwtOverrun").textContent = String(d.outer_overrun_count);
   $("dwtOverrun").style.color = d.outer_overrun_count > 0 ? "var(--rose)" : "var(--emerald)";
-  $("dwtOuterText").textContent = `avg ${d.outer_avg_us} µs (${d.outer_avg_pct}%) | max ${d.outer_max_us} µs`;
+  $("dwtOuterTxt").textContent = `avg ${Number(d.outer_avg_us).toFixed(1)}µs (${Number(d.outer_avg_pct).toFixed(1)}%) | max ${Number(d.outer_max_us).toFixed(1)}µs`;
   $("barOuter").style.width = `${Math.min(100, (d.outer_avg_us / 250) * 100)}%`;
 
   const hw = diag.hw_check;
   if (!hw) return;
   const bits = ["VBUS_WINDOW", "CURRENT_NOISE", "ROTOR_VALID", "ROTOR_STABLE", "PHASE_A_PULSE", "PHASE_B_PULSE", "PHASE_C_PULSE", "KCL_BALANCE"];
-  const passedSet = new Set(hw.passed_checks || []);
-  const failedSet = new Set(hw.failed_checks || []);
+  const pSet = new Set(hw.passed_checks || []), fSet = new Set(hw.failed_checks || []);
   $("hwMeta").textContent = hw.completed
     ? `Vbus=${hw.vbus_v}V · Noise=${hw.noise_peak_ma}mA · KCL=${hw.kcl_err_ma}mA · ABC=${(hw.phase_resp_ma || []).join("/")}mA`
-    : "尚未执行";
-  $("hwOverall").textContent = hw.completed ? (hw.passed ? "8/8 PASS" : `FAIL (${hw.pass_mask})`) : "未检测";
+    : "尚未执行（点击右侧「执行自检」运行无旋转首板硬件检测）";
+  $("hwOverall").textContent = hw.completed ? (hw.passed ? "8/8 PASS" : `FAIL ${hw.pass_mask}`) : "未检测";
   $("hwOverall").className = "pill " + (hw.completed ? (hw.passed ? "ok" : "err") : "");
-  $("hwGrid").innerHTML = bits.map(name => {
-    const cls = passedSet.has(name) ? "pass" : (failedSet.has(name) ? "fail" : "");
-    return `<div class="hw-chip ${cls}">${name}</div>`;
-  }).join("");
+  $("hwGrid").innerHTML = bits.map(n => `<div class="hw-chip ${pSet.has(n) ? "pass" : (fSet.has(n) ? "fail" : "")}">${n}</div>`).join("");
 }
 
-// ── Live Canvas Oscilloscope ──
-$("btnPausePlot").onclick = () => {
-  S.paused = !S.paused;
-  $("btnPausePlot").textContent = S.paused ? "继续画面" : "暂停画面";
-};
-$("btnClearPlot").onclick = () => { S.telemetry = []; drawLiveChart(); };
-document.querySelectorAll(".ch-tog").forEach(el => el.onchange = drawLiveChart);
-
-const LIVE_CHANNELS = [
-  { key: "pos", label: "Pos", unit: "rad", color: "#38bdf8" },
-  { key: "vel", label: "Vel", unit: "rad/s", color: "#34d399" },
-  { key: "iq", label: "Iq", unit: "A", color: "#fbbf24" },
-  { key: "trq", label: "Trq", unit: "N·m", color: "#fb7185" },
-  { key: "dist", label: "DOB", unit: "N·m", color: "#a78bfa" },
+// ═══════════════════════ ENGINEERED 5D PARAMETER CENTER ═══════════════════════
+const QUICK_GROUPS = [
+  { title: "1. 电流环与高阶 FOC", fields: ["current_bandwidth_hz", "cogging_comp_gain", "deadtime_comp_gain", "fw_max_id_a", "overmod_max_ratio", "observer_gamma"] },
+  { title: "2. 速度与位置外环 (PID / OTG)", fields: ["speed_kp", "speed_ki", "pos_kp", "pos_kd", "max_speed", "max_accel", "max_jerk"] },
+  { title: "3. Notch 陷波与 4 kHz DOB 抗扰", fields: ["load_notch0_freq_hz", "load_notch0_q", "load_notch1_freq_hz", "load_notch1_q", "load_iq_lpf_hz", "load_dob_bandwidth_hz", "load_dob_comp_gain", "load_collision_effort_thr"] },
+  { title: "4. 传感融合、传动比与保护限幅", fields: ["sensor_fusion_mode", "speed_pll_hz", "load_motion_kind", "load_trans_ratio", "current_limit_a", "comm_timeout_ms", "comm_timeout_action"] },
 ];
 
-function drawLiveChart() {
-  const cv = $("liveCanvas");
-  const rect = cv.getBoundingClientRect();
-  if (rect.width < 10) return;
-  const dpr = window.devicePixelRatio || 1;
-  cv.width = Math.round(rect.width * dpr);
-  cv.height = Math.round(rect.height * dpr);
-  const ctx = cv.getContext("2d");
-  ctx.scale(dpr, dpr);
-  const W = rect.width, H = rect.height;
-  ctx.fillStyle = "#070c17";
-  ctx.fillRect(0, 0, W, H);
+function updateDirtyBadges() {
+  const dc = S.dirtyMap.size;
+  $("dirtyBadge").style.display = dc ? "inline-flex" : "none";
+  $("dirtyBadge").textContent = `${dc} 项待写 RAM`;
+  $("dirtyBadge").className = "pill info";
+  $("btnBatchWrite").disabled = dc === 0;
+  $("btnBatchWrite").textContent = dc ? `批量写 RAM (${dc})` : "批量写 RAM";
 
-  // grid
-  ctx.strokeStyle = "#162238";
-  ctx.lineWidth = 1;
-  for (let i = 1; i < 4; i++) {
-    const y = (H * i) / 4;
-    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
-  }
-  const rows = S.telemetry;
-  if (rows.length < 2) {
-    ctx.fillStyle = "#64748b";
-    ctx.font = "13px system-ui";
-    ctx.fillText(S.connected ? "等待遥测波形数据..." : "连接实机或离线 Mock 后显示实时波形", 20, H / 2);
-    return;
-  }
-  const active = new Set([...document.querySelectorAll(".ch-tog:checked")].map(x => x.dataset.ch));
-  const padT = 24, padB = 14, padL = 8, padR = 8;
-  const plotH = H - padT - padB;
-  const plotW = W - padL - padR;
-
-  let legendX = 12;
-  ctx.font = "11.5px ui-monospace, Consolas, monospace";
-  for (const ch of LIVE_CHANNELS) {
-    if (!active.has(ch.key)) continue;
-    const vals = rows.map(r => r[ch.key]).filter(v => v !== null && v !== undefined);
-    if (!vals.length) continue;
-    let mn = Math.min(...vals), mx = Math.max(...vals);
-    if (Math.abs(mx - mn) < 0.05) { mn -= 0.5; mx += 0.5; }
-    else { const p = (mx - mn) * 0.12; mn -= p; mx += p; }
-
-    ctx.strokeStyle = ch.color;
-    ctx.lineWidth = 1.9;
-    ctx.beginPath();
-    let started = false;
-    rows.forEach((r, idx) => {
-      const v = r[ch.key];
-      if (v === null || v === undefined) return;
-      const x = padL + (idx / (rows.length - 1)) * plotW;
-      const y = padT + (1 - (v - mn) / (mx - mn)) * plotH;
-      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-
-    const last = vals[vals.length - 1];
-    const txt = `${ch.label}: ${Number(last).toFixed(3)} ${ch.unit} [${mn.toFixed(1)}..${mx.toFixed(1)}]`;
-    ctx.fillStyle = ch.color;
-    ctx.fillText(txt, legendX, 15);
-    legendX += ctx.measureText(txt).width + 16;
-  }
+  const uc = S.unsavedSet.size;
+  $("unsavedBadge").style.display = uc ? "inline-flex" : "none";
+  $("unsavedBadge").textContent = `${uc} 项未落盘 Flash`;
 }
 
-// ── 5D Params Center ──
 async function loadParams() {
   const data = await api("/api/params");
   S.params = data.params || [];
-  renderParams();
+  S.dirtyMap.clear();
+  updateDirtyBadges();
+  renderQuickTune();
+  renderParamTable();
 }
-$("btnReloadParams").onclick = async () => {
-  try { await loadParams(); toast(`已读取 ${S.params.length} 项 5D 参数`, "ok"); }
-  catch (err) { toast(err.message, "err"); }
-};
-$("paramGroupTabs").addEventListener("click", e => {
-  const b = e.target.closest(".seg-btn");
-  if (!b) return;
-  S.paramGroup = b.dataset.grp;
-  $("paramGroupTabs").querySelectorAll(".seg-btn").forEach(x => x.classList.toggle("active", x === b));
-  renderParams();
-});
-$("paramSearch").oninput = renderParams;
 
-function renderParams() {
+function makeParamInputHtml(p) {
+  const curVal = S.dirtyMap.has(p.field) ? S.dirtyMap.get(p.field) : p.value;
+  const cls = (S.dirtyMap.has(p.field) ? " dirty" : "") + (S.unsavedSet.has(p.field) ? " unsaved" : "");
+  const dis = p.perm === "RO" ? "disabled" : "";
+  if (p.enum_options && p.enum_options.length) {
+    return `<select class="sel p-inp${cls}" data-field="${p.field}" style="width:100%" ${dis}>` +
+      p.enum_options.map(o => `<option value="${o.value}" ${Number(curVal) === Number(o.value) ? "selected" : ""}>${o.label}</option>`).join("") +
+      `</select>`;
+  }
+  return `<input class="inp mono p-inp${cls}" data-field="${p.field}" value="${curVal}" style="width:100%" ${dis}>`;
+}
+
+function renderQuickTune() {
+  const byField = new Map(S.params.map(p => [p.field, p]));
+  if (!S.params.length) {
+    $("quickTuneGrid").innerHTML = `<div class="sub">连接设备后自动加载核心调参面板。</div>`;
+    return;
+  }
+  $("quickTuneGrid").innerHTML = QUICK_GROUPS.map(g => {
+    const items = g.fields.map(f => byField.get(f)).filter(Boolean);
+    return `<div class="card" style="margin:0;background:#0e131e">
+      <div class="card-h" style="margin-bottom:6px"><h4 class="card-t">${g.title}</h4></div>
+      ${items.map(p => `
+        <div class="tune-row">
+          <div style="min-width:0">
+            <div class="mono" style="font-size:11.5px;color:#dbe7f9;overflow:hidden;text-overflow:ellipsis">${p.field}</div>
+            <div class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${p.description || ""}${p.unit ? " (" + p.unit + ")" : ""}</div>
+          </div>
+          <div>${makeParamInputHtml(p)}</div>
+          <button class="btn btn-xs btn-ghost btn-wr-one" data-field="${p.field}">写入</button>
+        </div>
+      `).join("")}
+    </div>`;
+  }).join("");
+}
+
+function renderParamTable() {
   const q = $("paramSearch").value.trim().toLowerCase();
   const list = S.params.filter(p => {
     if (S.paramGroup !== "ALL" && p.group !== S.paramGroup) return false;
     if (!q) return true;
     return p.field.toLowerCase().includes(q) || p.id_hex.toLowerCase().includes(q) || (p.description || "").toLowerCase().includes(q);
   });
-  $("paramCountLbl").textContent = `${list.length} / ${S.params.length} 项`;
+  $("paramCountLbl").textContent = `${list.length} / ${S.params.length}`;
   if (!list.length) {
-    $("paramTbody").innerHTML = `<tr><td colspan="8" class="sub" style="text-align:center;padding:22px">无匹配参数</td></tr>`;
+    $("paramTbody").innerHTML = `<tr><td colspan="8" class="sub" style="text-align:center;padding:20px">无匹配参数</td></tr>`;
     return;
   }
   $("paramTbody").innerHTML = list.map(p => {
-    const ro = p.perm === "RO";
-    const badgeCls = p.perm === "RW_LIVE" ? "ok" : (p.perm === "RW_IDLE" ? "warn" : "");
+    const badge = p.perm === "RW_LIVE" ? "ok" : (p.perm === "RW_IDLE" ? "warn" : "");
     return `<tr>
       <td class="mono">${p.id_hex}</td>
-      <td class="mono" style="color:#dbeafe">${p.field}</td>
+      <td class="mono" style="color:#dbe7f9">${p.field}</td>
       <td class="mono sub">${p.type}</td>
-      <td><span class="pill ${badgeCls}">${p.perm}</span></td>
-      <td><input class="inp mono param-val" data-field="${p.field}" value="${p.value}" ${ro ? "disabled" : ""} style="width:125px"></td>
+      <td><span class="pill ${badge}">${p.perm}</span></td>
+      <td>${makeParamInputHtml(p)}</td>
       <td class="sub">${p.unit || "-"}</td>
       <td class="sub">${p.description || ""}</td>
-      <td>${ro ? "" : `<button class="btn btn-ghost btn-write-param" data-field="${p.field}" style="padding:3px 9px">写 RAM</button>`}</td>
+      <td>${p.perm === "RO" ? "" : `<button class="btn btn-xs btn-ghost btn-wr-one" data-field="${p.field}">写 RAM</button>`}</td>
     </tr>`;
   }).join("");
 }
 
-$("paramTbody").addEventListener("click", async e => {
-  const btn = e.target.closest(".btn-write-param");
+async function writeSingleParam(field, rawVal) {
+  try {
+    const r = await api("/api/params/write", { method: "POST", body: { key: field, value: rawVal } });
+    const p = S.params.find(x => x.field === field);
+    if (p) p.value = r.value;
+    S.dirtyMap.delete(field);
+    S.unsavedSet.add(field);
+    updateDirtyBadges();
+    renderQuickTune();
+    renderParamTable();
+    toast(`已写 RAM: ${field} = ${r.value}`, "ok");
+  } catch (err) { toast(`写入失败：${err.message}`, "err"); }
+}
+
+$("view-params").addEventListener("input", e => {
+  const inp = e.target.closest(".p-inp");
+  if (!inp) return;
+  const field = inp.dataset.field;
+  const orig = S.params.find(x => x.field === field);
+  if (orig && String(orig.value) === String(inp.value)) S.dirtyMap.delete(field);
+  else S.dirtyMap.set(field, inp.value);
+  inp.classList.toggle("dirty", S.dirtyMap.has(field));
+  updateDirtyBadges();
+});
+
+$("view-params").addEventListener("click", e => {
+  const btn = e.target.closest(".btn-wr-one");
   if (!btn) return;
   const field = btn.dataset.field;
-  const inp = btn.closest("tr").querySelector(".param-val");
-  try {
-    const r = await api("/api/params/write", { method: "POST", body: { key: field, value: inp.value } });
-    inp.value = r.value;
-    const found = S.params.find(x => x.field === field);
-    if (found) found.value = r.value;
-    toast(`已写入 ${field} = ${r.value}`, "ok");
-  } catch (err) { toast(`写入失败：${err.message}`, "err"); }
+  const container = btn.closest(".tune-row, tr");
+  const inp = container.querySelector(".p-inp");
+  writeSingleParam(field, inp.value);
 });
+
+$("paramViewSeg").addEventListener("click", e => {
+  const b = e.target.closest(".seg-b");
+  if (!b) return;
+  S.paramView = b.dataset.pv;
+  $("paramViewSeg").querySelectorAll(".seg-b").forEach(x => x.classList.toggle("active", x === b));
+  $("pvQuick").style.display = S.paramView === "quick" ? "block" : "none";
+  $("pvAll").style.display = S.paramView === "all" ? "block" : "none";
+});
+
+$("paramGroupTabs").addEventListener("click", e => {
+  const b = e.target.closest(".seg-b");
+  if (!b) return;
+  S.paramGroup = b.dataset.grp;
+  $("paramGroupTabs").querySelectorAll(".seg-b").forEach(x => x.classList.toggle("active", x === b));
+  renderParamTable();
+});
+$("paramSearch").oninput = renderParamTable;
+$("btnReloadParams").onclick = () => loadParams().then(() => toast(`已刷新 ${S.params.length} 项参数`, "ok")).catch(e => toast(e.message, "err"));
+
+$("btnBatchWrite").onclick = async () => {
+  if (!S.dirtyMap.size) return;
+  try {
+    const items = [...S.dirtyMap.entries()].map(([key, value]) => ({ key, value }));
+    const r = await api("/api/params/batch-write", { method: "POST", body: { items, save: false } });
+    for (const w of r.written) {
+      const p = S.params.find(x => x.field === w.field);
+      if (p) p.value = w.value;
+      S.dirtyMap.delete(w.field);
+      S.unsavedSet.add(w.field);
+    }
+    updateDirtyBadges();
+    renderQuickTune();
+    renderParamTable();
+    toast(`已批量写入 ${r.count} 项参数到 RAM`, "ok");
+  } catch (err) { toast(err.message, "err"); }
+};
 
 $("btnSaveFlash").onclick = async () => {
   try {
-    await api("/api/params/save", { method: "POST", body: {} });
-    toast("已将全部 RAM 参数落盘到 Flash Page B", "ok");
+    if (S.dirtyMap.size) {
+      const items = [...S.dirtyMap.entries()].map(([key, value]) => ({ key, value }));
+      await api("/api/params/batch-write", { method: "POST", body: { items, save: true } });
+      await loadParams();
+    } else {
+      await api("/api/params/save", { method: "POST", body: {} });
+    }
+    S.unsavedSet.clear();
+    updateDirtyBadges();
+    renderQuickTune();
+    renderParamTable();
+    toast("已落盘全部参数至 Flash Page B", "ok");
   } catch (err) { toast(err.message, "err"); }
 };
+
 $("btnRestoreDefaults").onclick = async () => {
   try {
     await api("/api/params/restore", { method: "POST", body: {} });
+    S.unsavedSet.clear();
     await loadParams();
     toast("已恢复默认参数（保留 Page A 出厂标定）", "warn");
   } catch (err) { toast(err.message, "err"); }
 };
+
 $("btnExportParams").onclick = () => {
-  if (!S.params.length) return toast("请先加载参数", "warn");
+  if (!S.params.length) return toast("暂无参数可导出", "warn");
   const obj = {};
   S.params.forEach(p => { obj[p.field] = p.value; });
-  downloadJson(obj, `5d_params_${Date.now()}.json`);
+  downloadBlob(new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" }), `5d_params_${Date.now()}.json`);
 };
+
 $("fileImportParams").onchange = async e => {
-  const file = e.target.files?.[0];
-  if (!file) return;
+  const f = e.target.files?.[0];
+  if (!f) return;
   try {
-    const obj = JSON.parse(await file.text());
-    const r = await api("/api/params/import", { method: "POST", body: { params: obj, save: false } });
+    const r = await api("/api/params/import", { method: "POST", body: { params: JSON.parse(await f.text()), save: false } });
     await loadParams();
-    toast(`导入完成：成功 ${r.updated} 项，跳过 ${r.skipped.length} 项`, "ok");
+    toast(`导入完成：更新 ${r.updated} 项`, "ok");
   } catch (err) { toast("导入失败：" + err.message, "err"); }
   e.target.value = "";
 };
 
-// ── Calibration & Verification ──
-function renderTaskButtons(tasks) {
+// ═══════════════════════ CALIBRATION / SCOPE / BODE / OTA ═══════════════════════
+function renderTasks(tasks) {
   if (!tasks || !tasks.length || $("taskGrid").dataset.ready === "1") return;
   $("taskGrid").dataset.ready = "1";
   $("taskGrid").innerHTML = tasks.map(t => `
     <button class="task-btn" data-task="${t.name}">
-      <div class="t-top">
-        <span class="mono">${t.name}</span>
-        <span class="pill ${t.needs_motion ? "warn" : "ok"}" style="padding:1px 6px;font-size:10.5px">${t.needs_motion ? "运动" : "静止"}</span>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong class="mono" style="font-size:11.5px">${t.name}</strong>
+        <span class="pill ${t.needs_motion ? "warn" : "ok"}" style="padding:1px 5px;font-size:10px">${t.needs_motion ? "运动" : "静止"}</span>
       </div>
-      <div class="t-desc">${t.description}</div>
+      <div class="sub" style="margin-top:3px">${t.description}</div>
     </button>
   `).join("");
 }
 
-document.querySelectorAll(".suite-btn").forEach(btn => {
-  btn.onclick = async () => {
-    try {
-      S.bannerHidden = false;
-      await api("/api/calibrate", {
-        method: "POST",
-        body: { suite: btn.dataset.suite, save_params: $("chkCalibSave").checked },
-      });
-      toast(`已启动标定套件：${btn.dataset.suite}`, "ok");
-    } catch (err) { toast(err.message, "err"); }
+document.querySelectorAll(".suite-btn").forEach(b => {
+  b.onclick = async () => {
+    try { S.jobHidden = false; await api("/api/calibrate", { method: "POST", body: { suite: b.dataset.suite, save_params: $("chkCalibSave").checked } }); }
+    catch (err) { toast(err.message, "err"); }
   };
 });
-
 $("taskGrid").addEventListener("click", async e => {
-  const btn = e.target.closest(".task-btn");
-  if (!btn) return;
-  try {
-    S.bannerHidden = false;
-    await api("/api/calibrate", {
-      method: "POST",
-      body: { tasks: [btn.dataset.task], save_params: $("chkCalibSave").checked },
-    });
-    toast(`已启动单项任务：${btn.dataset.task}`, "ok");
-  } catch (err) { toast(err.message, "err"); }
+  const b = e.target.closest(".task-btn");
+  if (!b) return;
+  try { S.jobHidden = false; await api("/api/calibrate", { method: "POST", body: { tasks: [b.dataset.task], save_params: $("chkCalibSave").checked } }); }
+  catch (err) { toast(err.message, "err"); }
 });
-
 $("btnVerifyCogging").onclick = async () => {
-  try {
-    S.bannerHidden = false;
-    await api("/api/verify-cogging", {
-      method: "POST",
-      body: { speed: Number($("cogSpeed").value) || 0.25, cogging_order: Number($("cogOrder").value) || 24 },
-    });
-    toast("已启动齿槽补偿闭环对比验收", "ok");
-  } catch (err) { toast(err.message, "err"); }
+  try { S.jobHidden = false; await api("/api/verify-cogging", { method: "POST", body: { speed: Number($("cogSpeed").value) || 0.25, cogging_order: Number($("cogOrder").value) || 24 } }); }
+  catch (err) { toast(err.message, "err"); }
 };
-
 $("btnVerifyMotion").onclick = async () => {
-  try {
-    S.bannerHidden = false;
-    await api("/api/verify-motion", {
-      method: "POST",
-      body: { otg_step_rad: Number($("otgStep").value) || 1.5 },
-    });
-    toast("已启动跨机型运动闭环验收 (OTG/MIT/DOB/碰撞)", "ok");
-  } catch (err) { toast(err.message, "err"); }
+  try { S.jobHidden = false; await api("/api/verify-motion", { method: "POST", body: { otg_step_rad: Number($("otgStep").value) || 1.5 } }); }
+  catch (err) { toast(err.message, "err"); }
 };
 
-// ── 20 kHz On-Chip Scope ──
 $("btnScopeRun").onclick = async () => {
   try {
-    S.bannerHidden = false;
-    const pulseRaw = $("scPulse").value.trim();
+    S.jobHidden = false;
+    const pr = $("scPulse").value.trim();
     await api("/api/scope/capture", {
       method: "POST",
       body: {
         trigger: $("scTrig").value,
         decim: Number($("scDecim").value),
         count: Number($("scCount").value),
-        pulse_torque_nm: pulseRaw === "" ? null : Number(pulseRaw),
+        pulse_torque_nm: pr === "" ? null : Number(pr),
         pulse_ms: Number($("scPulseMs").value),
         fft_field: $("scFftField").value,
       },
     });
-    toast("已启动片上高速示波器采集", "ok");
   } catch (err) { toast(err.message, "err"); }
 };
 $("btnScopeExport").onclick = () => {
-  if (S.lastScope) downloadJson(S.lastScope, `5d_scope_${Date.now()}.json`);
+  if (S.lastScope) downloadBlob(new Blob([JSON.stringify(S.lastScope, null, 2)], { type: "application/json" }), `5d_scope20k_${Date.now()}.json`);
 };
 
-function renderScope(data) {
+function renderScope20k(data) {
   S.lastScope = data;
   $("btnScopeExport").disabled = false;
   const rows = data.samples || [];
@@ -1176,43 +1868,33 @@ function renderScope(data) {
   plotMultiSvg("svgScopeTime", rows, "t_ms", [
     { key: "iq_ref_a", label: "iq_ref", color: "#38bdf8" },
     { key: "iq_meas_a", label: "iq_meas", color: "#34d399" },
-    { key: "iq_cog_a", label: "iq_cog", color: "#fbbf24" },
+    { key: "iq_cog_a", label: "iq_cog", color: "#f59e0b" },
   ], "ms");
   const spec = data.spectrum || {};
   $("scPeakMeta").textContent = spec.peak_freq_hz ? `主峰 ${spec.peak_freq_hz} Hz · 幅值 ${spec.peak_amp}` : "--";
-  const bins = (spec.bins || []).filter(b => b.freq_hz > 0);
-  plotSingleBarSvg("svgScopeFft", bins, "freq_hz", "amp", "#a78bfa", "Hz");
+  plotSingleSvg("svgScopeFft", (spec.bins || []).filter(b => b.freq_hz > 0), "freq_hz", "amp", "#c084fc", "Hz");
 }
 
-// ── Bode & Notch ──
 $("btnRunBode").onclick = async () => {
   try {
-    S.bannerHidden = false;
-    const ampRaw = $("bdAmp").value.trim();
-    const loop = $("bdLoop").value;
+    S.jobHidden = false;
+    const ar = $("bdAmp").value.trim(), loop = $("bdLoop").value;
     await api("/api/bode/run", {
       method: "POST",
       body: {
-        loop,
-        f_min: Number($("bdFmin").value),
-        f_max: Number($("bdFmax").value),
-        points: Number($("bdPts").value),
-        repeats: Number($("bdRep").value),
-        pulse_torque_nm: loop === "current" && ampRaw !== "" ? Number(ampRaw) : null,
-        amp: loop !== "current" && ampRaw !== "" ? Number(ampRaw) : null,
+        loop, f_min: Number($("bdFmin").value), f_max: Number($("bdFmax").value),
+        points: Number($("bdPts").value), repeats: Number($("bdRep").value),
+        pulse_torque_nm: loop === "current" && ar !== "" ? Number(ar) : null,
+        amp: loop !== "current" && ar !== "" ? Number(ar) : null,
       },
     });
-    toast(`已启动 ${loop.toUpperCase()} Bode 扫频`, "ok");
   } catch (err) { toast(err.message, "err"); }
 };
 
 async function sendNotch(slot, freq, q, save) {
   try {
-    const r = await api("/api/bode/apply-notch", {
-      method: "POST",
-      body: { slot, freq_hz: freq, q, save },
-    });
-    toast(`Notch ${r.slot} 已写入 (${r.freq_hz} Hz, Q=${r.q})${r.saved ? " 并已落盘 Flash" : ""}`, "ok");
+    const r = await api("/api/bode/apply-notch", { method: "POST", body: { slot, freq_hz: freq, q, save } });
+    toast(`Notch ${r.slot} 已写入 (${r.freq_hz} Hz, Q=${r.q})${r.saved ? " 并已落盘" : ""}`, "ok");
   } catch (err) { toast(err.message, "err"); }
 }
 $("btnApplyNotchRam").onclick = () => sendNotch(Number($("ntSlot").value), Number($("ntFreq").value), Number($("ntQ").value), false);
@@ -1220,34 +1902,26 @@ $("btnApplyNotchSave").onclick = () => sendNotch(Number($("ntSlot").value), Numb
 
 function renderBode(res) {
   S.lastBode = res;
-  const b = res.bode || {};
-  const pts = b.points || [];
-  const notches = b.recommended_notches || [];
-  const badges = [
-    `回路: ${(res.loop || "current").toUpperCase()}`,
-    `频点: ${pts.length}`,
-    b.bandwidth_3db_hz ? `-3 dB 带宽: ${b.bandwidth_3db_hz} Hz` : null,
-    b.phase_at_bw_deg !== undefined && b.phase_at_bw_deg !== null ? `带宽相位: ${b.phase_at_bw_deg}°` : null,
-    b.peaking_db !== undefined ? `谐振峰: +${b.peaking_db} dB @ ${b.peaking_freq_hz} Hz` : null,
+  const b = res.bode || {}, pts = b.points || [], notches = b.recommended_notches || [];
+  const kpis = [
+    `回路 ${(res.loop || "current").toUpperCase()}`,
+    `${pts.length} 频点`,
+    b.bandwidth_3db_hz ? `-3dB ${b.bandwidth_3db_hz} Hz` : null,
+    b.phase_at_bw_deg != null ? `相位 ${b.phase_at_bw_deg}°` : null,
   ].filter(Boolean);
-  $("bdKpis").innerHTML = badges.map(x => `<span class="pill info">${x}</span>`).join("");
-
+  $("bdKpis").innerHTML = kpis.map(x => `<span class="pill info mono">${x}</span>`).join("");
   plotBodeSvg("svgBodeMag", pts, "mag_db", "#38bdf8", -3.0, "-3 dB", notches);
   plotBodeSvg("svgBodePh", pts, "phase_deg", "#34d399", -90.0, "-90°", notches);
-
   if (notches.length) {
     $("ntSlot").value = String(notches[0].slot ?? 0);
     $("ntFreq").value = String(notches[0].freq_hz);
     $("ntQ").value = String(notches[0].q);
     $("notchRecList").innerHTML = notches.map(n => `
-      <div class="ota-pkg" style="cursor:default">
-        <div>
-          <strong class="mono">Notch 槽位 ${n.slot}: ${n.freq_hz} Hz · Q = ${n.q}</strong>
-          <div class="sub">谐振峰突出 +${n.prominence_db} dB（峰值 ${n.peak_db} dB）</div>
-        </div>
-        <div style="display:flex;gap:6px">
-          <button class="btn btn-primary" onclick="sendNotch(${n.slot},${n.freq_hz},${n.q},false)">一键写 RAM</button>
-          <button class="btn btn-success" onclick="sendNotch(${n.slot},${n.freq_hz},${n.q},true)">写入并落盘</button>
+      <div class="pkg-item" style="cursor:default">
+        <div><strong class="mono">Notch ${n.slot}: ${n.freq_hz} Hz · Q=${n.q}</strong><div class="sub">谐振突出 +${n.prominence_db} dB</div></div>
+        <div class="row">
+          <button class="btn btn-xs btn-pri" onclick="sendNotch(${n.slot},${n.freq_hz},${n.q},false)">写 RAM</button>
+          <button class="btn btn-xs btn-ok" onclick="sendNotch(${n.slot},${n.freq_hz},${n.q},true)">写并落盘</button>
         </div>
       </div>
     `).join("");
@@ -1256,75 +1930,69 @@ function renderBode(res) {
   }
 }
 
-// ── FreezeFrame & OTA ──
 $("btnReadFreeze").onclick = async () => {
   try {
     const r = await api("/api/freeze-frame");
     if (!r.available || !r.freeze_frame) {
-      $("freezeBox").innerHTML = `<span class="pill ok">当前无故障冻结帧记录（设备运行干净）</span>`;
+      $("freezeBox").innerHTML = `<span class="pill ok">当前无故障冻结帧记录</span>`;
       return;
     }
     const f = r.freeze_frame;
     const rows = [
       ["首因故障位", f.first_fault_bit], ["总故障掩码", f.fault_mask],
-      ["触发时间戳", `${f.timestamp_ms} ms`], ["状态 / 模式", `${f.state} / ${f.mode}`],
-      ["母线电压 / 电流", `${f.vbus_v} V / ${f.ibus_a} A`], ["三相电流 ABC", `${f.ia_a} / ${f.ib_a} / ${f.ic_a} A`],
+      ["触发时间", `${f.timestamp_ms} ms`], ["状态 / 模式", `${f.state} / ${f.mode}`],
+      ["母线 V / I", `${f.vbus_v} V / ${f.ibus_a} A`], ["三相电流", `${f.ia_a} / ${f.ib_a} / ${f.ic_a} A`],
       ["Id / Iq", `${f.id_a} / ${f.iq_a} A`], ["Vd / Vq", `${f.vd_v} / ${f.vq_v} V`],
-      ["MOS / 电机温度", `${f.mosfet_temp_c} °C / ${f.motor_temp_c} °C`], ["关节角 / 速度", `${f.joint_pos_rad} rad / ${f.joint_vel_rad_s} rad/s`],
-      ["电角度 / 健康位", `${f.elec_angle_deg}° / ${f.sensor_health}`], ["帧校验 CRC32", f.crc32],
+      ["MOS / 电机温", `${f.mosfet_temp_c} / ${f.motor_temp_c} °C`], ["关节位置/速度", `${f.joint_pos_rad} rad / ${f.joint_vel_rad_s}`],
+      ["电角度 / 健康", `${f.elec_angle_deg}° / ${f.sensor_health}`], ["校验 CRC32", f.crc32],
     ];
-    $("freezeBox").innerHTML = `<div class="res-grid">${rows.map(([k, v]) =>
+    $("freezeBox").innerHTML = `<div class="grid-2">${rows.map(([k, v]) =>
       `<div class="res-card"><div class="sub">${k}</div><div class="mono" style="font-weight:700;margin-top:2px">${v}</div></div>`
     ).join("")}</div>`;
-    toast("已解码 64B 故障黑匣子帧", "ok");
+    toast("已解码 64B 黑匣子", "ok");
   } catch (err) { toast(err.message, "err"); }
 };
 
 function renderOtaPackages(pkgs) {
   const box = $("otaPkgList");
   if (!pkgs || !pkgs.length) {
-    box.innerHTML = `<div class="sub" style="margin-bottom:8px">未在 outputs/ 下发现 ota_pkg 目录，可手动输入路径。</div>`;
+    box.innerHTML = `<div class="sub">未在 outputs/ 下发现 ota_pkg，可手动填写路径。</div>`;
     return;
   }
-  const cur = $("otaDir").value;
-  if (!cur) $("otaDir").value = pkgs[0].dir;
+  if (!$("otaDir").value) $("otaDir").value = pkgs[0].dir;
   box.innerHTML = pkgs.map(p => `
-    <div class="ota-pkg ${$("otaDir").value === p.dir ? "selected" : ""}" data-dir="${p.dir}">
+    <div class="pkg-item ${$("otaDir").value === p.dir ? "selected" : ""}" data-dir="${p.dir}">
       <div>
         <strong class="mono">${p.label}</strong>
-        <div class="sub">目标: ${p.target || "--"} · 体积: ${p.image_bytes} B · CRC32: <span class="mono">${p.image_crc32}</span></div>
+        <div class="sub">${p.target || "--"} · ${p.image_bytes} B · <span class="mono">${p.image_crc32}</span></div>
       </div>
-      <span class="pill info">${p.version || "v5"}</span>
+      <span class="pill info mono">${p.version || "v5"}</span>
     </div>
   `).join("");
-  box.querySelectorAll(".ota-pkg").forEach(el => {
+  box.querySelectorAll(".pkg-item").forEach(el => {
     el.onclick = () => {
       $("otaDir").value = el.dataset.dir;
-      box.querySelectorAll(".ota-pkg").forEach(x => x.classList.toggle("selected", x === el));
+      box.querySelectorAll(".pkg-item").forEach(x => x.classList.toggle("selected", x === el));
     };
   });
 }
 
 $("btnRunOta").onclick = async () => {
   const dir = $("otaDir").value.trim();
-  if (!dir) return toast("请先选择或填写 OTA 升级包目录", "warn");
-  try {
-    S.bannerHidden = false;
-    await api("/api/ota/run", { method: "POST", body: { package_dir: dir } });
-    toast("已启动 CAN-FD OTA 固件升级", "warn");
-  } catch (err) { toast(err.message, "err"); }
+  if (!dir) return toast("请先选择 OTA 升级包目录", "warn");
+  try { S.jobHidden = false; await api("/api/ota/run", { method: "POST", body: { package_dir: dir } }); }
+  catch (err) { toast(err.message, "err"); }
 };
 
-// ── Generic SVG Plotters (zero external dependencies) ──
-function plotMultiSvg(svgId, rows, xKey, series, xUnit) {
-  const svg = $(svgId);
-  if (!rows.length) { svg.innerHTML = ""; return; }
-  const W = 700, H = 250, m = { l: 48, r: 16, t: 22, b: 26 };
-  const xs = rows.map(r => Number(r[xKey]));
-  const xmin = xs[0], xmax = Math.max(xs[xs.length - 1], xmin + 1e-6);
-  const allY = [];
-  series.forEach(s => rows.forEach(r => { if (r[s.key] !== undefined) allY.push(Number(r[s.key])); }));
-  let ymin = Math.min(...allY), ymax = Math.max(...allY);
+// ═══════════════════════ SVG PLOT HELPERS ═══════════════════════
+function plotMultiSvg(id, rows, xKey, series, xUnit) {
+  const svg = $(id);
+  if (!rows.length) return (svg.innerHTML = "");
+  const W = 700, H = 235, m = { l: 48, r: 16, t: 22, b: 28 };
+  const xs = rows.map(r => Number(r[xKey])), xmin = xs[0], xmax = Math.max(xs[xs.length - 1], xmin + 1e-6);
+  const ys = [];
+  series.forEach(s => rows.forEach(r => { if (r[s.key] !== undefined) ys.push(Number(r[s.key])); }));
+  let ymin = Math.min(...ys), ymax = Math.max(...ys);
   if (Math.abs(ymax - ymin) < 0.05) { ymin -= 0.5; ymax += 0.5; }
   const pad = (ymax - ymin) * 0.12; ymin -= pad; ymax += pad;
   const tx = x => m.l + ((x - xmin) / (xmax - xmin)) * (W - m.l - m.r);
@@ -1332,144 +2000,174 @@ function plotMultiSvg(svgId, rows, xKey, series, xUnit) {
   let out = "";
   for (let i = 0; i <= 4; i++) {
     const yv = ymin + ((ymax - ymin) * i) / 4, yp = ty(yv);
-    out += `<line x1="${m.l}" y1="${yp}" x2="${W - m.r}" y2="${yp}" stroke="#162238"/>`;
-    out += `<text x="4" y="${yp + 4}" fill="#8fa3c4" font-size="10.5">${yv.toFixed(2)}</text>`;
+    out += `<line x1="${m.l}" y1="${yp}" x2="${W - m.r}" y2="${yp}" stroke="#151e2e"/>`;
+    out += `<text x="4" y="${yp + 3.5}" fill="#7f8ea8" font-size="10.5">${yv.toFixed(2)}</text>`;
   }
   let lx = m.l;
   for (const s of series) {
-    const pts = rows.map(r => `${tx(r[xKey]).toFixed(1)},${ty(r[s.key]).toFixed(1)}`).join(" ");
-    out += `<polyline fill="none" stroke="${s.color}" stroke-width="1.9" points="${pts}"/>`;
-    out += `<text x="${lx}" y="14" fill="${s.color}" font-size="11">${s.label}</text>`;
-    lx += 70;
+    out += `<polyline fill="none" stroke="${s.color}" stroke-width="1.9" points="${rows.map(r => `${tx(r[xKey]).toFixed(1)},${ty(r[s.key]).toFixed(1)}`).join(" ")}"/>`;
+    out += `<text x="${lx}" y="14" fill="${s.color}" font-size="10.5">${s.label}</text>`;
+    lx += 68;
   }
-  out += `<text x="${m.l}" y="${H - 7}" fill="#8fa3c4" font-size="10.5">${xmin.toFixed(1)} ${xUnit}</text>`;
-  out += `<text x="${W - m.r}" y="${H - 7}" fill="#8fa3c4" font-size="10.5" text-anchor="end">${xmax.toFixed(1)} ${xUnit}</text>`;
+  out += `<text x="${m.l}" y="${H - 8}" fill="#7f8ea8" font-size="10.5">${xmin.toFixed(1)} ${xUnit}</text>`;
+  out += `<text x="${W - m.r}" y="${H - 8}" fill="#7f8ea8" font-size="10.5" text-anchor="end">${xmax.toFixed(1)} ${xUnit}</text>`;
   svg.innerHTML = out;
 }
 
-function plotSingleBarSvg(svgId, rows, xKey, yKey, color, xUnit) {
-  const svg = $(svgId);
-  if (!rows.length) { svg.innerHTML = ""; return; }
-  const W = 700, H = 250, m = { l: 48, r: 16, t: 18, b: 26 };
-  const xmax = Math.max(...rows.map(r => r[xKey]), 1);
-  const ymax = Math.max(...rows.map(r => r[yKey]), 1e-4) * 1.15;
-  const tx = x => m.l + (x / xmax) * (W - m.l - m.r);
-  const ty = y => H - m.b - (y / ymax) * (H - m.t - m.b);
+function plotSingleSvg(id, rows, xKey, yKey, color, xUnit) {
+  const svg = $(id);
+  if (!rows.length) return (svg.innerHTML = "");
+  const W = 700, H = 235, m = { l: 48, r: 16, t: 18, b: 28 };
+  const xmax = Math.max(...rows.map(r => r[xKey]), 1), ymax = Math.max(...rows.map(r => r[yKey]), 1e-4) * 1.15;
+  const tx = x => m.l + (x / xmax) * (W - m.l - m.r), ty = y => H - m.b - (y / ymax) * (H - m.t - m.b);
   let out = "";
   for (let i = 0; i <= 4; i++) {
     const yv = (ymax * i) / 4, yp = ty(yv);
-    out += `<line x1="${m.l}" y1="${yp}" x2="${W - m.r}" y2="${yp}" stroke="#162238"/>`;
-    out += `<text x="4" y="${yp + 4}" fill="#8fa3c4" font-size="10.5">${yv.toFixed(3)}</text>`;
+    out += `<line x1="${m.l}" y1="${yp}" x2="${W - m.r}" y2="${yp}" stroke="#151e2e"/>`;
+    out += `<text x="4" y="${yp + 3.5}" fill="#7f8ea8" font-size="10.5">${yv.toFixed(3)}</text>`;
   }
-  const pts = rows.map(r => `${tx(r[xKey]).toFixed(1)},${ty(r[yKey]).toFixed(1)}`).join(" ");
-  out += `<polyline fill="none" stroke="${color}" stroke-width="1.8" points="${pts}"/>`;
-  out += `<text x="${m.l}" y="${H - 7}" fill="#8fa3c4" font-size="10.5">0 ${xUnit}</text>`;
-  out += `<text x="${W - m.r}" y="${H - 7}" fill="#8fa3c4" font-size="10.5" text-anchor="end">${xmax.toFixed(0)} ${xUnit}</text>`;
+  out += `<polyline fill="none" stroke="${color}" stroke-width="1.8" points="${rows.map(r => `${tx(r[xKey]).toFixed(1)},${ty(r[yKey]).toFixed(1)}`).join(" ")}"/>`;
+  out += `<text x="${m.l}" y="${H - 8}" fill="#7f8ea8" font-size="10.5">0 ${xUnit}</text>`;
+  out += `<text x="${W - m.r}" y="${H - 8}" fill="#7f8ea8" font-size="10.5" text-anchor="end">${xmax.toFixed(0)} ${xUnit}</text>`;
   svg.innerHTML = out;
 }
 
-function plotBodeSvg(svgId, pts, key, color, refY, refLabel, notches) {
-  const svg = $(svgId);
-  if (!pts.length) { svg.innerHTML = ""; return; }
-  const W = 700, H = 250, m = { l: 48, r: 18, t: 16, b: 34 };
+function plotBodeSvg(id, pts, key, color, refY, refLbl, notches) {
+  const svg = $(id);
+  if (!pts.length) return (svg.innerHTML = "");
+  const W = 700, H = 235, m = { l: 48, r: 18, t: 16, b: 32 };
   const fmin = Math.log10(Math.max(pts[0].freq_hz, 0.1));
   const fmax = Math.log10(Math.max(pts[pts.length - 1].freq_hz, pts[0].freq_hz * 1.2));
-  let ymin = Math.min(...pts.map(p => p[key]), refY);
-  let ymax = Math.max(...pts.map(p => p[key]), refY);
+  let ymin = Math.min(...pts.map(p => p[key]), refY), ymax = Math.max(...pts.map(p => p[key]), refY);
   const pad = Math.max((ymax - ymin) * 0.15, 2.0); ymin -= pad; ymax += pad;
   const tx = f => m.l + ((Math.log10(f) - fmin) / Math.max(fmax - fmin, 1e-6)) * (W - m.l - m.r);
   const ty = y => H - m.b - ((y - ymin) / Math.max(ymax - ymin, 1e-6)) * (H - m.t - m.b);
   let out = "";
   for (let i = 0; i <= 4; i++) {
     const yv = ymin + ((ymax - ymin) * i) / 4, yp = ty(yv);
-    out += `<line x1="${m.l}" y1="${yp}" x2="${W - m.r}" y2="${yp}" stroke="#162238"/>`;
-    out += `<text x="4" y="${yp + 4}" fill="#8fa3c4" font-size="10.5">${yv.toFixed(1)}</text>`;
+    out += `<line x1="${m.l}" y1="${yp}" x2="${W - m.r}" y2="${yp}" stroke="#151e2e"/>`;
+    out += `<text x="4" y="${yp + 3.5}" fill="#7f8ea8" font-size="10.5">${yv.toFixed(1)}</text>`;
   }
   const yr = ty(refY);
   out += `<line x1="${m.l}" y1="${yr}" x2="${W - m.r}" y2="${yr}" stroke="#fb7185" stroke-dasharray="5 4"/>`;
-  out += `<text x="${W - m.r - 4}" y="${yr - 4}" fill="#fb7185" font-size="10.5" text-anchor="end">${refLabel}</text>`;
+  out += `<text x="${W - m.r - 4}" y="${yr - 4}" fill="#fb7185" font-size="10.5" text-anchor="end">${refLbl}</text>`;
   for (const nt of notches || []) {
     if (nt.freq_hz >= pts[0].freq_hz * 0.9 && nt.freq_hz <= pts[pts.length - 1].freq_hz * 1.1) {
       const xn = tx(nt.freq_hz);
-      out += `<line x1="${xn}" y1="${m.t}" x2="${xn}" y2="${H - m.b}" stroke="#fbbf24" stroke-dasharray="4 3"/>`;
-      out += `<text x="${xn + 4}" y="${m.t + 12}" fill="#fbbf24" font-size="10.5">Notch ${nt.freq_hz}Hz</text>`;
+      out += `<line x1="${xn}" y1="${m.t}" x2="${xn}" y2="${H - m.b}" stroke="#f59e0b" stroke-dasharray="4 3"/>`;
+      out += `<text x="${xn + 4}" y="${m.t + 12}" fill="#f59e0b" font-size="10.5">Notch ${nt.freq_hz}Hz</text>`;
     }
   }
-  const poly = pts.map(p => `${tx(p.freq_hz).toFixed(1)},${ty(p[key]).toFixed(1)}`).join(" ");
-  out += `<polyline fill="none" stroke="${color}" stroke-width="2.2" points="${poly}"/>`;
-  for (const p of pts) out += `<circle cx="${tx(p.freq_hz).toFixed(1)}" cy="${ty(p[key]).toFixed(1)}" r="2.8" fill="${color}"/>`;
+  out += `<polyline fill="none" stroke="${color}" stroke-width="2.1" points="${pts.map(p => `${tx(p.freq_hz).toFixed(1)},${ty(p[key]).toFixed(1)}`).join(" ")}"/>`;
+  for (const p of pts) out += `<circle cx="${tx(p.freq_hz).toFixed(1)}" cy="${ty(p[key]).toFixed(1)}" r="2.6" fill="${color}"/>`;
   for (const fv of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000]) {
     if (fv >= pts[0].freq_hz * 0.95 && fv <= pts[pts.length - 1].freq_hz * 1.05) {
-      out += `<text x="${tx(fv)}" y="${H - 12}" fill="#8fa3c4" font-size="10.5" text-anchor="middle">${fv}Hz</text>`;
+      out += `<text x="${tx(fv)}" y="${H - 10}" fill="#7f8ea8" font-size="10.5" text-anchor="middle">${fv}Hz</text>`;
     }
   }
   svg.innerHTML = out;
 }
 
-// ── Job Results Renderer ──
-$("btnHideBanner").onclick = () => { S.bannerHidden = true; $("jobBanner").classList.remove("show"); };
+// ═══════════════════════ JOB & CONSOLE & COMPASS UPDATERS ═══════════════════════
+$("btnHideJob").onclick = () => { S.jobHidden = true; $("jobStrip").classList.remove("show"); };
+$("btnClearConsole").onclick = () => { $("consoleList").innerHTML = ""; $("logCount").textContent = "(0)"; };
 
 function renderJob(job) {
   if (!job || !job.kind) return;
-  const banner = $("jobBanner");
-  if (!S.bannerHidden || job.running) banner.classList.add("show");
-  banner.classList.toggle("error", Boolean(job.error));
-  banner.classList.toggle("done", !job.running && !job.error && Boolean(job.finished_at));
-  $("jobTitle").textContent = `任务 [${job.kind}] · ${job.running ? "运行中" : (job.error ? "异常中止" : "已完成")}`;
+  const strip = $("jobStrip");
+  if (!S.jobHidden || job.running) strip.classList.add("show");
+  strip.classList.toggle("error", Boolean(job.error));
+  strip.classList.toggle("done", !job.running && !job.error && Boolean(job.finished_at));
+  $("jobTitle").textContent = `[${job.kind}] ${job.running ? "运行中" : (job.error ? "失败" : "完成")}`;
   $("jobStage").textContent = job.stage || "";
   $("jobPct").textContent = `${job.progress_pct ?? 0}%`;
   $("jobBar").style.width = `${job.progress_pct ?? 0}%`;
-  $("jobLogs").textContent = (job.logs || []).join("\n");
-  $("jobLogs").scrollTop = $("jobLogs").scrollHeight;
 
   const key = `${job.kind}:${job.finished_at}:${job.error || "ok"}`;
   if (!job.running && job.finished_at && key !== S.lastJobKey) {
     S.lastJobKey = key;
-    if (job.error) {
-      toast(`任务 ${job.kind} 失败：${job.error}`, "err");
-      return;
-    }
+    if (job.error) { toast(`任务 ${job.kind} 失败：${job.error}`, "err"); return; }
     const r = job.result;
     if (!r) return;
-    if (job.kind === "scope") renderScope(r);
+    if (job.kind === "scope") renderScope20k(r);
     else if (job.kind === "bode") renderBode(r);
     else if (job.kind === "calibrate") {
       $("calibResultBox").innerHTML = (r.steps || []).map(s =>
-        `<div class="ota-pkg" style="cursor:default"><span class="mono">${s.task} (${s.description || ""})</span><span class="pill ${s.passed ? "ok" : "err"}">${s.passed ? "PASS" : "FAIL"} · ${s.elapsed_s}s</span></div>`
+        `<div class="pkg-item" style="cursor:default"><span class="mono">${s.task} (${s.description || ""})</span><span class="pill ${s.passed ? "ok" : "err"}">${s.passed ? "PASS" : "FAIL"} · ${s.elapsed_s}s</span></div>`
       ).join("");
     } else if (job.kind === "verify-cogging") {
-      $("cogResultBox").innerHTML = `<div class="res-grid">
-        <div class="res-card ${r.passed ? "pass" : "fail"}"><div class="sub">综合判定 (${r.cogging_order} 阶 @ ${r.target_freq_hz} Hz)</div><div class="mono" style="font-size:15px;font-weight:700;color:${r.passed ? "var(--emerald)" : "var(--rose)"}">${r.passed ? "PASS" : "FAIL"}</div></div>
-        <div class="res-card"><div class="sub">齿槽主频抑制 / 速度 RMS 降幅</div><div class="mono" style="font-size:15px;font-weight:700">${r.tone_suppression_db} dB / -${r.rms_reduction_pct}%</div></div>
-        <div class="res-card"><div class="sub">补偿关闭 (OFF)</div><div class="mono">RMS ${r.off?.vel_rms_rad_s} · 峰 ${r.off?.tone_amp_rad_s}</div></div>
-        <div class="res-card"><div class="sub">补偿开启 (ON)</div><div class="mono">RMS ${r.on?.vel_rms_rad_s} · 峰 ${r.on?.tone_amp_rad_s}</div></div>
+      $("cogResultBox").innerHTML = `<div class="grid-2">
+        <div class="res-card ${r.passed ? "pass" : "fail"}"><div class="sub">判定 (${r.cogging_order}阶 @ ${r.target_freq_hz}Hz)</div><div class="mono" style="font-size:14px;font-weight:700;color:${r.passed ? "var(--emerald)" : "var(--rose)"}">${r.passed ? "PASS" : "FAIL"}</div></div>
+        <div class="res-card"><div class="sub">主频抑制 / RMS 降幅</div><div class="mono" style="font-size:14px;font-weight:700">${r.tone_suppression_db} dB / -${r.rms_reduction_pct}%</div></div>
       </div>`;
     } else if (job.kind === "verify-motion") {
-      const dob = r.dob_rejection || {};
-      const col = r.dob_collision || {};
+      const dob = r.dob_rejection || {}, col = r.dob_collision || {};
       const cards = [
-        ["1. OTG 位置阶跃", r.otg?.passed, `超调 ${r.otg?.overshoot_pct}% · 稳态误差 ${r.otg?.ss_err_step_rad} rad`],
-        ["2. MIT 阻抗正弦", r.mit?.passed, `正弦 RMS ${r.mit?.sine_rms_err_rad} rad · 锁定 ${r.mit?.stiff_ss_err_rad} rad`],
+        ["1. OTG 位置阶跃", r.otg?.passed, `超调 ${r.otg?.overshoot_pct}% · 稳态 ${r.otg?.ss_err_step_rad} rad`],
+        ["2. MIT 阻抗正弦", r.mit?.passed, `RMS ${r.mit?.sine_rms_err_rad} rad · 锁位 ${r.mit?.stiff_ss_err_rad} rad`],
         ["3. 4 kHz DOB 抗扰", dob.passed, `静差 ${dob.ss_err_off_rad} -> ${dob.ss_err_on_rad} rad (-${dob.error_reduction_pct}%)`],
-        ["4. 无传感器碰撞保护", col.passed, `故障位 ${col.freeze_frame_first_fault || "--"} · ${col.trip_time_ms} ms · ${col.recovered_to_idle ? "已恢复 IDLE" : "未恢复"}`],
+        ["4. 无传感碰撞保护", col.passed, `${col.freeze_frame_first_fault || "--"} · ${col.trip_time_ms}ms · ${col.recovered_to_idle ? "已恢复 IDLE" : "异常"}`],
       ];
-      $("motionResultBox").innerHTML = `<div class="res-grid">${cards.map(([t, ok, d]) =>
+      $("motionResultBox").innerHTML = `<div class="grid-2">${cards.map(([t, ok, d]) =>
         `<div class="res-card ${ok ? "pass" : "fail"}"><div style="display:flex;justify-content:space-between"><strong>${t}</strong><span class="pill ${ok ? "ok" : "err"}">${ok ? "PASS" : "FAIL"}</span></div><div class="sub mono" style="margin-top:4px">${d}</div></div>`
       ).join("")}</div>`;
     } else if (job.kind === "ota") {
       $("otaResultBox").innerHTML = `<div class="res-card ${r.passed ? "pass" : "fail"}">
         <strong>${r.passed ? "OTA 升级验证通过" : "OTA 校验未通过"}</strong>
-        <div class="mono sub" style="margin-top:4px">${r.mock ? `Mock 校验包通过 · ${r.image_bytes} B · CRC32 ${r.crc32}` : `重启后 boot_state=${r.boot_state} · CRC32=${r.after_crc32} · 耗时 ${r.elapsed_s}s`}</div>
+        <div class="sub mono" style="margin-top:3px">${r.mock ? `Mock 校验通过 · ${r.image_bytes} B · ${r.crc32}` : `boot_state=${r.boot_state} · ${r.after_crc32} · ${r.elapsed_s}s`}</div>
       </div>`;
     }
   }
 }
 
-// ── Unified Status / SSE Apply ──
+function updateCompass(s) {
+  if (!s) return;
+  const pos = Number(s.joint_pos_rad || 0);
+  const vel = Number(s.joint_vel_rad_s || 0);
+  const deg = ((pos * 180) / Math.PI) % 360;
+  $("needleGrp").setAttribute("transform", `rotate(${deg.toFixed(1)} 55 55)`);
+  $("gDeg").textContent = `${deg.toFixed(1)}°`;
+  $("gRad").textContent = `${pos.toFixed(2)} rad`;
+
+  // Velocity ring arc (clamped to +-12 rad/s -> +-150 deg)
+  const frac = Math.max(-1, Math.min(1, vel / 12.0));
+  if (Math.abs(frac) > 0.01) {
+    const a1 = -Math.PI / 2, a2 = a1 + frac * Math.PI * 0.85;
+    const r = 39, x1 = 55 + r * Math.cos(a1), y1 = 55 + r * Math.sin(a1);
+    const x2 = 55 + r * Math.cos(a2), y2 = 55 + r * Math.sin(a2);
+    const sweep = frac > 0 ? 1 : 0;
+    $("velArc").setAttribute("d", `M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${r} ${r} 0 0 ${sweep} ${x2.toFixed(1)} ${y2.toFixed(1)}`);
+    $("velArc").setAttribute("stroke", frac > 0 ? "#34d399" : "#f59e0b");
+  } else {
+    $("velArc").setAttribute("d", "");
+  }
+
+  $("gVbus").textContent = fmt(s.vbus_v, 2, "V");
+  $("gVbusBar").style.width = `${Math.min(100, (Number(s.vbus_v || 0) / 48) * 100)}%`;
+  $("gIq").textContent = fmt(s.iq_a, 3, "A");
+  $("gIqBar").style.width = `${Math.min(100, (Math.abs(Number(s.iq_a || 0)) / 12) * 100)}%`;
+  $("gTrq").textContent = fmt(s.torque_est_nm, 3, "N·m");
+  $("gTrqBar").style.width = `${Math.min(100, (Math.abs(Number(s.torque_est_nm || 0)) / 10) * 100)}%`;
+  $("gDob").textContent = fmt(s.dist_effort_est, 3, "N·m");
+}
+
+function renderEvents(events) {
+  if (!Array.isArray(events)) return;
+  $("logCount").textContent = `(${events.length})`;
+  const box = $("consoleList");
+  const atBot = box.scrollHeight - box.scrollTop - box.clientHeight < 28;
+  box.innerHTML = events.map(e =>
+    `<div class="log-row"><span class="log-ts">${e.ts}</span><span class="log-tag log-${e.level}">[${e.tag}]</span><span>${e.msg}</span></div>`
+  ).join("");
+  if (atBot) box.scrollTop = box.scrollHeight;
+}
+
 function applyStatus(st) {
   S.connected = Boolean(st.connected);
   S.mode = st.mode || "disconnected";
   S.armed = Boolean(st.motion_armed);
+  S.activeCtrl = st.active_control || null;
+  S.generator = st.generator || null;
 
   $("btnDisconnect").disabled = !S.connected;
   $("chkArm").checked = S.armed;
@@ -1477,43 +2175,43 @@ function applyStatus(st) {
 
   const s = st.state;
   const fault = s && s.fault_bits && s.fault_bits !== "0x00000000";
-  $("brandDot").className = "brand-dot" + (fault ? " fault" : (S.connected ? " online" : ""));
-  $("connPill").textContent = S.connected ? `${S.mode === "mock" ? "Mock 仿真" : "CAN-FD 实机"} · N${st.identity?.node ?? ""}` : "未连接";
-  $("connPill").className = "pill " + (S.connected ? (S.mode === "mock" ? "info" : "ok") : "");
+  $("connDot").className = "dot" + (fault ? " fault" : (S.connected ? (S.mode === "mock" ? " mock" : " online") : ""));
+  $("connLabel").textContent = S.connected
+    ? `${S.mode === "mock" ? "Mock 仿真" : "CAN-FD"} · N${st.identity?.node ?? ""}`
+    : "未连接 · 点击配置";
 
   $("kState").textContent = s ? s.state_name : "--";
   $("kState").style.color = fault ? "var(--rose)" : (s?.state === 6 ? "var(--emerald)" : "var(--text)");
   $("kVbus").textContent = s ? fmt(s.vbus_v, 2, "V") : "--";
-  $("kIq").textContent = s ? fmt(s.iq_a, 3, "A") : "--";
+  $("kIq").textContent = s ? fmt(s.iq_a, 2, "A") : "--";
   $("kPos").textContent = s ? fmt(s.joint_pos_rad, 3, "rad") : "--";
-  $("kVel").textContent = s ? fmt(s.joint_vel_rad_s, 3, "rad/s") : "--";
-  $("kTrq").textContent = s ? fmt(s.torque_est_nm, 3, "N·m") : "--";
-  $("kDob").textContent = s ? fmt(s.dist_effort_est, 3, "N·m") : "--";
+  $("kVel").textContent = s ? fmt(s.joint_vel_rad_s, 2, "rad/s") : "--";
   $("kFault").textContent = s ? s.fault_bits : "--";
   $("kFault").style.color = fault ? "var(--rose)" : "var(--emerald)";
-  $("kFw").textContent = st.identity ? `${st.identity.app_version} · ${st.identity.image_crc32}` : "--";
+  $("fwChip").textContent = st.identity ? `v${st.identity.app_version} · ${st.identity.image_crc32}` : "--";
 
-  const ctrl = st.active_control;
-  $("ctrlStatusPill").textContent = ctrl ? `持续下发 Mode ${ctrl.mode} = ${ctrl.value}` : "空闲 IDLE";
-  $("ctrlStatusPill").className = "pill " + (ctrl ? "ok" : "");
+  $("ctrlPill").textContent = S.activeCtrl ? `M${S.activeCtrl.mode} = ${S.activeCtrl.value}` : "IDLE";
+  $("ctrlPill").className = "pill " + (S.activeCtrl ? "ok" : "");
+  $("genPill").textContent = S.generator ? `${S.generator.wave.toUpperCase()} ${S.generator.freq_hz}Hz` : "关闭";
+  $("genPill").className = "pill " + (S.generator ? "info" : "");
 
+  updateCompass(s);
   if (st.diag) renderDiag(st.diag);
   if (st.job) renderJob(st.job);
+  if (st.events) renderEvents(st.events);
+  if (st.tasks) renderTasks(st.tasks);
   if (st.discovery) {
     $("dllList").innerHTML = (st.discovery.dlls || []).map(d => `<option value="${d}"></option>`).join("");
     if (!$("cfgDll").value && st.discovery.dlls?.length) $("cfgDll").value = st.discovery.dlls[0];
     renderOtaPackages(st.discovery.ota_packages || []);
   }
-  if (st.tasks) renderTaskButtons(st.tasks);
-
   if (!S.paused && Array.isArray(st.telemetry_tail) && st.telemetry_tail.length) {
     S.telemetry = st.telemetry_tail;
-    drawLiveChart();
+    redrawScopes();
   }
 }
 
-function downloadJson(obj, filename) {
-  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+function downloadBlob(blob, filename) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = filename;
@@ -1524,26 +2222,20 @@ function downloadJson(obj, filename) {
 function startSse() {
   if (S.es) S.es.close();
   const es = new EventSource("/api/stream");
-  es.onmessage = ev => {
-    try { applyStatus(JSON.parse(ev.data)); } catch (_) {}
-  };
-  es.onerror = () => {
-    es.close();
-    setTimeout(startSse, 1500);
-  };
+  es.onmessage = ev => { try { applyStatus(JSON.parse(ev.data)); } catch (_) {} };
+  es.onerror = () => { es.close(); setTimeout(startSse, 1500); };
   S.es = es;
 }
 
-window.addEventListener("resize", drawLiveChart);
+renderQuickSteps();
+window.addEventListener("resize", redrawScopes);
 (async () => {
   try {
     const st = await api("/api/status");
     if (st.connected && st.connection) {
       $("cfgMode").value = st.connection.mode || "mock";
       if (st.connection.channel !== undefined) $("cfgChannel").value = String(st.connection.channel);
-      if (st.connection.arb_bps && st.connection.data_bps) {
-        $("cfgBaud").value = `${st.connection.arb_bps},${st.connection.data_bps}`;
-      }
+      if (st.connection.arb_bps && st.connection.data_bps) $("cfgBaud").value = `${st.connection.arb_bps},${st.connection.data_bps}`;
       if (st.connection.node) $("cfgNode").value = String(st.connection.node);
       if (st.connection.gear_ratio) $("cfgGear").value = String(st.connection.gear_ratio);
       if (st.connection.dll) $("cfgDll").value = st.connection.dll;

@@ -69,7 +69,7 @@ static FOC_COLD bool solve_observer_geom(FocKernelState *foc,
     float r_sq = a + d;
     float det = a * d - b * b;
     float c_sq = cx * cx + cy * cy;
-    float max_c_ratio_sq = foc->observer_bias_freeze ? 0.16f : 0.85f;
+    float max_c_ratio_sq = (foc->observer_geom_mode != 0U) ? 0.16f : 0.85f;
     if (!(r_sq >= 0.25f && r_sq <= 2.50f && c_sq < max_c_ratio_sq * r_sq && det > 0.0f))
     {
         return false;
@@ -99,7 +99,7 @@ static FOC_COLD bool solve_observer_geom(FocKernelState *foc,
 
     /* 非冻结态下按观测器物理松弛时间常数 τ=1/(γψ²) 温和更新直流偏置 b_hat，
      * 并在更新后等待 2.5τ 令磁链圆完成物理归心，彻底杜绝跨块积分超调。 */
-    if (!foc->observer_bias_freeze && g->center_norm > 0.012f)
+    if (foc->observer_geom_mode == 0U && g->center_norm > 0.012f)
     {
         float k_fb = 2.0f * r_sq - 1.0f + c_sq;
         if (k_fb > 0.1f)
@@ -223,7 +223,7 @@ FOC_COLD void DriveFoc_StepObserver(FocKernelState *foc,
     float px = eta_a * inv_flux;
     float py = eta_b * inv_flux;
     bool geom_updated = false;
-    if (fabsf(foc->observer_elec_vel_rad_s) < 60.0f)
+    if (foc->observer_geom_mode >= 2U || fabsf(foc->observer_elec_vel_rad_s) < 60.0f)
     {
         reset_geom_accum(g, foc->observer_elec_turns);
     }
@@ -245,7 +245,18 @@ FOC_COLD void DriveFoc_StepObserver(FocKernelState *foc,
         if (g->sample_cnt > 0U)
         {
             int32_t cyc = foc->observer_elec_turns - g->start_turns;
-            if ((cyc >= FLUX_GEOM_BLOCK_CYCLES || cyc <= -FLUX_GEOM_BLOCK_CYCLES) &&
+            int32_t blk_cyc = FLUX_GEOM_BLOCK_CYCLES;
+            if (foc->observer_geom_mode == 1U)
+            {
+                /* 冻结偏置精锁阶段按整数机械圈 (≥2 圈且 ≥16 电周期) 积分，使机械低阶与齿槽严格正交归零 */
+                int32_t pp = (cfg->electrical.pole_pairs > 0U) ? (int32_t)cfg->electrical.pole_pairs : 1;
+                blk_cyc = 2 * pp;
+                while (blk_cyc < 16)
+                {
+                    blk_cyc += pp;
+                }
+            }
+            if ((cyc >= blk_cyc || cyc <= -blk_cyc) &&
                 g->sample_cnt >= FLUX_GEOM_MIN_SAMPLES)
             {
                 geom_updated = solve_observer_geom(foc, gamma, flux, dt_s);

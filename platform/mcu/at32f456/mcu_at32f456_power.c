@@ -141,8 +141,10 @@ static AT32_COLD void pwm_init(uint32_t freq_hz, uint16_t deadtime_ns)
     tmr_brkdt_config(TMR1, &brkdt);
     tmr_output_enable(TMR1, FALSE);
 
-    /* CH1 专供内部 ADC 触发，无外部引脚输出；450 ticks (2.5 us) 严格关于波峰居中对齐 5 us 三相 4x 采样窗 */
-    uint32_t trig_cmp = (period > 500U) ? (period - 450U) : (period / 2U);
+    /* CH1 专供内部 ADC1+ADC2 同源并行触发，无外部引脚输出：
+     * 双 ADC 并行将三相 4x 采样总窗由 5.00 us 压至 3.33 us（Ia+Ib 0..1.67 us 同步，Ic 1.67..3.33 us），
+     * 故取 300 ticks (1.67 us) 使三相窗严格关于 PWM 波峰居中，下桥采样上限提至 92.6%。 */
+    uint32_t trig_cmp = (period > 350U) ? (period - 300U) : (period / 2U);
     tmr_output_config_type trig;
     tmr_output_default_para_init(&trig);
     trig.oc_mode = TMR_OUTPUT_CONTROL_PWM_MODE_B;
@@ -225,29 +227,35 @@ static AT32_COLD void adc_init(void)
     adc_resolution_set(ADC1, ADC_RESOLUTION_12B);
     adc_resolution_set(ADC2, ADC_RESOLUTION_12B);
 
-    /* ADC1 抢占序列：PA0/1/2 相电流 + PA3 母线电压，4x 硬件累加不右移 (0..16380) */
-    adc_preempt_channel_length_set(ADC1, 4U);
+    /* ADC1 + ADC2 同源 TMR1_TRGOUT 硬件并行抢占采样（均开 4x 硬件累加不右移 0..16380）：
+     * - t = 0.00..1.67 us：ADC1 采 PA0(Ia) 与 ADC2 采 PA1(Ib) 严格同拍并行（0.00 us 相间时刻差）；
+     * - t = 1.67..3.33 us：ADC1 采 PA2(Ic)，同时 ADC2 采 PA4(Ibus)；三相电流总窗缩减 33.3%；
+     * - t = 3.33..4.33 us：ADC1 完成 PA3(Vbus)；ADC2 继续采 PA5/PA6 4x 降噪线性霍尔至 6.27 us 并触发中断。 */
+    adc_preempt_channel_length_set(ADC1, 3U);
     adc_preempt_channel_set(ADC1, ADC_CHANNEL_0, 1U, ADC_SAMPLETIME_12_5);
-    adc_preempt_channel_set(ADC1, ADC_CHANNEL_1, 2U, ADC_SAMPLETIME_12_5);
-    adc_preempt_channel_set(ADC1, ADC_CHANNEL_2, 3U, ADC_SAMPLETIME_12_5);
-    adc_preempt_channel_set(ADC1, ADC_CHANNEL_3, 4U, ADC_SAMPLETIME_2_5);
+    adc_preempt_channel_set(ADC1, ADC_CHANNEL_2, 2U, ADC_SAMPLETIME_12_5);
+    adc_preempt_channel_set(ADC1, ADC_CHANNEL_3, 3U, ADC_SAMPLETIME_2_5);
     adc_oversample_ratio_shift_set(ADC1, ADC_OVERSAMPLE_RATIO_4, ADC_OVERSAMPLE_SHIFT_0);
+    adc_ordinary_oversample_enable(ADC1, FALSE);
     adc_preempt_oversample_enable(ADC1, TRUE);
     adc_preempt_conversion_trigger_set(
         ADC1, ADC_PREEMPT_TRIG_TMR1TRGOUT, ADC_PREEMPT_TRIG_EDGE_NONE);
     adc_convert_fail_auto_abort_enable(ADC1, TRUE);
 
-    /* ADC2 抢占序列：PA4 母线电流 + PA5/PA6 线性霍尔 SIN/COS（单次 12-bit） */
-    adc_preempt_channel_length_set(ADC2, 3U);
-    adc_preempt_channel_set(ADC2, ADC_CHANNEL_4, 1U, ADC_SAMPLETIME_47_5);
-    adc_preempt_channel_set(ADC2, ADC_CHANNEL_5, 2U, ADC_SAMPLETIME_47_5);
-    adc_preempt_channel_set(ADC2, ADC_CHANNEL_6, 3U, ADC_SAMPLETIME_47_5);
-    adc_preempt_oversample_enable(ADC2, FALSE);
+    /* ADC2 抢占序列：PA1(Ib) + PA4(Ibus) + PA5/PA6(线性霍尔 SIN/COS)，普通通道 PA7(NTC) 保持单次 12-bit */
+    adc_preempt_channel_length_set(ADC2, 4U);
+    adc_preempt_channel_set(ADC2, ADC_CHANNEL_1, 1U, ADC_SAMPLETIME_12_5);
+    adc_preempt_channel_set(ADC2, ADC_CHANNEL_4, 2U, ADC_SAMPLETIME_6_5);
+    adc_preempt_channel_set(ADC2, ADC_CHANNEL_5, 3U, ADC_SAMPLETIME_12_5);
+    adc_preempt_channel_set(ADC2, ADC_CHANNEL_6, 4U, ADC_SAMPLETIME_12_5);
+    adc_oversample_ratio_shift_set(ADC2, ADC_OVERSAMPLE_RATIO_4, ADC_OVERSAMPLE_SHIFT_0);
+    adc_ordinary_oversample_enable(ADC2, FALSE);
+    adc_preempt_oversample_enable(ADC2, TRUE);
     adc_preempt_conversion_trigger_set(
         ADC2, ADC_PREEMPT_TRIG_TMR1TRGOUT, ADC_PREEMPT_TRIG_EDGE_NONE);
     adc_convert_fail_auto_abort_enable(ADC2, TRUE);
 
-    /* ADC2 普通序列：PA7 电机绕组 NTC，由 TMR6 2 kHz 触发 */
+    /* ADC2 普通序列：PA7 电机绕组 NTC，由 TMR6 2 kHz 触发（oosen=0 保持 12-bit 兼容） */
     adc_ordinary_channel_set(ADC2, ADC_CHANNEL_7, 1U, ADC_SAMPLETIME_640_5);
     adc_ordinary_conversion_trigger_set(
         ADC2, ADC_ORDINARY_TRIG_TMR6TRGOUT, ADC_ORDINARY_TRIG_EDGE_NONE);
@@ -255,7 +263,8 @@ static AT32_COLD void adc_init(void)
     adc_calibrate(ADC1);
     adc_calibrate(ADC2);
 
-    adc_interrupt_enable(ADC1, ADC_PCCE_INT, TRUE);
+    /* ADC2 (6.27 us) 严格晚于 ADC1 (4.33 us) 完成，由 ADC2 PCCE 统一触发 20 kHz 快环 ISR 杜绝半拍竞态 */
+    adc_interrupt_enable(ADC2, ADC_PCCE_INT, TRUE);
     NVIC_SetPriority(ADC1_2_IRQn, AT32_IRQ_PRIO_ADC);
     NVIC_EnableIRQ(ADC1_2_IRQn);
 }
@@ -464,7 +473,7 @@ AT32_COLD PlatformStatus Mcu_PwmConfigure(uint8_t axis, uint32_t freq_hz, uint16
     uint32_t period = AT32_CORE_HZ / (2U * freq_hz);
     s_pwm_period_f = (float)period;
     TMR1->pr = period;
-    TMR1->c1dt = (period > 500U) ? (period - 450U) : (period / 2U);
+    TMR1->c1dt = (period > 350U) ? (period - 300U) : (period / 2U);
     TMR1->c2dt = period / 2U;
     TMR1->c3dt = period / 2U;
     TMR1->c4dt = period / 2U;
@@ -564,14 +573,15 @@ PLAT_FAST_FUNC void Mcu_AdcReadFast(uint8_t axis, uint16_t raw_out[MCU_ADC_CH_CO
 {
     (void)axis;
     raw_out[MCU_ADC_IA] = (uint16_t)ADC1->pdt1;
-    raw_out[MCU_ADC_IB] = (uint16_t)ADC1->pdt2;
-    raw_out[MCU_ADC_IC] = (uint16_t)ADC1->pdt3;
-    raw_out[MCU_ADC_VBUS] = (uint16_t)ADC1->pdt4;
-    raw_out[MCU_ADC_IBUS] = (uint16_t)ADC2->pdt1;
+    raw_out[MCU_ADC_IB] = (uint16_t)ADC2->pdt1;
+    raw_out[MCU_ADC_IC] = (uint16_t)ADC1->pdt2;
+    raw_out[MCU_ADC_VBUS] = (uint16_t)ADC1->pdt3;
+    /* IBUS 与输出轴线性霍尔 SIN/COS 经 4x 硬件过采样四舍五入归回 12-bit，兼顾 -3 dB 降噪与出厂标定零偏移 */
+    raw_out[MCU_ADC_IBUS] = (uint16_t)((ADC2->pdt2 + 2U) >> 2U);
     raw_out[MCU_ADC_TEMP_MOSFET] = 0U;
     raw_out[MCU_ADC_TEMP_MOTOR] = s_motor_ntc_raw;
-    raw_out[MCU_ADC_AUX_SIN] = (uint16_t)ADC2->pdt2;
-    raw_out[MCU_ADC_AUX_COS] = (uint16_t)ADC2->pdt3;
+    raw_out[MCU_ADC_AUX_SIN] = (uint16_t)((ADC2->pdt3 + 2U) >> 2U);
+    raw_out[MCU_ADC_AUX_COS] = (uint16_t)((ADC2->pdt4 + 2U) >> 2U);
 }
 
 uint16_t Mcu_AdcReadSlow(uint8_t axis, McuAdcChannel channel)
@@ -734,13 +744,13 @@ void Mcu_StatusLedSet(uint8_t pattern_code)
 
 PLAT_FAST_FUNC bool McuAt32_AdcCompleteFast(void)
 {
-    if ((ADC1->sts & ADC_PCCE_FLAG) == 0U)
+    if ((ADC2->sts & ADC_PCCE_FLAG) == 0U)
     {
         return false;
     }
-    if ((ADC2->sts & ADC_PCCE_FLAG) == 0U)
+    if ((ADC1->sts & ADC_PCCE_FLAG) == 0U)
     {
-        ADC1->sts = ~ADC_PCCE_FLAG;
+        ADC2->sts = ~ADC_PCCE_FLAG;
         return false;
     }
     ADC1->sts = ~ADC_PCCE_FLAG;

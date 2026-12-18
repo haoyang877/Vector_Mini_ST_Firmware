@@ -43,7 +43,7 @@ flowchart TD
 | 层级 / 目录 | 核心模块与职责 | 严禁拥有的职责 |
 | --- | --- | --- |
 | **Layer 0** `platform/base/` | `platform_types.h`（统一 `PLAT_FAST_FUNC`/`PLAT_COLD_FUNC`/`PLAT_MINSIZE_FUNC` 段属性）、`critical_section.h`、`math_fast.{h,c}`（定周期 `Atan2`/`SinCosQ15`/`Crc32`/`SatI16/U16`）、`byte_codec.h`（强制内联零开销小端读写游标） | 任何上层业务、MCU 寄存器或产品配置依赖 |
-| **Layer 1** `platform/mcu/` | 芯片级 HAL 按职责对称三拆（`at32f456` 与 `stm32g431` 均分为 `mcu_<chip>_power.c` 功率/定时/ADC/SPI 热路径，含波峰对称居中采样窗、STM32G431 4x 14-bit 完整精度过采样与 `UDIS`/`ovfen` 原子预装载四舍五入三相 PWM 更新；`mcu_<chip>_can.c` CAN-FD 驱动；`mcu_<chip>_flash.c` Flash/复位/UID/邮箱冷路径） | 物理单位换算、控制算法与业务状态 |
+| **Layer 1** `platform/mcu/` | 芯片级 HAL 按职责对称三拆（`at32f456` 与 `stm32g431` 均分为 `mcu_<chip>_power.c` 功率/定时/ADC/SPI 热路径，含波峰对称居中采样窗、AT32F456 `ADC1+ADC2` 同源并行抢占 4x 过采样（`Ia/Ib` 零时刻差 + 三相窗 `3.33 µs` + 输出霍尔 4x 降噪）、STM32G431 `ADC2` 4x 14-bit 完整精度过采样与 `UDIS`/`ovfen` 原子预装载四舍五入三相 PWM 更新；`mcu_<chip>_can.c` CAN-FD 驱动；`mcu_<chip>_flash.c` Flash/复位/UID/邮箱冷路径） | 物理单位换算、控制算法与业务状态 |
 | **Layer 1** `platform/boards/` | 功率板物理硬顶（电流/电压/温度红线）、采样换算（含三下桥高占空比抛弃相踩轨排除 + 零取模 KCL 精确重构）、零偏采集与热保护映射（`yg_esc_v1`、`mini_g431_v1`） | 控制律、状态机、协议与 MCU 寄存器细节 |
 | **Layer 2** `platform/motors/` | 电机电磁本体（极对数、Rs/Ld/Lq、磁链、反电势常数与自动整定电流环 PI） | 减速机/负载参数与功率板硬件细节 |
 | **Layer 2** `platform/sensors/` | 多传感原始适配与统一融合（SPI 绝对编、ABZ+Z、120° 开关霍尔、线性霍尔、磁链观测器、双编多圈、XIP 三表插值） | 功率输出、协议解包与 Flash 擦写 |
@@ -63,9 +63,9 @@ flowchart TD
   3. **前台 `SERVICE`（主循环，CAN/SysTick 优先级 3）**：运行 `Axis_ServicePoll`（关波后标定拟合与 Flash Page A/B 落盘、OTA 邮箱交接）、`Protocol_Poll`（含软件 TX 队列防 AT32 单 PTB 丢包）与 CAN Bus-Off 恢复。
 - **双芯片公共构建引擎**：[armclang_build.py](../../tools/armclang_build.py) 统一封装 Keil AC6 编译、链接、`.map/.htm` 解析与官方 Loader OTA 离线打包校验，[build_at32f456.py](../../tools/build_at32f456.py) 与 [build_stm32g431.py](../../tools/build_stm32g431.py) 仅为 ~90 行声明式目标配置。7 个热路径文件（仅含 `mcu_*_power`、`board_*`、`math_fast`、`sensor_fusion`、`drive_foc`、`motion_ctrl`、`axis_runtime`）按 `-O2/-Os -flto` 编译并放进 `ER_FAST`/`ER_CCM`，其余冷服务、CAN/Flash 驱动、标定与兼容模块严格 `-Oz` 非 LTO 编译以压缩 ROM 并保持静态最大栈深精确可审计。
 - **AT32F456 `yg_robot_v1_at32` 实测预算（`v2.0.2 / 0x00020002`，预算声明于 [product.yaml](../../products/yg_robot_v1_at32/product.yaml)）**：
-  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，槽位 96 KiB，软门禁 `<= 76,000 B`）：实测 **`74,976 B / 75,120 B`**；
-  - 高速 SRAM `ER_FAST`（含 `Axis_FastTick20kHz`、`Axis_ControlTickOuter`、`CyclicStream_StepOuter/TryStepRun`、`CyclicMitCtrl_Step`）：实测 **`11,860 B <= 12,288 B`**；
-  - 总 SRAM：**`27,112 B <= 32,768 B`**；静态最大栈深：**`1,648 B <= 2,048 B`**；零软浮点膨胀符号；
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，槽位 96 KiB，软门禁 `<= 76,000 B`）：实测 **`75,036 B / 75,184 B`**；
+  - 高速 SRAM `ER_FAST`（含 `Axis_FastTick20kHz`、`Axis_ControlTickOuter`、`CyclicStream_StepOuter/TryStepRun`、`CyclicMitCtrl_Step`）：实测 **`11,884 B <= 12,288 B`**；
+  - 总 SRAM：**`27,136 B <= 32,768 B`**；静态最大栈深：**`1,648 B <= 2,048 B`**；零软浮点膨胀符号；
   - 6 关节产品预设位于 [joint_presets.c](../../products/yg_robot_v1_at32/joint_presets.c)：`0x03/0x04` 左右轮（HT8115-4 直驱）、`0x05` Roll（HT8115-4 直驱，90 Hz 巴特沃斯 PLL + 直驱 HOLD 积分冻结）、`0x06/0x07` Pitch/Yaw（YQ-5708 40:1 双编，600 Hz PLL）、`0x08` Lift（YQ-5708 40:1 ±30° 行程软限位）。
 - **STM32G431 `vector_mini_g431` 实测预算（`v2.0.2 / 0x00020002`，纯 CMSIS 寄存器驱动，预算声明于 [product.yaml](../../products/vector_mini_g431/product.yaml)）**：
   - 时钟 170 MHz（8 MHz HSE），`TIM1` 20 kHz 中心对齐互补 PWM，`ADC2` 4x 硬件 14-bit 无右移过采样（`0..16380`）且 `TIM1->CCR4` 严格波峰对称居中触发，`SPI2` 支持 TLE5012B 15-bit 3 线半双工与通用 4 线磁编 DMA1/DMAMUX1 零阻塞异步重叠，`FDCAN1` 支持 `500K/2M` 与 `1M/5M`；
@@ -148,6 +148,6 @@ AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套
   - **STM32G431 `vector_mini_g431` 实机验证（HT8115-4 21 极对直驱 + TLE5012B 15-bit）**：冷救砖与热邮箱 `0x20007FE0` CAN-FD OTA、`CCM-SRAM` 提速（有感高阶 FOC `16.99 us`，纯无感 `12.32 us` 抖动 `0.005 us`）、全套 7 项标定、20 kHz 电流环带宽实测 `919.2 Hz`、`verify-motion` 直驱全过、程控电源 UV/OV/看门狗安全边界与纯无感 I/F→Ortega 起动；
   - 产线一键 CLI 工具见 [5D 产线标定与验收 CLI 指南](../guides/commission_cli.md)。
 - **尚未覆盖实机验证与后续方向（明确标识）**：
-  - 本次离线分层重构与电机控制核心升级（STM32G431 14-bit 过采样居中触发、原子预装载 PWM、三下桥 KCL 排除重构、复矢量 PI、超前死区补偿、瞬时 `Vbus` 解耦与混合平底 `DPWM_MIN`）尚未在实机复刷验证，建议下一次联调前在 STM32G431 与 AT32F456 单轴台架实测电流环零偏噪声、波峰采样窗余量、高占空比相电流波形与 DWT 周期；
-  - 带载大电流极限工况下的长期热保护、I²t 降额、硬件刹车 `BKIN`（需结合两块板原理图核对极性与外接引脚后启用）实机压测、定时器硬件触发 SPI DMA 零抖动化与运行中断编热降级实机验证；
+  - **STM32G431 & 5 号机 AT32F456 Yaw 核心升级实机验证**：STM32G431CB 空载直驱已完成 `9732317c → 65d05552` 六组 20 kHz/4 kHz/500 Hz 逐点波形对照（零流 `id_rms -39.8%`、高速 2 A 阶跃 `id_peak -81.4%`、14.5 V 过调制 `id_pp -50.0%`、母线 10.8 V 突变 `id_peak -51.9%`）；5 号机 AT32F456 Yaw（`M5 / node 7`，40:1 双编）已完成单轴三阶段实测（`v2.0.2 基线 → 65d05552 → +双 ADC 并行采样`），验证线性霍尔静止抖动 `-22.3%`（峰峰值 `-33%~-36%`）、原厂 `Page A` 零位零漂移、NTC 温度正常、三相 KCL 误差 `-25.7%`、高速 1.8 A 阶跃 `id_peak` `83 → 77 → 70 mA`（`-15.7%`）及生产 `motord` 三轴全兼容；
+  - 5 号机 Roll (`M3`) 与 Pitch (`M4`) 尚未升级到本双 ADC 版本且尚未复跑整机三轴 `SF-R01` / `SF-M59`；带载大电流极限工况下的长期热保护、I²t 降额、硬件刹车 `BKIN` 实机压测与定时器硬件触发 SPI DMA 零抖动化仍待后续验证；
   - 双轴或多轴单板产品（`axes > 1`）的真机并发调度与多节点 `proto_mit_can` 高负载压测。

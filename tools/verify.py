@@ -647,6 +647,7 @@ def gate_python_style() -> None:
     """Gate 8：Ruff 静态检查与格式化检查（仅覆盖自有 tools 与 tests）。"""
     print("=== Gate 8: Python Style & Format (Ruff) ===")
     py_targets = [
+        "tools/armclang_build.py",
         "tools/gen_product.py",
         "tools/build_at32f456.py",
         "tools/build_stm32g431.py",

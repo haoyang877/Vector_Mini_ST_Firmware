@@ -1,15 +1,16 @@
 # 5D 通用平台构建与产线标定 CLI 指南
 
-核对日期：2026-12-17。本页说明 `tools/` 下 5D 通用电机驱动平台的离线门禁、交叉构建及产线一键标定/验收 CLI 使用契约。架构细节见[5D 通用电机驱动平台架构设计](../architecture/motor_platform_v5.md)。
+核对日期：2026-12-18。本页说明 `tools/` 下 5D 通用电机驱动平台的离线门禁、交叉构建及产线一键标定/验收 CLI 使用契约。架构细节见[5D 通用电机驱动平台架构设计](../architecture/motor_platform_v5.md)。
 
 ## 工具清单
 
 | 脚本 | 职责 | 是否接触硬件 |
 | --- | --- | --- |
-| [gen_product.py](../../tools/gen_product.py) | 读取 `products/<name>/product.yaml` 与 `params.def`，生成产品配置头、编译清单与参数字典 JSON | 否 |
-| [build_at32f456.py](../../tools/build_at32f456.py) | 使用 Keil AC6 构建 AT32F456 双目标并执行官方 `at32f456` OTA 离线打包校验 | 否 |
-| [build_stm32g431.py](../../tools/build_stm32g431.py) | 使用 Keil AC6 构建 STM32G431 双目标并执行官方 `vector_mini_st_g431` OTA 离线打包校验 | 否 |
-| [verify.py](../../tools/verify.py) | 执行 9 项离线门禁（依赖边界、DAG、生成器、仿真、双 MCU 构建 + OTA、单元测试、Ruff、文档卫生） | 否 |
+| [gen_product.py](../../tools/gen_product.py) | 读取 `products/<name>/product.yaml` 与 `params.def`，生成产品配置头、编译清单与 71 项参数字典 JSON | 否 |
+| [armclang_build.py](../../tools/armclang_build.py) | Keil AC6 公共交叉编译、链接、`.map/.htm` 解析与官方 Loader OTA 离线打包校验引擎 | 否 |
+| [build_at32f456.py](../../tools/build_at32f456.py) | 声明式 AT32F456 双目标构建入口（复用 `armclang_build.py`） | 否 |
+| [build_stm32g431.py](../../tools/build_stm32g431.py) | 声明式 STM32G431 双目标构建入口（复用 `armclang_build.py`） | 否 |
+| [verify.py](../../tools/verify.py) | 执行 9 项离线门禁（5 层全仓 DAG、23 头独立编译、生成器、19+2 项仿真、双 MCU 构建 + OTA、22 单测、Ruff、文档卫生） | 否 |
 | [commission_cli.py](../../tools/commission_cli.py) | 5D 产线一键巡检、参数管理、标定编排、齿槽闭环对比验收与 CAN-FD OTA 升级 | 仅显式传入 `--dll` 的实机子命令 |
 | [servo_studio.py](../../tools/servo_studio.py) | 零依赖本地 Web 可视化调试台（5D Servo Studio，搭配 [studio_ui.html](../../tools/studio_ui.html)） | 仅用户在网页点击实机「连接」后 |
 

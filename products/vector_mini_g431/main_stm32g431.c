@@ -84,7 +84,7 @@ void PendSV_Handler(void)
     Axis_ControlTickOuter(&g_axes[0]);
 }
 
-PLAT_FAST_FUNC void TIM7_IRQHandler(void)
+void TIM7_IRQHandler(void)
 {
     McuG4_OnTim7Irq();
 }

@@ -68,6 +68,50 @@ static bool flash_wait_ready(void)
     return ok;
 }
 
+static bool flash_session_begin(uint32_t *out_acr)
+{
+    if (!Mcu_PwmIsDisabled(0U) || !flash_wait_ready() || !flash_unlock())
+    {
+        return false;
+    }
+    McuG4_AdcStopTriggers();
+    uint32_t acr = FLASH->ACR;
+    *out_acr = acr;
+    FLASH->ACR = acr & ~FLASH_ACR_DCEN;
+    __DSB();
+    return true;
+}
+
+static void flash_session_end(uint32_t saved_acr, bool restart_adc)
+{
+    if (!s_flash_blocked)
+    {
+        FLASH->ACR = (saved_acr & ~FLASH_ACR_DCEN) | FLASH_ACR_DCRST;
+        __DSB();
+        FLASH->ACR = saved_acr;
+        __DSB();
+        flash_lock();
+        if (restart_adc)
+        {
+            McuG4_AdcStartTriggers();
+        }
+    }
+}
+
+static bool flash_program_dw(uint32_t addr, uint32_t w0, uint32_t w1)
+{
+    FLASH->CR |= FLASH_CR_PG;
+    *(volatile uint32_t *)(uintptr_t)addr = w0;
+    __ISB();
+    *(volatile uint32_t *)(uintptr_t)(addr + 4U) = w1;
+    bool ok = flash_wait_ready();
+    if (!s_flash_blocked)
+    {
+        FLASH->CR &= ~FLASH_CR_PG;
+    }
+    return ok;
+}
+
 const McuFlashLayout *Mcu_FlashGetLayout(void)
 {
     return &s_flash_layout;
@@ -107,13 +151,10 @@ PlatformStatus Mcu_FlashErasePage(uint32_t page_addr)
     }
 
     uint32_t key = Mcu_CriticalEnter();
-    bool ok = Mcu_PwmIsDisabled(0U) && flash_wait_ready() && flash_unlock();
+    uint32_t acr = 0U;
+    bool ok = flash_session_begin(&acr);
     if (ok)
     {
-        McuG4_AdcStopTriggers();
-        uint32_t acr = FLASH->ACR;
-        FLASH->ACR = acr & ~FLASH_ACR_DCEN;
-        __DSB();
         for (uint32_t off = 0U; ok && off < erase_bytes; off += G431_FLASH_PAGE_BYTES)
         {
             uint32_t page_idx =
@@ -126,13 +167,8 @@ PlatformStatus Mcu_FlashErasePage(uint32_t page_addr)
         if (!s_flash_blocked)
         {
             FLASH->CR &= ~FLASH_CR_PER;
-            FLASH->ACR = (acr & ~FLASH_ACR_DCEN) | FLASH_ACR_DCRST;
-            __DSB();
-            FLASH->ACR = acr;
-            __DSB();
-            flash_lock();
-            McuG4_AdcStartTriggers();
         }
+        flash_session_end(acr, true);
     }
     if (!ok)
     {
@@ -156,14 +192,10 @@ PlatformStatus Mcu_FlashWrite(uint32_t addr, const void *data, size_t len)
     }
 
     uint32_t key = Mcu_CriticalEnter();
-    bool ok = Mcu_PwmIsDisabled(0U) && flash_wait_ready() && flash_unlock();
+    uint32_t acr = 0U;
+    bool ok = flash_session_begin(&acr);
     if (ok)
     {
-        McuG4_AdcStopTriggers();
-        uint32_t acr = FLASH->ACR;
-        FLASH->ACR = acr & ~FLASH_ACR_DCEN;
-        __DSB();
-
         const uint8_t *bytes = (const uint8_t *)data;
         for (size_t off = 0U; ok && off < len; off += 8U)
         {
@@ -174,23 +206,11 @@ PlatformStatus Mcu_FlashWrite(uint32_t addr, const void *data, size_t len)
                 cnt = 8U;
             }
             memcpy(&dw, bytes + off, cnt);
-            FLASH->CR |= FLASH_CR_PG;
-            *(volatile uint32_t *)(uintptr_t)(addr + (uint32_t)off) = (uint32_t)dw;
-            __ISB();
-            *(volatile uint32_t *)(uintptr_t)(addr + (uint32_t)off + 4U) = (uint32_t)(dw >> 32U);
-            ok = flash_wait_ready();
-            if (!s_flash_blocked)
-            {
-                FLASH->CR &= ~FLASH_CR_PG;
-            }
+            ok = flash_program_dw(addr + (uint32_t)off, (uint32_t)dw, (uint32_t)(dw >> 32U));
         }
+        flash_session_end(acr, false);
         if (!s_flash_blocked)
         {
-            FLASH->ACR = (acr & ~FLASH_ACR_DCEN) | FLASH_ACR_DCRST;
-            __DSB();
-            FLASH->ACR = acr;
-            __DSB();
-            flash_lock();
             ok = ok && (memcmp((const void *)(uintptr_t)addr, data, len) == 0);
             McuG4_AdcStartTriggers();
         }
@@ -327,28 +347,12 @@ bool McuG4_ConfirmAppImage(uint32_t version, uint32_t crc32)
     memcpy(words, raw, sizeof(words));
 
     uint32_t key = Mcu_CriticalEnter();
-    bool ok = Mcu_PwmIsDisabled(0U) && flash_wait_ready() && flash_unlock();
+    uint32_t acr = 0U;
+    bool ok = flash_session_begin(&acr);
     if (ok)
     {
-        McuG4_AdcStopTriggers();
-        uint32_t acr = FLASH->ACR;
-        FLASH->ACR = acr & ~FLASH_ACR_DCEN;
-        __DSB();
-        FLASH->CR |= FLASH_CR_PG;
-        *(volatile uint32_t *)(uintptr_t)addr = words[0];
-        __ISB();
-        *(volatile uint32_t *)(uintptr_t)(addr + 4U) = words[1];
-        ok = flash_wait_ready();
-        if (!s_flash_blocked)
-        {
-            FLASH->CR &= ~FLASH_CR_PG;
-            FLASH->ACR = (acr & ~FLASH_ACR_DCEN) | FLASH_ACR_DCRST;
-            __DSB();
-            FLASH->ACR = acr;
-            __DSB();
-            flash_lock();
-            McuG4_AdcStartTriggers();
-        }
+        ok = flash_program_dw(addr, words[0], words[1]);
+        flash_session_end(acr, true);
     }
     Mcu_CriticalExit(key);
     return ok && McuG4_GetBootState() == 1U;

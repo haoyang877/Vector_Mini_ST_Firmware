@@ -153,20 +153,8 @@ PLAT_FAST_FUNC void Board_ConvertElectrical(uint8_t axis,
                             s_board_spec.ibus_scale_a_per_lsb
                       : NAN;
 
-    float i_abc[3];
-    bool saturated = false;
-    for (unsigned ch = 0U; ch < 3U; ++ch)
-    {
-        uint16_t raw = raw_adc[s_board_spec.phase_adc_map[ch]];
-        if (raw == 0U || raw >= s_board_spec.adc_full_scale)
-        {
-            saturated = true;
-        }
-        i_abc[ch] = ((float)raw - offsets->phase_offset_counts[ch]) * a_per_lsb *
-                    (float)s_board_spec.phase_sign[ch];
-    }
-
-    /* 三下桥高占空比两相重构：抛弃下桥导通时间不足的最高占空比相 */
+    /* 先定位高占空比需抛弃相：避免该相因下桥采样窗不足踩轨时误置 saturated 触发假故障 */
+    unsigned discard_idx = 3U;
     if (s_board_spec.current_topology == CURRENT_TOPO_3SHUNT_LOWSIDE && last_duty != NULL)
     {
         unsigned high_idx = 0U;
@@ -180,10 +168,28 @@ PLAT_FAST_FUNC void Board_ConvertElectrical(uint8_t axis,
         }
         if (last_duty[high_idx] > s_board_spec.max_3shunt_duty)
         {
-            unsigned other1 = (high_idx + 1U) % 3U;
-            unsigned other2 = (high_idx + 2U) % 3U;
-            i_abc[high_idx] = -(i_abc[other1] + i_abc[other2]);
+            discard_idx = high_idx;
         }
+    }
+
+    float i_abc[3];
+    bool saturated = false;
+    for (unsigned ch = 0U; ch < 3U; ++ch)
+    {
+        uint16_t raw = raw_adc[s_board_spec.phase_adc_map[ch]];
+        if (ch != discard_idx && (raw == 0U || raw >= s_board_spec.adc_full_scale))
+        {
+            saturated = true;
+        }
+        i_abc[ch] = ((float)raw - offsets->phase_offset_counts[ch]) * a_per_lsb *
+                    (float)s_board_spec.phase_sign[ch];
+    }
+
+    /* 三下桥高占空比两相重构：以基尔霍夫电流定律重构最高占空比相（零取模查表） */
+    if (discard_idx < 3U)
+    {
+        static const uint8_t s_other[3][2] = {{1U, 2U}, {2U, 0U}, {0U, 1U}};
+        i_abc[discard_idx] = -(i_abc[s_other[discard_idx][0]] + i_abc[s_other[discard_idx][1]]);
     }
 
     out->ia_a = i_abc[0];

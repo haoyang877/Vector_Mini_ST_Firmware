@@ -141,14 +141,15 @@ static AT32_COLD void pwm_init(uint32_t freq_hz, uint16_t deadtime_ns)
     tmr_brkdt_config(TMR1, &brkdt);
     tmr_output_enable(TMR1, FALSE);
 
-    /* CH1 专供内部 ADC 触发，无外部引脚输出 */
+    /* CH1 专供内部 ADC 触发，无外部引脚输出；450 ticks (2.5 us) 严格关于波峰居中对齐 5 us 三相 4x 采样窗 */
+    uint32_t trig_cmp = (period > 500U) ? (period - 450U) : (period / 2U);
     tmr_output_config_type trig;
     tmr_output_default_para_init(&trig);
     trig.oc_mode = TMR_OUTPUT_CONTROL_PWM_MODE_B;
     trig.oc_output_state = FALSE;
     trig.occ_output_state = FALSE;
     tmr_output_channel_config(TMR1, TMR_SELECT_CHANNEL_1, &trig);
-    tmr_channel_value_set(TMR1, TMR_SELECT_CHANNEL_1, (AT32_CORE_HZ * 9U) / (20U * freq_hz));
+    tmr_channel_value_set(TMR1, TMR_SELECT_CHANNEL_1, trig_cmp);
     tmr_primary_mode_select(TMR1, TMR_PRIMARY_SEL_C1ORAW);
 
     gpio_pin_mux_config(GPIOA, GPIO_PINS_SOURCE9, GPIO_MUX_1);
@@ -463,7 +464,7 @@ AT32_COLD PlatformStatus Mcu_PwmConfigure(uint8_t axis, uint32_t freq_hz, uint16
     uint32_t period = AT32_CORE_HZ / (2U * freq_hz);
     s_pwm_period_f = (float)period;
     TMR1->pr = period;
-    TMR1->c1dt = (AT32_CORE_HZ * 9U) / (20U * freq_hz);
+    TMR1->c1dt = (period > 500U) ? (period - 450U) : (period / 2U);
     TMR1->c2dt = period / 2U;
     TMR1->c3dt = period / 2U;
     TMR1->c4dt = period / 2U;
@@ -481,9 +482,15 @@ PLAT_FAST_FUNC void Mcu_PwmSetDuty(uint8_t axis, float duty_a, float duty_b, flo
 {
     (void)axis;
     float period = s_pwm_period_f;
-    TMR1->c2dt = (uint16_t)(duty_a * period);
-    TMR1->c3dt = (uint16_t)(duty_b * period);
-    TMR1->c4dt = (uint16_t)(duty_c * period);
+    uint16_t c_a = (uint16_t)(duty_a * period + 0.5f);
+    uint16_t c_b = (uint16_t)(duty_b * period + 0.5f);
+    uint16_t c_c = (uint16_t)(duty_c * period + 0.5f);
+    /* 原子影子装载锁（ctrl1.ovfen=1 暂禁 UEV），杜绝三相 CCR 跨半周期撕裂 */
+    TMR1->ctrl1 |= (1UL << 1U);
+    TMR1->c2dt = c_a;
+    TMR1->c3dt = c_b;
+    TMR1->c4dt = c_c;
+    TMR1->ctrl1 &= ~(1UL << 1U);
 }
 
 PLAT_FAST_FUNC void Mcu_PwmEnable(uint8_t axis)

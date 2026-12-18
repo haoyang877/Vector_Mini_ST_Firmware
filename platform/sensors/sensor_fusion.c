@@ -108,6 +108,7 @@ SENSOR_COLD void SensorFusion_SetPllBandwidth(SensorFusionContext *ctx,
 
 SENSOR_COLD void SensorFusion_SetAbzCpr(SensorFusionContext *ctx, uint32_t abz_cpr)
 {
+#if CFG_ENABLE_SENSOR_ABZ
     if (ctx == NULL)
     {
         return;
@@ -115,6 +116,10 @@ SENSOR_COLD void SensorFusion_SetAbzCpr(SensorFusionContext *ctx, uint32_t abz_c
     uint32_t cpr = abz_cpr >= 64U ? abz_cpr : 4096U;
     ctx->abz_cpr = cpr;
     ctx->abz_q15_per_count = 65536.0f / (float)cpr;
+#else
+    (void)ctx;
+    (void)abz_cpr;
+#endif
 }
 
 SENSOR_COLD void SensorFusion_SetJointZero(SensorFusionContext *ctx,

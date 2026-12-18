@@ -137,7 +137,7 @@ static G431_COLD void pwm_init(uint32_t freq_hz, uint16_t deadtime_ns)
     s_pwm_period_f = (float)period;
     TIM1->RCR = 0U;
 
-    /* CH1/2/3 PWM1 + 预装载使能；CH4 PWM1 用于 ARR-10 处触发下桥采样 ADC2 */
+    /* CH1/2/3 PWM1 + 预装载使能；CH4 PWM1 提前 456 ticks (2.68 us) 触发，使 5.36 us 三相 4x 采样严格关于波峰对称居中 */
     TIM1->CCMR1 = TIM_CCMR1_OC1PE | (6UL << TIM_CCMR1_OC1M_Pos) | TIM_CCMR1_OC2PE |
                   (6UL << TIM_CCMR1_OC2M_Pos);
     TIM1->CCMR2 = TIM_CCMR2_OC3PE | (6UL << TIM_CCMR2_OC3M_Pos) | TIM_CCMR2_OC4PE |
@@ -145,7 +145,7 @@ static G431_COLD void pwm_init(uint32_t freq_hz, uint16_t deadtime_ns)
     TIM1->CCR1 = period / 2U;
     TIM1->CCR2 = period / 2U;
     TIM1->CCR3 = period / 2U;
-    TIM1->CCR4 = (period > 10U) ? (period - 10U) : (period - 1U);
+    TIM1->CCR4 = (period > 500U) ? (period - 456U) : (period / 2U);
     TIM1->CCER = 0U; /* 默认全部六路与触发关闭 */
 
     uint32_t dt_counts = ((G431_CORE_HZ / 1000000U) * (uint32_t)deadtime_ns) / 1000U;
@@ -209,9 +209,9 @@ static G431_COLD void adc_init(void)
     /* ADC12 公共时钟：同步 HCLK/4 = 42.5 MHz，使能内部 VREFINT */
     ADC12_COMMON->CCR = (ADC_CCR_CKMODE_1 | ADC_CCR_CKMODE_0) | ADC_CCR_VREFEN;
 
-    /* ADC2：注入 4 通道 Ia(CH13)/Ib(CH3)/Ic(CH5)/Vbus(CH17)，禁用上下文队列 (JQDIS)，TIM1_TRGO(OC4REF) 下降沿触发，4x 过采样右移 2 位 */
+    /* ADC2：注入 4 通道 Ia(CH13)/Ib(CH3)/Ic(CH5)/Vbus(CH17)，禁用上下文队列 (JQDIS)，TIM1_TRGO(OC4REF) 下降沿触发，4x 过采样不右移保留 14-bit (0..16380) */
     ADC2->CFGR = ADC_CFGR_JQDIS;
-    ADC2->CFGR2 = ADC_CFGR2_JOVSE | ADC_CFGR2_OVSR_0 | ADC_CFGR2_OVSS_1;
+    ADC2->CFGR2 = ADC_CFGR2_JOVSE | ADC_CFGR2_OVSR_0;
     ADC2->SMPR1 = (1UL << ADC_SMPR1_SMP3_Pos) | (1UL << ADC_SMPR1_SMP5_Pos); /* 6.5 cycles */
     ADC2->SMPR2 =
         (1UL << ADC_SMPR2_SMP13_Pos) | (2UL << ADC_SMPR2_SMP17_Pos); /* 6.5 / 12.5 cycles */
@@ -434,7 +434,7 @@ G431_COLD PlatformStatus Mcu_PwmConfigure(uint8_t axis, uint32_t freq_hz, uint16
     TIM1->CCR1 = period / 2U;
     TIM1->CCR2 = period / 2U;
     TIM1->CCR3 = period / 2U;
-    TIM1->CCR4 = (period > 10U) ? (period - 10U) : (period - 1U);
+    TIM1->CCR4 = (period > 500U) ? (period - 456U) : (period / 2U);
 
     uint32_t dt_counts = ((G431_CORE_HZ / 1000000U) * (uint32_t)deadtime_ns) / 1000U;
     if (dt_counts > 127U)
@@ -448,22 +448,22 @@ G431_COLD PlatformStatus Mcu_PwmConfigure(uint8_t axis, uint32_t freq_hz, uint16
 
 PLAT_FAST_FUNC void Mcu_PwmSetDuty(uint8_t axis, float duty_a, float duty_b, float duty_c)
 {
-    if (axis != 0U)
-    {
-        return;
-    }
+    (void)axis;
     float arr = s_pwm_period_f;
-    TIM1->CCR1 = (uint16_t)(duty_a * arr);
-    TIM1->CCR2 = (uint16_t)(duty_b * arr);
-    TIM1->CCR3 = (uint16_t)(duty_c * arr);
+    uint16_t c1 = (uint16_t)(duty_a * arr + 0.5f);
+    uint16_t c2 = (uint16_t)(duty_b * arr + 0.5f);
+    uint16_t c3 = (uint16_t)(duty_c * arr + 0.5f);
+    /* 原子影子装载锁（UDIS=1 暂禁 UEV），杜绝三相 CCR 跨半周期撕裂 */
+    TIM1->CR1 |= TIM_CR1_UDIS;
+    TIM1->CCR1 = c1;
+    TIM1->CCR2 = c2;
+    TIM1->CCR3 = c3;
+    TIM1->CR1 &= ~TIM_CR1_UDIS;
 }
 
 PLAT_FAST_FUNC void Mcu_PwmEnable(uint8_t axis)
 {
-    if (axis != 0U)
-    {
-        return;
-    }
+    (void)axis;
     TIM1->CCER |= G431_PWM_ALL_PHASE_MASK;
     TIM1->BDTR |= TIM_BDTR_MOE;
 }
@@ -477,10 +477,7 @@ PLAT_FAST_FUNC void Mcu_PwmDisable(uint8_t axis)
 
 G431_COLD void Mcu_PwmBrakeLowside(uint8_t axis)
 {
-    if (axis != 0U)
-    {
-        return;
-    }
+    (void)axis;
     TIM1->CCR1 = 0U;
     TIM1->CCR2 = 0U;
     TIM1->CCR3 = 0U;
@@ -490,10 +487,7 @@ G431_COLD void Mcu_PwmBrakeLowside(uint8_t axis)
 
 G431_COLD void Mcu_PwmSelectPhases(uint8_t axis, uint8_t phase_mask_abc)
 {
-    if (axis != 0U)
-    {
-        return;
-    }
+    (void)axis;
     uint32_t ch = (((phase_mask_abc & 1U) != 0U) ? G431_PWM_PHASE_A_MASK : 0U) |
                   (((phase_mask_abc & 2U) != 0U) ? G431_PWM_PHASE_B_MASK : 0U) |
                   (((phase_mask_abc & 4U) != 0U) ? G431_PWM_PHASE_C_MASK : 0U);
@@ -536,10 +530,7 @@ void Mcu_BrakeResistorSetDuty(uint8_t axis, float duty)
 
 PLAT_FAST_FUNC void Mcu_AdcReadFast(uint8_t axis, uint16_t raw_out[MCU_ADC_CH_COUNT])
 {
-    if (axis != 0U || raw_out == NULL)
-    {
-        return;
-    }
+    (void)axis;
     raw_out[MCU_ADC_IA] = (uint16_t)ADC2->JDR1;
     raw_out[MCU_ADC_IB] = (uint16_t)ADC2->JDR2;
     raw_out[MCU_ADC_IC] = (uint16_t)ADC2->JDR3;
@@ -713,7 +704,7 @@ PLAT_FAST_FUNC bool McuG4_AdcCompleteFast(void)
     return true;
 }
 
-PLAT_FAST_FUNC void McuG4_OnTim7Irq(void)
+G431_COLD void McuG4_OnTim7Irq(void)
 {
     if ((TIM7->SR & TIM_SR_UIF) != 0U)
     {

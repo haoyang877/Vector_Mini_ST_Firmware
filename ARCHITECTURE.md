@@ -25,7 +25,7 @@
 
 ## 实时执行域与所有权
 
-- **`FAST_ISR`（20 kHz，优先级 0）**：同步采样 → 关波静止态零偏温漂慢追踪 → 观测器/传感融合 → 安全硬判 → 齿槽前馈（零除法）→ FOC（含无泄放电阻两级母线泵升主动钳位）或标定激励 → PWM 输出与下一拍 SPI+DMA 异步预触发。
+- **`FAST_ISR`（20 kHz，优先级 0）**：波峰居中 14-bit 同步采样与三下桥抛弃相排除 KCL 重构 → 关波静止态零偏温漂慢追踪 → 观测器/传感融合 → 安全硬判 → 齿槽前馈（零除法）→ FOC（离散复矢量 PI、瞬时 `Vbus` 纹波解耦、超前同步帧死区补偿、混合 SVPWM→平底 `DPWM_MIN` 保相位过调制、无泄放两级母线泵升钳位）或标定激励 → 原子预装载 PWM 输出与下一拍 SPI+DMA 异步预触发。
 - **`CTRL_ISR`（4 kHz `PendSV`，优先级 2）**：唯一推进五态主状态机（`OFF / RUN / CALIBRATE / FAULT / BOOTLOAD`）、4 kHz 周期同步点队列（`CyclicStream`）、广义负载空间速度/OTG/MIT 闭环、双 Notch、4 kHz DOB 碰撞/堵转判定、只读遥测发布与上电自动武装的故障前触发黑匣子（`SCOPE_TRIG_ON_FAULT`，自动冻结故障前 32 ms 波形）。
 - **`SERVICE`（主循环，优先级 3）**：关波后标定拟合与 Flash Page A/B 事务、CAN-FD 协议收发（含单 PTB 防丢包软件 TX 队列）、Bus-Off 恢复与看门狗喂狗。
 - **Flash 分仓硬边界**：`Page A (0x0801C000, 6 KiB)` 存出厂标定三表（兼容现役 `schema14/OEN3` 只读 XIP）；`Page B1/B2 (0x0801D800 / 0x0801E000)` 存 8B-TLV 用户参数双页；绝不触碰 `0x0801F800` 生产身份页。

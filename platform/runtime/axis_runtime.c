@@ -400,10 +400,10 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
             /* 低中速全补偿，高速按电流环带宽自适应平滑渐出，避免高齿频相移叠加 */
             float taper = (abs_w <= axis->cog_taper_start_rad_s)
                               ? 1.0f
-                              : MathFast_ClampFast(1.0f - (abs_w - axis->cog_taper_start_rad_s) *
-                                                              axis->cog_taper_inv_span,
-                                                   0.0f,
-                                                   1.0f);
+                              : MathFast_Clamp(1.0f - (abs_w - axis->cog_taper_start_rad_s) *
+                                                          axis->cog_taper_inv_span,
+                                               0.0f,
+                                               1.0f);
             if (taper > 0.0f)
             {
                 int32_t lead_q15 = (int32_t)(fb->rotor_vel_rad_s * axis->cog_lead_q15_per_rad_s);
@@ -452,6 +452,8 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
     }
     else if (foc_out.pwm_enable)
     {
+        /* 先装载本拍占空比再开波，避免从 OFF 或 BRAKE_LOWSIDE 切入 RUN 首拍输出残留 CCR 毛刺 */
+        Mcu_PwmSetDuty(axis->axis_index, foc_out.duty[0], foc_out.duty[1], foc_out.duty[2]);
         if (foc_out.phase_mask_abc != 0x7U)
         {
             Mcu_PwmSelectPhases(axis->axis_index, foc_out.phase_mask_abc);
@@ -460,7 +462,6 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
         {
             Mcu_PwmEnable(axis->axis_index);
         }
-        Mcu_PwmSetDuty(axis->axis_index, foc_out.duty[0], foc_out.duty[1], foc_out.duty[2]);
         pwm_active_now = true;
     }
     else

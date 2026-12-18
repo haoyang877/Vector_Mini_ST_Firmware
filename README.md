@@ -13,7 +13,7 @@ compat/              # 历史兼容隔离层：compat/yg_legacy（schema14/OEN3 
 products/            # 声明式产品装配（product.yaml 含预算、common 通用绑定、预设、链接脚本、Keil AC6 工程、main）
 shared/              # 跨 APP/Loader/主机共享契约：CAN-FD 帧/CRC/黄金向量、身份页、OTA 邮箱、目标布局
 vendor/              # 最小厂商 CMSIS/外设源码与启动汇编（AT32F45x 11 驱动；STM32G4 纯 CMSIS 0 HAL）
-sim/                 # PC 真物理 PMSM 闭环仿真（19 项全平台 + Mini G431 + 7 段 YG 扩展 CAN-FD，含 UBSan/ASan）
+sim/                 # PC 真物理 PMSM 闭环仿真（20 项全平台 + Mini G431 + 7 段 YG 扩展 CAN-FD，含 UBSan/ASan）
 tools/               # 生成器、公共构建引擎、双芯片构建、9 项门禁 verify.py、发布流水线 release.py、esc_sdk/、CLI 与 Servo Studio
 tests/               # 离线 Python 单元测试（25 项，含黄金向量与发布清单单测）
 docs/                # 5D 架构契约、产线 CLI 手册与硬件原理图/电机曲线

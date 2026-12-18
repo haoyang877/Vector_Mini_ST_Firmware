@@ -154,13 +154,8 @@ bool Mcu_CanPushTx(uint8_t bus, const CanFrame *frame)
     for (uint8_t off = 0U; off < frame->dlc; off += 4U)
     {
         uint32_t word = 0U;
-        uint8_t cnt = (uint8_t)(frame->dlc - off);
-        if (cnt > 4U)
-        {
-            cnt = 4U;
-        }
-        memcpy(&word, frame->data + off, cnt);
-        tx[2U + (off / 4U)] = word;
+        memcpy(&word, frame->data + off, 4U);
+        tx[2U + (off >> 2U)] = word;
     }
     __DMB();
     FDCAN1->TXBAR = (1UL << idx);
@@ -201,24 +196,18 @@ void McuG4_OnCanRxIrq(void)
         uint8_t next = (uint8_t)((s_can_rx_head + 1U) % G431_CAN_RX_RING_SIZE);
         if (!is_rtr && next != s_can_rx_tail)
         {
-            CanFrame frame;
-            memset(&frame, 0, sizeof(frame));
-            frame.id = is_ext ? (h0 & 0x1FFFFFFFU) : ((h0 >> 18U) & 0x7FFU);
-            frame.dlc = is_fdf ? s_can_dlc_len[dlc_code] : (dlc_code > 8U ? 8U : dlc_code);
-            frame.flags =
+            CanFrame *frame = &s_can_rx_ring[s_can_rx_head];
+            frame->id = is_ext ? (h0 & 0x1FFFFFFFU) : ((h0 >> 18U) & 0x7FFU);
+            uint8_t dlc = is_fdf ? s_can_dlc_len[dlc_code] : (dlc_code > 8U ? 8U : dlc_code);
+            frame->dlc = dlc;
+            frame->flags =
                 (uint8_t)((is_ext ? CAN_FRAME_FLAG_EXT_ID : 0U) |
                           (is_fdf ? CAN_FRAME_FLAG_FDF : 0U) | (is_brs ? CAN_FRAME_FLAG_BRS : 0U));
-            for (uint8_t off = 0U; off < frame.dlc; off += 4U)
+            for (uint8_t off = 0U; off < dlc; off += 4U)
             {
-                uint32_t word = rx[2U + (off / 4U)];
-                uint8_t cnt = (uint8_t)(frame.dlc - off);
-                if (cnt > 4U)
-                {
-                    cnt = 4U;
-                }
-                memcpy(frame.data + off, &word, cnt);
+                uint32_t word = rx[2U + (off >> 2U)];
+                memcpy(frame->data + off, &word, 4U);
             }
-            s_can_rx_ring[s_can_rx_head] = frame;
             __DMB();
             s_can_rx_head = next;
         }

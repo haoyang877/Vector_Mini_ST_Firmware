@@ -2108,6 +2108,165 @@ static void test_19_flux_observer_calib_anti_harmonic_and_preserve_p(void)
     puts("[PASS] Test 19: Sensorless Flux-Observer LUT Calib (1p/2p/6p Suppressed, Genuine p-th Preserved)");
 }
 
+static void test_20_foc_core_upgrades_and_3shunt_kcl(void)
+{
+    const BoardSpec *board = Board_GetSpec();
+
+    /* Part A: 三下桥高占空比抛弃相踩轨不误报饱和 + KCL 精确重构，非抛弃相踩轨仍正确报错 */
+    BoardOffsetState offs;
+    Board_ResetOffsets(&offs);
+    float mid_cnt = 0.5f * (float)board->adc_full_scale;
+    offs.phase_offset_counts[0] = mid_cnt;
+    offs.phase_offset_counts[1] = mid_cnt;
+    offs.phase_offset_counts[2] = mid_cnt;
+    offs.ibus_offset_counts = 2048.0f;
+    offs.ready = true;
+
+    float lsb_per_a = ((float)board->adc_full_scale * board->phase_shunt_ohm * board->phase_amp_gain) /
+                      board->adc_vref_v;
+    uint16_t raw_adc[MCU_ADC_CH_COUNT];
+    memset(raw_adc, 0, sizeof(raw_adc));
+    raw_adc[MCU_ADC_IA] = board->adc_full_scale; /* 高占空比 A 相因下桥窗不足踩轨 */
+    raw_adc[MCU_ADC_IB] = (uint16_t)(mid_cnt + 3.0f * lsb_per_a * (float)board->phase_sign[1]);
+    raw_adc[MCU_ADC_IC] = (uint16_t)(mid_cnt - 1.0f * lsb_per_a * (float)board->phase_sign[2]);
+    raw_adc[MCU_ADC_VBUS] = (uint16_t)((24.0f + board->vbus_offset_v) / board->vbus_scale_v_per_lsb);
+    raw_adc[MCU_ADC_IBUS] = 2048U;
+
+    const float hi_duty[3] = {0.92f, 0.30f, 0.25f};
+    BoardElectricalSample elec;
+    Board_ConvertElectrical(0U, raw_adc, hi_duty, &offs, &elec);
+    assert(elec.valid);
+    assert(fabsf(elec.ia_a - (-2.0f)) < 0.05f);
+
+    raw_adc[MCU_ADC_IB] = board->adc_full_scale; /* 非抛弃相 B 真踩轨必须仍判无效 */
+    Board_ConvertElectrical(0U, raw_adc, hi_duty, &offs, &elec);
+    assert(!elec.valid);
+
+    /* Part B: 混合 SVPWM -> 高调制平底 DPWM_MIN 与保相位过调制六边形缩放 */
+    FocKernelState foc;
+    DriveFoc_Reset(&foc);
+    MotorConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.tuning.overmod_max_ratio = 1.08f;
+    cfg.tuning.deadtime_comp_gain = 0.0f;
+
+    FastCommandSnap fcmd;
+    memset(&fcmd, 0, sizeof(fcmd));
+    fcmd.primitive = DRIVE_PRIM_OPEN_VOLTAGE;
+    fcmd.phase_mask_abc = 0x7U;
+    fcmd.direct_dq_raw = true;
+
+    BoardElectricalSample e24 = {0.0f, 0.0f, 0.0f, 24.0f, 0.0f, true};
+    FocStepOutput fout;
+
+    /* 低调制保持对称中点 SVPWM: d_min + d_max == 1.0 */
+    fcmd.d_ref = 5.0f;
+    fcmd.q_ref = 2.0f;
+    DriveFoc_StepFast(&foc, &cfg, board, &fcmd, &e24, 0U, 0.0f, 0.0f, 5e-5f, &fout);
+    float d_lo_min = fminf(fout.duty[0], fminf(fout.duty[1], fout.duty[2]));
+    float d_lo_max = fmaxf(fout.duty[0], fmaxf(fout.duty[1], fout.duty[2]));
+    assert(fabsf((d_lo_min + d_lo_max) - 1.0f) < 1e-4f);
+
+    /* 高调制切入平底钳位 DPWM_MIN: 最低相锁死 min_duty，最高相显著低于对称 SVPWM */
+    fcmd.d_ref = 12.2f;
+    fcmd.q_ref = 3.6f;
+    DriveFoc_StepFast(&foc, &cfg, board, &fcmd, &e24, 0U, 0.0f, 0.0f, 5e-5f, &fout);
+    float d_hi_min = fminf(fout.duty[0], fminf(fout.duty[1], fout.duty[2]));
+    float d_hi_max = fmaxf(fout.duty[0], fmaxf(fout.duty[1], fout.duty[2]));
+    assert(fabsf(d_hi_min - board->min_duty) < 1e-4f);
+    assert(d_hi_max < 0.93f);
+
+    /* 深度过调制逼近占空比硬限时保持输出电压矢量相位零畸变 (< 1e-3 rad) */
+    float cmd_ang = atan2f(6.2f, 12.8f);
+    fcmd.d_ref = 12.8f;
+    fcmd.q_ref = 6.2f;
+    DriveFoc_StepFast(&foc, &cfg, board, &fcmd, &e24, 0U, 0.0f, 0.0f, 5e-5f, &fout);
+    float out_va = (2.0f * fout.duty[0] - fout.duty[1] - fout.duty[2]) * (1.0f / 3.0f);
+    float out_vb = (fout.duty[1] - fout.duty[2]) * 0.5773502692f;
+    float ang_err = fabsf(MathFast_WrapPi(atan2f(out_vb, out_va) - cmd_ang));
+    assert(ang_err < 1e-3f);
+
+    /* Part C: 瞬时限幅 Vbus 前馈抑制 100 Hz ±4 V 母线纹波 + 复矢量 PI 高速 30% 电感失配解耦 */
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 14U;
+    p->rs_ohm = 0.50f;
+    p->ls_h = 0.00040f; /* 真机电感 0.40 mH；控制器有意注入 -30% 电感失配 (0.28 mH) */
+    p->flux_wb = 0.008f;
+    p->inertia_kg_m2 = 0.0020f;
+    p->damping_nm_s_per_rad = 0.0005f;
+    p->vbus_v = 24.0f;
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0201U, PARAM_TYPE_U32, 14U) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0202U, PARAM_TYPE_F32, f32_to_bits(0.50f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0203U, PARAM_TYPE_F32, f32_to_bits(0.00028f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0204U, PARAM_TYPE_F32, f32_to_bits(0.00028f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0205U, PARAM_TYPE_F32, f32_to_bits(0.008f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0401U, PARAM_TYPE_F32, f32_to_bits(600.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0501U, PARAM_TYPE_F32, f32_to_bits(10.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0507U, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    /* 先加速到 50 rad/s (电角速度 we = 700 rad/s)，再施加 3.5 A 阶跃 + 100 Hz ±4 V 母线纹波 */
+    p->rotor_vel_rad_s = 50.0f;
+    AxisCommand icmd;
+    memset(&icmd, 0, sizeof(icmd));
+    icmd.op = CMD_OP_SET_TARGET;
+    icmd.mode = CTRL_MODE_CURRENT_IQ;
+    icmd.payload.current.iq_a = 0.5f;
+    assert(Axis_PostCommand(&axis, &icmd));
+    run_sim_ticks(&axis, 1U, 400U);
+
+    icmd.payload.current.iq_a = 3.5f;
+    assert(Axis_PostCommand(&axis, &icmd));
+    float id_peak = 0.0f;
+    float iq_err_sq = 0.0f;
+    uint32_t eval_n = 0U;
+    for (unsigned k = 0U; k < 1000U; ++k)
+    {
+        p->rotor_vel_rad_s = 50.0f; /* 锁定高速 700 rad/s 考验复矢量解耦与母线扰动抑制 */
+        p->vbus_v = 24.0f + 4.0f * sinf(PLAT_TWO_PI * 100.0f * ((float)k * 5e-5f));
+        run_sim_ticks(&axis, 1U, 1U);
+        const FastStatusSnap *st = &axis.fast_status_buf[axis.fast_status_idx];
+        float abs_id = fabsf(st->id_a);
+        if (abs_id > id_peak)
+        {
+            id_peak = abs_id;
+        }
+        if (k >= 100U) /* 跳过前 5 ms 阶跃上升沿，统计稳态母线纹波抑制下的电流跟踪误差 */
+        {
+            float e_q = st->iq_a - 3.5f;
+            iq_err_sq += e_q * e_q;
+            eval_n++;
+        }
+    }
+    float iq_ripple_rms = sqrtf(iq_err_sq / (float)eval_n);
+    AxisTelemetry tel;
+    Axis_ReadTelemetry(&axis, &tel);
+    printf("  Core Upgrades: KCL_discard=OK | DPWM d_min=%.3f d_max=%.3f overmod_ang=%.4f rad | "
+           "we=700 L-30%% id_peak=%.3f A | Vbus±4V iq_rms=%.4f A\n",
+           d_hi_min,
+           d_hi_max,
+           ang_err,
+           id_peak,
+           iq_ripple_rms);
+    assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == 0U);
+    assert(id_peak < 0.35f);
+    assert(iq_ripple_rms < 0.08f);
+    puts("[PASS] Test 20: 3-Shunt KCL Exclusion, DPWM_MIN/Phase-Safe Overmod, Vbus FF & Complex-Vector PI");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2130,6 +2289,7 @@ int main(void)
     test_17_abz_quad_and_hall_switch_closed_loop();
     test_18_bus_pumping_idle_offset_and_fault_blackbox();
     test_19_flux_observer_calib_anti_harmonic_and_preserve_p();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (19/19)");
+    test_20_foc_core_upgrades_and_3shunt_kcl();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (20/20)");
     return 0;
 }

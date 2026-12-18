@@ -744,16 +744,18 @@ handle_v5_scope(const DriveService *svc, const yg_protocol_frame_view_t *req, ui
         ByteWriter_PutU16(&wr, start_idx);
         ByteWriter_PutU8(&wr, got);
         ByteWriter_PutU8(&wr, sst.state);
-        for (uint8_t i = 0U; i < got; ++i)
+        for (uint8_t i = 0U; i < got && (wr.pos + 16U) <= wr.cap; ++i)
         {
-            ByteWriter_PutI16(&wr, samples[i].iq_ref_ma);
-            ByteWriter_PutI16(&wr, samples[i].iq_meas_ma);
-            ByteWriter_PutI16(&wr, samples[i].id_meas_ma);
-            ByteWriter_PutI16(&wr, samples[i].iq_cog_ma);
-            ByteWriter_PutI16(&wr, samples[i].vel_mrads);
-            ByteWriter_PutI16(&wr, samples[i].pos_mrad);
-            ByteWriter_PutI16(&wr, samples[i].trq_mnm);
-            ByteWriter_PutI16(&wr, samples[i].dist_mnm);
+            uint8_t *dst = wr.buf + wr.pos;
+            ByteCodec_WriteI16Le(dst + 0U, samples[i].iq_ref_ma);
+            ByteCodec_WriteI16Le(dst + 2U, samples[i].iq_meas_ma);
+            ByteCodec_WriteI16Le(dst + 4U, samples[i].id_meas_ma);
+            ByteCodec_WriteI16Le(dst + 6U, samples[i].iq_cog_ma);
+            ByteCodec_WriteI16Le(dst + 8U, samples[i].vel_mrads);
+            ByteCodec_WriteI16Le(dst + 10U, samples[i].pos_mrad);
+            ByteCodec_WriteI16Le(dst + 12U, samples[i].trq_mnm);
+            ByteCodec_WriteI16Le(dst + 14U, samples[i].dist_mnm);
+            wr.pos += 16U;
         }
         return (uint32_t)wr.pos;
     }

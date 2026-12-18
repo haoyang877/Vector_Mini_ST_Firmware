@@ -7,9 +7,11 @@
 /*
  * [维1] Vector Mini ST (STM32G431) 功率板物理描述：
  * - 对齐现役板卡模拟链路：6 mΩ 低侧分流 × 10x 运放，Vbus 10 kΩ / 1 kΩ 分压 (36.3 V 满量程)。
- * - 硬件 ADC2 注入组开启 4x 过采样并右移 2 位，直接输出 12-bit 均值 (0..4095)。
+ * - 硬件 ADC2 注入组开启 4x 过采样不右移（0..16380），保留完整 14-bit 电流/母线分辨率。
  * - 无母线电流采样、无独立功率管/电机 NTC、无泄放电阻；相电流硬红线 12 A。
  */
+#define MINI_G431_ADC_OS4_MAX 16380U
+
 static const BoardSpec s_board_spec = {
     .board_id = 0x0102U,
     .hw_revision = 1U,
@@ -19,19 +21,19 @@ static const BoardSpec s_board_spec = {
 
     .current_topology = CURRENT_TOPO_3SHUNT_LOWSIDE,
     .adc_vref_v = 3.3f,
-    .adc_full_scale = 4095U,
+    .adc_full_scale = MINI_G431_ADC_OS4_MAX,
     .phase_shunt_ohm = 0.006f,
     .phase_amp_gain = 10.0f,
     .phase_sign = {1, 1, 1}, /* 实板自检验证：A/B/C 正向微脉冲对应 ADC 码值上升（流入绕组为正） */
     .phase_adc_map = {MCU_ADC_IA, MCU_ADC_IB, MCU_ADC_IC},
-    .offset_min_counts = 1800U,
-    .offset_max_counts = 2300U,
+    .offset_min_counts = 7200U, /* 对应单次 1800..2300，4x 累加不右移 */
+    .offset_max_counts = 9200U,
     .offset_sample_target = 64U,
     .min_duty = 0.03f,
     .max_duty = 0.95f,
     .max_3shunt_duty = 0.86f,
 
-    .vbus_scale_v_per_lsb = (3.3f / 4095.0f) * 11.0f,
+    .vbus_scale_v_per_lsb = (3.3f / (float)MINI_G431_ADC_OS4_MAX) * 11.0f,
     .vbus_offset_v = 0.0f,
     .has_ibus_sense = false,
     .ibus_scale_a_per_lsb = 0.0f,
@@ -116,7 +118,7 @@ Board_AccumulateOffsets(uint8_t axis, const uint16_t raw_adc[], BoardOffsetState
     return offsets->ready;
 }
 
-#define MINI_G431_A_PER_LSB (3.3f / (4095.0f * 0.006f * 10.0f))
+#define MINI_G431_A_PER_LSB (3.3f / ((float)MINI_G431_ADC_OS4_MAX * 0.006f * 10.0f))
 
 PLAT_FAST_FUNC void Board_ConvertElectrical(uint8_t axis,
                              const uint16_t raw_adc[],
@@ -125,25 +127,13 @@ PLAT_FAST_FUNC void Board_ConvertElectrical(uint8_t axis,
                              BoardElectricalSample *out)
 {
     (void)axis;
-    (void)last_duty;
     const float a_per_lsb = MINI_G431_A_PER_LSB;
 
     out->vbus_v = (float)raw_adc[MCU_ADC_VBUS] * s_board_spec.vbus_scale_v_per_lsb;
     out->ibus_a = NAN;
-    bool saturated = false;
-    float i_abc[3];
-    for (unsigned ch = 0U; ch < 3U; ++ch)
-    {
-        uint16_t raw = raw_adc[s_board_spec.phase_adc_map[ch]];
-        if (raw == 0U || raw >= s_board_spec.adc_full_scale)
-        {
-            saturated = true;
-        }
-        i_abc[ch] = ((float)raw - offsets->phase_offset_counts[ch]) * a_per_lsb *
-                    (float)s_board_spec.phase_sign[ch];
-    }
 
-    /* 三下桥高占空比两相重构：舍弃下桥采样窗不足的最高占空比相 */
+    /* 先定位高占空比需抛弃相：避免该相因下桥采样窗不足踩轨时误置 saturated 触发假故障 */
+    unsigned discard_idx = 3U;
     if (s_board_spec.current_topology == CURRENT_TOPO_3SHUNT_LOWSIDE && last_duty != NULL)
     {
         unsigned high_idx = 0U;
@@ -157,10 +147,28 @@ PLAT_FAST_FUNC void Board_ConvertElectrical(uint8_t axis,
         }
         if (last_duty[high_idx] > s_board_spec.max_3shunt_duty)
         {
-            unsigned other1 = (high_idx + 1U) % 3U;
-            unsigned other2 = (high_idx + 2U) % 3U;
-            i_abc[high_idx] = -(i_abc[other1] + i_abc[other2]);
+            discard_idx = high_idx;
         }
+    }
+
+    bool saturated = false;
+    float i_abc[3];
+    for (unsigned ch = 0U; ch < 3U; ++ch)
+    {
+        uint16_t raw = raw_adc[s_board_spec.phase_adc_map[ch]];
+        if (ch != discard_idx && (raw == 0U || raw >= s_board_spec.adc_full_scale))
+        {
+            saturated = true;
+        }
+        i_abc[ch] = ((float)raw - offsets->phase_offset_counts[ch]) * a_per_lsb *
+                    (float)s_board_spec.phase_sign[ch];
+    }
+
+    /* 三下桥高占空比两相重构：舍弃下桥采样窗不足的最高占空比相（零取模查表） */
+    if (discard_idx < 3U)
+    {
+        static const uint8_t s_other[3][2] = {{1U, 2U}, {2U, 0U}, {0U, 1U}};
+        i_abc[discard_idx] = -(i_abc[s_other[discard_idx][0]] + i_abc[s_other[discard_idx][1]]);
     }
 
     out->ia_a = i_abc[0];

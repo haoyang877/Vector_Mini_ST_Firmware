@@ -18,6 +18,8 @@ typedef struct
     float lq_h;                     /* q 轴电感（SPMSM 时 lq == ld） */
     float flux_wb;                  /* 永磁体磁链 */
     float torque_constant_nm_per_a; /* Kt = 1.5 * pole_pairs * flux_wb */
+    float inv_ld_h;                 /* 派生：1 / ld_h（供 20/30 kHz Smith 预测零除法使用） */
+    float inv_lq_h;                 /* 派生：1 / lq_h */
     bool identified_valid;
 } MotorElectrical;
 

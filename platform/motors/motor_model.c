@@ -30,8 +30,10 @@ PlatformStatus MotorModel_ResolveAndClamp(MotorConfig *cfg,
         return PLAT_ERR_OUT_OF_RANGE;
     }
 
-    /* 统一力矩常数 Kt = 1.5 * pole_pairs * flux_wb（电机轴 N·m/A） */
+    /* 统一力矩常数 Kt = 1.5 * pole_pairs * flux_wb（电机轴 N·m/A）及电感倒数预计算 */
     elec->torque_constant_nm_per_a = 1.5f * (float)elec->pole_pairs * elec->flux_wb;
+    elec->inv_ld_h = 1.0f / elec->ld_h;
+    elec->inv_lq_h = 1.0f / elec->lq_h;
     elec->identified_valid = true;
 
     /* 零极点对消自动整定电流环 PI（current_bandwidth_hz > 0 时生效） */

@@ -2754,7 +2754,7 @@ static void test_22_smith_current_loop_and_30khz_mode(void)
     assert(rise20_us <= 200.0f && settle20_us <= 450.0f && os20_pct < 10.0f);
     assert(rise30_us <= 180.0f && os30_pct < 10.0f);
     assert(tel30.state == AXIS_STATE_RUN && tel30.fault_bits == 0U);
-    puts("[PASS] Test 22: 0.5-Tick Smith Predictor, Conditional Voltage-Circle Anti-Windup & 30kHz FOC");
+    puts("[PASS] Test 22: 0.25-Tick Smith Predictor, Scaled Voltage-Circle Anti-Windup & 30kHz FOC");
 }
 
 int main(void)

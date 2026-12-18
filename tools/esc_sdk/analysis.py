@@ -369,8 +369,8 @@ def compute_step_bode(
     n = min(len(c) for c in valid_caps)
     if freqs_hz is None:
         f_lo = max(50.0, float(sample_rate_hz) / float(n))
-        f_hi = min(2500.0, 0.20 * float(sample_rate_hz))
-        n_pts = 24
+        f_hi = min(4500.0, 0.25 * float(sample_rate_hz))
+        n_pts = 28
         freqs_hz = [round(f_lo * ((f_hi / f_lo) ** (i / (n_pts - 1))), 1) for i in range(n_pts)]
 
     # 对齐步进沿并求各次差分脉冲响应平均，降低 ADC 白噪声
@@ -615,7 +615,7 @@ function plotBode(svgId, key, color, refY, refLabel) {{
   const pts = P.map(p=>`${{tx(p.freq_hz).toFixed(1)}},${{ty(p[key]).toFixed(1)}}`).join(" ");
   out += `<polyline fill="none" stroke="${{color}}" stroke-width="2.4" points="${{pts}}"/>`;
   for (const p of P) out += `<circle cx="${{tx(p.freq_hz).toFixed(1)}}" cy="${{ty(p[key]).toFixed(1)}}" r="3" fill="${{color}}"/>`;
-  for (const fv of [1,2,5,10,20,50,100,200,500,1000,2000]) {{
+  for (const fv of [1,2,5,10,20,50,100,200,500,1000,2000,3000,4000]) {{
     if (fv >= P[0].freq_hz*0.95 && fv <= P[P.length-1].freq_hz*1.05) {{
       const xf = tx(fv);
       out += `<text x="${{xf}}" y="${{H-10}}" fill="#94a3b8" font-size="11" text-anchor="middle">${{fv}}Hz</text>`;

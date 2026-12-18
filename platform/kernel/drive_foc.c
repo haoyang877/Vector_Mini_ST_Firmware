@@ -243,6 +243,32 @@ static FOC_COLD void apply_bus_pump_clamp(FocKernelState *foc,
     }
 }
 
+/* 电压圆限幅 + 条件积分防饱和（零栈参纯寄存器冷函数，驻留 Flash）：
+ * - 输入 int_d_cand/int_q_cand 通过 foc->prev_vd_v/prev_vq_v 暂存传递，返回 v_norm_v，
+ *   并直接将饱和后的 (vd, vq) 写回 foc->prev_vd_v/prev_vq_v、防饱和积分写回 id/iq_integral_v。 */
+static FOC_COLD float clamp_voltage_circle_cold(FocKernelState *foc,
+                                                float raw_vd_v,
+                                                float raw_vq_v,
+                                                float err_d_a,
+                                                float err_q_a,
+                                                float ff_q_v,
+                                                float v_max_v)
+{
+    float v_norm_v = sqrtf(raw_vd_v * raw_vd_v + raw_vq_v * raw_vq_v);
+    float scale = v_max_v / v_norm_v;
+    float vd_v = raw_vd_v * scale;
+    float vq_v = raw_vq_v * scale;
+    float int_d_v = ((raw_vd_v - vd_v) * err_d_a > 0.0f) ? foc->id_integral_v : foc->prev_vd_v;
+    float int_q_v = ((raw_vq_v - vq_v) * err_q_a > 0.0f) ? foc->iq_integral_v : foc->prev_vq_v;
+    float q_lo = MathFast_Clamp(-v_max_v - ff_q_v, -v_max_v, 0.0f);
+    float q_hi = MathFast_Clamp(v_max_v - ff_q_v, 0.0f, v_max_v);
+    foc->id_integral_v = MathFast_Clamp(int_d_v, -v_max_v, v_max_v);
+    foc->iq_integral_v = MathFast_Clamp(int_q_v, q_lo, q_hi);
+    foc->prev_vd_v = vd_v;
+    foc->prev_vq_v = vq_v;
+    return v_norm_v;
+}
+
 static FOC_COLD void
 apply_two_phase_duty(float vd_v, float vbus_v, uint8_t phase_mask_abc, float out_duty[3])
 {
@@ -402,43 +428,57 @@ PLAT_FAST_NOINLINE void DriveFoc_StepFast(FocKernelState *foc,
             }
         }
 
-        float err_d_a = id_ref_a - id_a;
-        float err_q_a = iq_ref_a - iq_a;
-
-        /* 离散复矢量电流环 PI（兼顾凸极 Ld/Lq + 电压饱和跨轴防积分饱和）+ 纯净反电势前馈：
-         * - 线性区：积分器注入复矢量交叉项对消复极点 (R + s*L + j*we*L)，避免带噪实测电流前馈放大高频噪声；
-         * - 电压饱和区：自动关断跨轴耦合积分，防止 q 轴饱和大误差串入 d 轴诱发非预期弱磁。 */
         float we_dt = MathFast_Clamp(elec_vel_rad_s * dt_s, -0.35f, 0.35f);
         float ff_q_v = elec_vel_rad_s * cfg->electrical.flux_wb;
 
+        float err_d_a = id_ref_a - id_a;
+        float err_q_a = iq_ref_a - iq_a;
+
+        /* 离散复矢量电流环 PI + 0.5 拍在途电压 Smith 预测（Kp * (0.5*dt/L) = pi*bw*dt 精确消元，
+         * 适用于凸极/隐极全电机、零除法、稳态 prev_v==int+ff 严格无偏、积分吃真测误差保零静差） */
+        float alpha = 0.0f;
+        if (!cmd->direct_dq_raw && foc->prev_v_valid)
+        {
+            alpha = PLAT_PI * cfg->tuning.current_bandwidth_hz * dt_s;
+            if (alpha > 0.45f)
+            {
+                alpha = 0.45f;
+            }
+        }
         float int_d_cand_v = foc->id_integral_v + cfg->tuning.id_ki * err_d_a * dt_s;
         float int_q_cand_v = foc->iq_integral_v + cfg->tuning.iq_ki * err_q_a * dt_s;
-        float raw_vd_v = cfg->tuning.id_kp * err_d_a + int_d_cand_v;
-        float raw_vq_v = cfg->tuning.iq_kp * err_q_a + int_q_cand_v + ff_q_v;
+        float raw_vd_v = cfg->tuning.id_kp * err_d_a + int_d_cand_v -
+                         alpha * (foc->prev_vd_v - foc->id_integral_v);
+        float raw_vq_v = cfg->tuning.iq_kp * err_q_a + int_q_cand_v + ff_q_v -
+                         alpha * (foc->prev_vq_v - foc->iq_integral_v - ff_q_v);
 
-        /* 电压圆限幅 + 无分支 Back-Calculation 防饱和（未饱和且未触发弱磁时零 sqrtf/VDIV 开销） */
+        /* 电压圆限幅 + 条件积分防饱和：
+         * - 大阶跃 P 项触发电压圆限幅时仅冻结同向积分（绝不把积分器反向抽负拖慢上升沿）；
+         * - 高反电势稳态饱和时把积分器钳回剩余可用电压余量 (v_max - ff_q)，确保退饱和零滞后恢复。 */
         float v_sq = raw_vd_v * raw_vd_v + raw_vq_v * raw_vq_v;
         float v_norm_v = 0.0f;
         bool v_norm_ready = false;
-        float d_upd = -cfg->tuning.iq_kp * we_dt * err_q_a;
-        float q_upd = cfg->tuning.id_kp * we_dt * err_d_a;
         if (v_sq > v_max_v * v_max_v && v_sq > 1e-12f)
         {
-            v_norm_v = sqrtf(v_sq);
+            foc->prev_vd_v = int_d_cand_v;
+            foc->prev_vq_v = int_q_cand_v;
+            v_norm_v = clamp_voltage_circle_cold(
+                foc, raw_vd_v, raw_vq_v, err_d_a, err_q_a, ff_q_v, v_max_v);
             v_norm_ready = true;
-            float scale = v_max_v / v_norm_v;
-            vd_v = raw_vd_v * scale;
-            vq_v = raw_vq_v * scale;
-            d_upd = 0.5f * (vd_v - raw_vd_v);
-            q_upd = 0.5f * (vq_v - raw_vq_v);
+            vd_v = foc->prev_vd_v;
+            vq_v = foc->prev_vq_v;
         }
         else
         {
             vd_v = raw_vd_v;
             vq_v = raw_vq_v;
+            foc->id_integral_v = MathFast_Clamp(
+                int_d_cand_v - cfg->tuning.iq_kp * we_dt * err_q_a, -v_max_v, v_max_v);
+            foc->iq_integral_v = MathFast_Clamp(
+                int_q_cand_v + cfg->tuning.id_kp * we_dt * err_d_a, -v_max_v, v_max_v);
+            foc->prev_vd_v = vd_v;
+            foc->prev_vq_v = vq_v;
         }
-        foc->id_integral_v = MathFast_Clamp(int_d_cand_v + d_upd, -v_max_v, v_max_v);
-        foc->iq_integral_v = MathFast_Clamp(int_q_cand_v + q_upd, -v_max_v, v_max_v);
 
         foc_update_field_weakening(foc,
                                    cfg,

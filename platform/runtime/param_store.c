@@ -595,27 +595,22 @@ PlatformStatus ParamStore_SaveUser(ParamStoreContext *store, uint8_t axis)
     page_buf.hdr.crc32 = compute_user_page_crc(&page_buf.hdr, page_buf.records);
 
     PlatformStatus st = Mcu_FlashErasePage(target_addr);
-    if (st != PLAT_OK)
+    if (st == PLAT_OK)
     {
-        store->saved_revision = 0U;
-        store->last_save_failed = true;
-        return st;
+        st = Mcu_FlashWrite(target_addr, &page_buf, total_bytes);
     }
-    st = Mcu_FlashWrite(target_addr, &page_buf, total_bytes);
-    if (st != PLAT_OK)
-    {
-        store->saved_revision = 0U;
-        store->last_save_failed = true;
-        return st;
-    }
-
     UserParamPageHeader verify_hdr;
     const ParamKvRecord *verify_rec = NULL;
-    if (!validate_user_page(target_addr, layout->user_page_bytes, &verify_hdr, &verify_rec))
+    if (st == PLAT_OK &&
+        !validate_user_page(target_addr, layout->user_page_bytes, &verify_hdr, &verify_rec))
+    {
+        st = PLAT_ERR_CRC;
+    }
+    if (st != PLAT_OK)
     {
         store->saved_revision = 0U;
         store->last_save_failed = true;
-        return PLAT_ERR_CRC;
+        return st;
     }
     store->active_page_addr = target_addr;
     store->active_sequence = verify_hdr.sequence;

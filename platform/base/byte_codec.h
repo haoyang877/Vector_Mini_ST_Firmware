@@ -21,7 +21,13 @@
 
 BYTE_CODEC_INLINE uint16_t ByteCodec_ReadU16Le(const uint8_t *p)
 {
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    uint16_t v = 0U;
+    memcpy(&v, p, sizeof(v));
+    return v;
+#else
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8U));
+#endif
 }
 
 BYTE_CODEC_INLINE int16_t ByteCodec_ReadI16Le(const uint8_t *p)
@@ -31,8 +37,14 @@ BYTE_CODEC_INLINE int16_t ByteCodec_ReadI16Le(const uint8_t *p)
 
 BYTE_CODEC_INLINE uint32_t ByteCodec_ReadU32Le(const uint8_t *p)
 {
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    uint32_t v = 0U;
+    memcpy(&v, p, sizeof(v));
+    return v;
+#else
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8U) | ((uint32_t)p[2] << 16U) |
            ((uint32_t)p[3] << 24U);
+#endif
 }
 
 BYTE_CODEC_INLINE int32_t ByteCodec_ReadI32Le(const uint8_t *p)
@@ -50,8 +62,12 @@ BYTE_CODEC_INLINE float ByteCodec_ReadF32Le(const uint8_t *p)
 
 BYTE_CODEC_INLINE void ByteCodec_WriteU16Le(uint8_t *p, uint16_t v)
 {
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    memcpy(p, &v, sizeof(v));
+#else
     p[0] = (uint8_t)(v & 0xFFU);
     p[1] = (uint8_t)((v >> 8U) & 0xFFU);
+#endif
 }
 
 BYTE_CODEC_INLINE void ByteCodec_WriteI16Le(uint8_t *p, int16_t v)
@@ -61,10 +77,14 @@ BYTE_CODEC_INLINE void ByteCodec_WriteI16Le(uint8_t *p, int16_t v)
 
 BYTE_CODEC_INLINE void ByteCodec_WriteU32Le(uint8_t *p, uint32_t v)
 {
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    memcpy(p, &v, sizeof(v));
+#else
     p[0] = (uint8_t)(v & 0xFFU);
     p[1] = (uint8_t)((v >> 8U) & 0xFFU);
     p[2] = (uint8_t)((v >> 16U) & 0xFFU);
     p[3] = (uint8_t)((v >> 24U) & 0xFFU);
+#endif
 }
 
 BYTE_CODEC_INLINE void ByteCodec_WriteI32Le(uint8_t *p, int32_t v)

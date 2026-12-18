@@ -16,7 +16,7 @@ static const BoardSpec s_board_spec = {
     .board_id = 0x0102U,
     .hw_revision = 1U,
     .axis_count = 1U,
-    .max_pwm_freq_hz = 25000U,
+    .max_pwm_freq_hz = 30000U,
     .deadtime_ns = 250U,
 
     .current_topology = CURRENT_TOPO_3SHUNT_LOWSIDE,

@@ -14,7 +14,10 @@ void Biquad_Reset(BiquadFilterState *filter)
     }
 }
 
-void Biquad_ConfigureNotch(BiquadFilterState *filter, const BiquadStageConfig *cfg, float sample_hz)
+static void configure_biquad(BiquadFilterState *filter,
+                             const BiquadStageConfig *cfg,
+                             float sample_hz,
+                             bool is_lowpass)
 {
     if (filter == NULL)
     {
@@ -27,9 +30,10 @@ void Biquad_ConfigureNotch(BiquadFilterState *filter, const BiquadStageConfig *c
         return;
     }
 
-    float q =
-        (isfinite(cfg->quality_factor) && cfg->quality_factor >= 0.5f) ? cfg->quality_factor : 4.0f;
-    float depth = MathFast_Clamp(cfg->notch_depth, 0.0f, 0.9f);
+    float q_min = is_lowpass ? 0.3f : 0.5f;
+    float q_def = is_lowpass ? 0.70710678f : 4.0f;
+    float q = (isfinite(cfg->quality_factor) && cfg->quality_factor >= q_min) ? cfg->quality_factor
+                                                                              : q_def;
     float w0 = PLAT_TWO_PI * cfg->center_freq_hz / sample_hz;
     float sin_w0 = 0.0f;
     float cos_w0 = 1.0f;
@@ -37,46 +41,36 @@ void Biquad_ConfigureNotch(BiquadFilterState *filter, const BiquadStageConfig *c
     float alpha = sin_w0 / (2.0f * q);
     float inv_a0 = 1.0f / (1.0f + alpha);
 
-    /* 可调深度陷波双二阶系数：直流增益严格为 1.0，f0 处增益精确为 depth */
-    filter->b0 = (1.0f + depth * alpha) * inv_a0;
-    filter->b1 = (-2.0f * cos_w0) * inv_a0;
-    filter->b2 = (1.0f - depth * alpha) * inv_a0;
+    if (is_lowpass)
+    {
+        float one_minus_cos = 1.0f - cos_w0;
+        filter->b0 = (0.5f * one_minus_cos) * inv_a0;
+        filter->b1 = one_minus_cos * inv_a0;
+        filter->b2 = filter->b0;
+    }
+    else
+    {
+        /* 可调深度陷波双二阶系数：直流增益严格为 1.0，f0 处增益精确为 depth */
+        float depth = MathFast_Clamp(cfg->notch_depth, 0.0f, 0.9f);
+        filter->b0 = (1.0f + depth * alpha) * inv_a0;
+        filter->b1 = (-2.0f * cos_w0) * inv_a0;
+        filter->b2 = (1.0f - depth * alpha) * inv_a0;
+    }
     filter->a1 = (-2.0f * cos_w0) * inv_a0;
     filter->a2 = (1.0f - alpha) * inv_a0;
     filter->active = true;
+}
+
+void Biquad_ConfigureNotch(BiquadFilterState *filter, const BiquadStageConfig *cfg, float sample_hz)
+{
+    configure_biquad(filter, cfg, sample_hz, false);
 }
 
 void Biquad_ConfigureLowpass(BiquadFilterState *filter,
                              const BiquadStageConfig *cfg,
                              float sample_hz)
 {
-    if (filter == NULL)
-    {
-        return;
-    }
-    memset(filter, 0, sizeof(*filter));
-    if (cfg == NULL || !cfg->enabled || !(cfg->center_freq_hz > 1.0f) ||
-        !(sample_hz > 2.2f * cfg->center_freq_hz))
-    {
-        return;
-    }
-
-    float q = (isfinite(cfg->quality_factor) && cfg->quality_factor >= 0.3f) ? cfg->quality_factor
-                                                                             : 0.70710678f;
-    float w0 = PLAT_TWO_PI * cfg->center_freq_hz / sample_hz;
-    float sin_w0 = 0.0f;
-    float cos_w0 = 1.0f;
-    MathFast_SinCosQ15((uint16_t)(w0 * PLAT_RAD_TO_Q15 + 0.5f), &sin_w0, &cos_w0);
-    float alpha = sin_w0 / (2.0f * q);
-    float inv_a0 = 1.0f / (1.0f + alpha);
-    float one_minus_cos = 1.0f - cos_w0;
-
-    filter->b0 = (0.5f * one_minus_cos) * inv_a0;
-    filter->b1 = one_minus_cos * inv_a0;
-    filter->b2 = filter->b0;
-    filter->a1 = (-2.0f * cos_w0) * inv_a0;
-    filter->a2 = (1.0f - alpha) * inv_a0;
-    filter->active = true;
+    configure_biquad(filter, cfg, sample_hz, true);
 }
 
 float Biquad_Step(BiquadFilterState *filter, float input)

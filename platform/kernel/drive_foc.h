@@ -37,6 +37,8 @@ typedef struct
     float last_duty[3];
     float prev_v_alpha_v;
     float prev_v_beta_v;
+    float prev_vd_v;
+    float prev_vq_v;
     bool prev_v_valid;
 } FocKernelState;
 

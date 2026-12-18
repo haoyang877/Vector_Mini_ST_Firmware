@@ -2554,6 +2554,209 @@ static void test_21_21bit_mt6835_and_model_aided_eso(void)
     puts("[PASS] Test 21: MT6835 21-bit Multi-Turn Precision & 20kHz Model-Aided 3rd-Order ESO");
 }
 
+static void run_sim_ticks_dt(AxisRuntime *axis, uint32_t ticks, float dt_s)
+{
+    uint32_t ms_div = (uint32_t)(0.001f / dt_s + 0.5f);
+    if (ms_div == 0U)
+    {
+        ms_div = 1U;
+    }
+    for (uint32_t i = 0U; i < ticks; ++i)
+    {
+        SimMcu_StepPhysics(0U, dt_s);
+        Axis_FastTick20kHz(axis);
+        if (SimMcu_ConsumeOuterIrq(0U))
+        {
+            Axis_ControlTickOuter(axis);
+        }
+        if (((i + 1U) % ms_div) == 0U)
+        {
+            SimMcu_AdvanceTimeMs(1U);
+            Axis_ServicePoll(axis);
+        }
+    }
+}
+
+static void test_22_smith_current_loop_and_30khz_mode(void)
+{
+    /* Part A: 20 kHz 下 2.0 A 强阶跃触发电压圆限幅（BW=2400 Hz），验证条件积分绝不将 iq_integral_v 抽负且快速收敛 */
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 21U;
+    p->rs_ohm = 1.989f;
+    p->ls_h = 0.000727f;
+    p->flux_wb = 0.01819f;
+    p->inertia_kg_m2 = 0.00315f;
+    p->vbus_v = 26.8f;
+    p->mechanical_jam = true;
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_motor_pole_pairs, PARAM_TYPE_U32, 21U) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_motor_rs_ohm, PARAM_TYPE_F32, f32_to_bits(1.989f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_motor_ld_h, PARAM_TYPE_F32, f32_to_bits(0.000727f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_motor_lq_h, PARAM_TYPE_F32, f32_to_bits(0.000727f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(
+               &axis, PARAM_ID_motor_flux_wb, PARAM_TYPE_F32, f32_to_bits(0.01819f)) == PLAT_OK);
+    assert(Axis_WriteParam(
+               &axis, PARAM_ID_current_bandwidth_hz, PARAM_TYPE_F32, f32_to_bits(2400.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_current_limit_a, PARAM_TYPE_F32, f32_to_bits(7.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_comm_timeout_ms, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    AxisCommand icmd;
+    memset(&icmd, 0, sizeof(icmd));
+    icmd.op = CMD_OP_SET_TARGET;
+    icmd.mode = CTRL_MODE_CURRENT_IQ;
+    icmd.payload.current.iq_a = 0.0f;
+    assert(Axis_PostCommand(&axis, &icmd));
+    run_sim_ticks(&axis, 1U, 40U);
+
+    icmd.payload.current.iq_a = 2.0f;
+    assert(Axis_PostCommand(&axis, &icmd));
+    /* 等待 4 kHz 外环将新目标发布到 20 kHz 快环，从真正阶跃首拍开始精确计时 */
+    for (int w = 0; w < 10 && axis.fast_cmd_buf[axis.fast_cmd_idx].q_ref < 1.0f; ++w)
+    {
+        run_sim_ticks(&axis, 1U, 1U);
+    }
+    float min_int_q = 0.0f;
+    float iq_peak = 0.0f;
+    int t10_k = -1;
+    int t90_k = -1;
+    int t98_k = -1;
+    for (int k = 0; k < 40; ++k)
+    {
+        run_sim_ticks(&axis, 1U, 1U);
+        float iq = axis.fast_status_buf[axis.fast_status_idx].iq_a;
+        if (axis.foc.iq_integral_v < min_int_q)
+        {
+            min_int_q = axis.foc.iq_integral_v;
+        }
+        if (iq > iq_peak)
+        {
+            iq_peak = iq;
+        }
+        if (t10_k < 0 && iq >= 0.2f)
+        {
+            t10_k = k;
+        }
+        if (t90_k < 0 && iq >= 1.8f)
+        {
+            t90_k = k;
+        }
+        if (t98_k < 0 && iq >= 1.96f)
+        {
+            t98_k = k;
+        }
+    }
+    float rise20_us = (t10_k >= 0 && t90_k >= 0) ? (float)(t90_k - t10_k) * 50.0f : 9999.0f;
+    float settle20_us = (t98_k >= 0) ? (float)(t98_k + 1) * 50.0f : 9999.0f;
+    float os20_pct = fmaxf(0.0f, (iq_peak - 2.0f) / 2.0f * 100.0f);
+
+    /* Part B: 30 kHz PWM+FOC (outer=5 kHz) 2500 Hz 带宽闭环验证 */
+    SimMcu_ResetAll();
+    static AxisRuntime axis30;
+    SimAxisPlant *p30 = SimMcu_GetPlant(0U);
+    p30->pole_pairs = 21U;
+    p30->rs_ohm = 1.989f;
+    p30->ls_h = 0.000727f;
+    p30->flux_wb = 0.01819f;
+    p30->inertia_kg_m2 = 0.00315f;
+    p30->vbus_v = 26.8f;
+    p30->mechanical_jam = true;
+
+    AxisInitOptions opt30 = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 30000U,
+        .outer_freq_hz = 5000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis30, &opt30) == PLAT_OK);
+    assert(Axis_WriteParam(&axis30, PARAM_ID_motor_pole_pairs, PARAM_TYPE_U32, 21U) == PLAT_OK);
+    assert(Axis_WriteParam(&axis30, PARAM_ID_motor_rs_ohm, PARAM_TYPE_F32, f32_to_bits(1.989f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis30, PARAM_ID_motor_ld_h, PARAM_TYPE_F32, f32_to_bits(0.000727f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis30, PARAM_ID_motor_lq_h, PARAM_TYPE_F32, f32_to_bits(0.000727f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(
+               &axis30, PARAM_ID_motor_flux_wb, PARAM_TYPE_F32, f32_to_bits(0.01819f)) == PLAT_OK);
+    assert(Axis_WriteParam(
+               &axis30, PARAM_ID_current_bandwidth_hz, PARAM_TYPE_F32, f32_to_bits(2600.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis30, PARAM_ID_current_limit_a, PARAM_TYPE_F32, f32_to_bits(7.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis30, PARAM_ID_comm_timeout_ms, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+    run_sim_ticks_dt(&axis30, 120U, axis30.fast_dt_s);
+
+    icmd.payload.current.iq_a = 0.0f;
+    assert(Axis_PostCommand(&axis30, &icmd));
+    run_sim_ticks_dt(&axis30, 40U, axis30.fast_dt_s);
+
+    icmd.payload.current.iq_a = 1.5f;
+    assert(Axis_PostCommand(&axis30, &icmd));
+    for (int w = 0; w < 10 && axis30.fast_cmd_buf[axis30.fast_cmd_idx].q_ref < 1.0f; ++w)
+    {
+        run_sim_ticks_dt(&axis30, 1U, axis30.fast_dt_s);
+    }
+    float iq30_peak = 0.0f;
+    int t10_30 = -1;
+    int t90_30 = -1;
+    for (int k = 0; k < 60; ++k)
+    {
+        run_sim_ticks_dt(&axis30, 1U, axis30.fast_dt_s);
+        float iq = axis30.fast_status_buf[axis30.fast_status_idx].iq_a;
+        if (iq > iq30_peak)
+        {
+            iq30_peak = iq;
+        }
+        if (t10_30 < 0 && iq >= 0.15f)
+        {
+            t10_30 = k;
+        }
+        if (t90_30 < 0 && iq >= 1.35f)
+        {
+            t90_30 = k;
+        }
+    }
+    float rise30_us =
+        (t10_30 >= 0 && t90_30 >= 0) ? (float)(t90_30 - t10_30) * (1e6f / 30000.0f) : 9999.0f;
+    float os30_pct = fmaxf(0.0f, (iq30_peak - 1.5f) / 1.5f * 100.0f);
+    AxisTelemetry tel30;
+    Axis_ReadTelemetry(&axis30, &tel30);
+    printf("  Smith+AntiWindup 20kHz 2A@2400Hz: min_int_q=%.3f V, tr=%.0f us, t98=%.0f us, OS=%.1f%% | "
+           "30kHz 1.5A@2600Hz: tr=%.0f us, OS=%.1f%%, faults=0x%X\n",
+           min_int_q,
+           rise20_us,
+           settle20_us,
+           os20_pct,
+           rise30_us,
+           os30_pct,
+           tel30.fault_bits);
+    assert(min_int_q >= -0.05f);
+    assert(rise20_us <= 200.0f && settle20_us <= 450.0f && os20_pct < 10.0f);
+    assert(rise30_us <= 180.0f && os30_pct < 10.0f);
+    assert(tel30.state == AXIS_STATE_RUN && tel30.fault_bits == 0U);
+    puts("[PASS] Test 22: 0.5-Tick Smith Predictor, Conditional Voltage-Circle Anti-Windup & 30kHz FOC");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2578,6 +2781,7 @@ int main(void)
     test_19_flux_observer_calib_anti_harmonic_and_preserve_p();
     test_20_foc_core_upgrades_and_3shunt_kcl();
     test_21_21bit_mt6835_and_model_aided_eso();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (21/21)");
+    test_22_smith_current_loop_and_30khz_mode();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (22/22)");
     return 0;
 }

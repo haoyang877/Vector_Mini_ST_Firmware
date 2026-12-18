@@ -51,7 +51,7 @@ PARAM_ENTRY(0x0307U, abz_cpr, uint32_t, PARAM_TYPE_U32, PARAM_PERM_RW_IDLE,
 
 /* ─── 0x04xx 控制环整定（多数支持 RW_LIVE 无扰热调） ─── */
 PARAM_ENTRY(0x0401U, current_bandwidth_hz, float, PARAM_TYPE_F32, PARAM_PERM_RW_IDLE,
-            PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 1000.0f, 0.0f, 3000.0f, "Hz", "电流环带宽（>0自动整定PI）")
+            PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 1000.0f, 0.0f, 4000.0f, "Hz", "电流环带宽（>0自动整定PI）")
 PARAM_ENTRY(0x0402U, id_kp, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
             PARAM_FLAG_PERSISTENT, 1.5f, 0.0f, 100.0f, "V/A", "d 轴电流环比例增益")
 PARAM_ENTRY(0x0403U, id_ki, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
@@ -127,7 +127,7 @@ PARAM_ENTRY(0x0604U, load_backdrive_efficiency, float, PARAM_TYPE_F32, PARAM_PER
 PARAM_ENTRY(0x0605U, load_output_direction, int32_t, PARAM_TYPE_I32, PARAM_PERM_RW_IDLE,
             PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 1, -1, 1, "sign", "输出轴方向 (+1/-1)")
 PARAM_ENTRY(0x0606U, load_inertia_eq, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
-            PARAM_FLAG_PERSISTENT, 0.0f, 0.0f, 5000.0f, "kg*m^2|kg", "输出端等效惯量或等效质量")
+            PARAM_FLAG_PERSISTENT | PARAM_FLAG_RECOMPUTE_DERIVED, 0.0f, 0.0f, 5000.0f, "kg*m^2|kg", "输出端等效惯量或等效质量")
 PARAM_ENTRY(0x0607U, load_viscous_damping, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
             PARAM_FLAG_PERSISTENT, 0.0f, 0.0f, 500.0f, "effort/(unit/s)", "输出端粘性阻尼系数 B")
 PARAM_ENTRY(0x0608U, load_coulomb_friction, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,

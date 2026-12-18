@@ -10,12 +10,12 @@
 YG-ESC-V5.uvmpw      # 统一 Keil MDK 多工程工作区（含 AT32F456 与 STM32G431）
 platform/            # 5 层无环通用核心：base / mcu / boards / motors / sensors / load / kernel / commissioning / runtime / protocol
 compat/              # 历史兼容隔离层：compat/yg_legacy（schema14/OEN3 只读 XIP 与 5 号机 Route A 协议，未勾选产品 0 B 编译）
-products/            # 声明式产品装配（product.yaml、预设、链接脚本、Keil AC6 双目标工程、main）
-shared/              # 跨 APP/Loader/主机共享契约：CAN-FD 帧/CRC、身份页、OTA 邮箱、目标布局
+products/            # 声明式产品装配（product.yaml 含预算、common 通用绑定、预设、链接脚本、Keil AC6 工程、main）
+shared/              # 跨 APP/Loader/主机共享契约：CAN-FD 帧/CRC/黄金向量、身份页、OTA 邮箱、目标布局
 vendor/              # 最小厂商 CMSIS/外设源码与启动汇编（AT32F45x 11 驱动；STM32G4 纯 CMSIS 0 HAL）
-sim/                 # PC 真物理 PMSM 闭环仿真（19 项全平台 + Mini G431 + 7 段 YG 扩展 CAN-FD 双模回归）
-tools/               # 生成器、公共 ARMClang 构建引擎、双芯片构建入口、9 项门禁 verify.py、产线 CLI 与 Servo Studio
-tests/               # 离线 Python 单元测试（22 项）
+sim/                 # PC 真物理 PMSM 闭环仿真（19 项全平台 + Mini G431 + 7 段 YG 扩展 CAN-FD，含 UBSan/ASan）
+tools/               # 生成器、公共构建引擎、双芯片构建、9 项门禁 verify.py、发布流水线 release.py、esc_sdk/、CLI 与 Servo Studio
+tests/               # 离线 Python 单元测试（25 项，含黄金向量与发布清单单测）
 docs/                # 5D 架构契约、产线 CLI 手册与硬件原理图/电机曲线
 outputs/             # git 忽略目录：构建产物、OTA 升级包与验收报告
 ```
@@ -34,8 +34,11 @@ outputs/             # git 忽略目录：构建产物、OTA 升级包与验收�
 ### 命令行一键构建与 9 项离线验证
 
 ```powershell
-# 运行全部 9 项离线门禁（5层DAG/23头独立编译/生成器/19+2项PC仿真/ARMClang/AT32+G431双芯片构建与OTA校验/22单测/Ruff/文档）
+# 运行全部 9 项离线门禁（5层DAG/24头严苛警告/工程与契约同步/UBSan仿真/双MCU声明式预算与OTA/25单测/Ruff/文档）
 python tools/verify.py
+
+# 干净工作树生成离线发布清单与基线增量审计（支持 --baseline <旧清单>）
+python tools/release.py
 
 # 单独构建 AT32F456 或 STM32G431 双目标并验证官方 Loader OTA 包
 python tools/build_at32f456.py

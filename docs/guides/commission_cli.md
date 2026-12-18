@@ -10,9 +10,11 @@
 | [armclang_build.py](../../tools/armclang_build.py) | Keil AC6 公共交叉编译、链接、`.map/.htm` 解析与官方 Loader OTA 离线打包校验引擎 | 否 |
 | [build_at32f456.py](../../tools/build_at32f456.py) | 声明式 AT32F456 双目标构建入口（复用 `armclang_build.py`） | 否 |
 | [build_stm32g431.py](../../tools/build_stm32g431.py) | 声明式 STM32G431 双目标构建入口（复用 `armclang_build.py`） | 否 |
-| [verify.py](../../tools/verify.py) | 执行 9 项离线门禁（5 层全仓 DAG、23 头独立编译、生成器、19+2 项仿真、双 MCU 构建 + OTA、22 单测、Ruff、文档卫生） | 否 |
-| [commission_cli.py](../../tools/commission_cli.py) | 5D 产线一键巡检、参数管理、标定编排、齿槽闭环对比验收与 CAN-FD OTA 升级 | 仅显式传入 `--dll` 的实机子命令 |
-| [servo_studio.py](../../tools/servo_studio.py) | 零依赖本地 Web 可视化调试台（5D Servo Studio，搭配 [studio_ui.html](../../tools/studio_ui.html)） | 仅用户在网页点击实机「连接」后 |
+| [verify.py](../../tools/verify.py) | 执行 9 项离线门禁（63 文件 5 层 DAG、24 头严苛警告、`.uvprojx`/契约同步、UBSan 仿真、声明式预算双 MCU 构建 + OTA、25 单测、Ruff、文档卫生） | 否 |
+| [release.py](../../tools/release.py) | 干净工作树发布流水线：自动核验 9/9 门禁、双 MCU `.bin`/OTA 包 SHA-256 及相对基线的体积/SRAM/栈深增量并输出 `release_manifest.json` | 否 |
+| [esc_sdk](../../tools/esc_sdk/__init__.py) | 公共 Python 上位机 SDK（拆分 `params` / `protocol` / `client` / `analysis` / `motion` / `mock_transport`，供 CLI 与 Servo Studio 共用） | 否（按注入总线而定） |
+| [commission_cli.py](../../tools/commission_cli.py) | 5D 产线一键巡检、参数管理、标定编排、齿槽闭环对比验收与 CAN-FD OTA 升级（复用 `esc_sdk`） | 仅显式传入 `--dll` 的实机子命令 |
+| [servo_studio.py](../../tools/servo_studio.py) | 零依赖本地 Web 可视化调试台（5D Servo Studio，直接依赖 `esc_sdk` 与 [studio_ui.html](../../tools/studio_ui.html)） | 仅用户在网页点击实机「连接」后 |
 
 ## 离线构建与自检
 
@@ -27,6 +29,9 @@ python tools/commission_cli.py params list
 
 # 3. 离线运行内置仿真节点全流程自检（身份、6 项标定、齿槽频谱验收与 JSON 报告）
 python tools/commission_cli.py check-offline --out outputs/commission_cli_offline_check.json
+
+# 4. 在干净工作树上执行离线发布校验与相对基线增量审计
+python tools/release.py --out outputs/release/release_manifest.json
 ```
 
 ## 实机命令与安全前置条件

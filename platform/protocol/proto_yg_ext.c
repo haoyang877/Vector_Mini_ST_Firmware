@@ -132,15 +132,15 @@ uint8_t YgExt_MapStateToWire(AxisState st)
     switch (st)
     {
     case AXIS_STATE_OFF:
-        return 5U; /* IDLE */
+        return YG_WIRE_STATE_IDLE;
     case AXIS_STATE_RUN:
-        return 6U; /* RUNNING */
+        return YG_WIRE_STATE_RUNNING;
     case AXIS_STATE_CALIBRATE:
-        return 4U; /* CALIBRATION */
+        return YG_WIRE_STATE_CALIBRATION;
     case AXIS_STATE_FAULT:
-        return 8U; /* FAULT */
+        return YG_WIRE_STATE_FAULT;
     default:
-        return 3U;
+        return YG_WIRE_STATE_INIT;
     }
 }
 
@@ -150,15 +150,15 @@ uint8_t YgExt_MapModeToWire(ControlMode m)
     {
     case CTRL_MODE_TORQUE:
     case CTRL_MODE_CURRENT_IQ:
-        return 1U;
+        return YG_WIRE_MODE_TORQUE;
     case CTRL_MODE_SPEED:
-        return 2U;
+        return YG_WIRE_MODE_SPEED;
     case CTRL_MODE_POSITION_OTG:
-        return 3U;
+        return YG_WIRE_MODE_POSITION;
     case CTRL_MODE_MIT_IMPEDANCE:
-        return 4U;
+        return YG_WIRE_MODE_MIT;
     default:
-        return 0U;
+        return YG_WIRE_MODE_NONE;
     }
 }
 
@@ -231,7 +231,8 @@ void YgExt_SendFrame(const ProtocolBusLink *link,
                      const uint8_t *payload,
                      uint32_t payload_len)
 {
-    YgExt_SendFramePrio(link, 3U, flags, dst_node, msg_type, seq, payload, payload_len);
+    YgExt_SendFramePrio(
+        link, YG_CAN_PRIO_NORMAL, flags, dst_node, msg_type, seq, payload, payload_len);
 }
 
 void YgExt_SendReply(const ProtocolBusLink *link,
@@ -261,31 +262,46 @@ encode_feedback_44b(const DriveService *svc, uint16_t code, uint16_t seq, uint8_
     ByteWriter_PutU16(&wr, code);
     ByteWriter_PutU16(&wr, seq);
     ByteWriter_PutU32(&wr, YgExt_MapFaultsToWire(tel.fault_bits));
-    ByteWriter_PutU32(&wr, 0x80000000U);
-    ByteWriter_PutI32(&wr, YgExt_ScaleClamp(tel.joint_pos_rad, 1000.0f, INT32_MAX, 1U << 1U, &valid));
-    ByteWriter_PutU32(&wr, 0x80000000U);
+    ByteWriter_PutU32(&wr, YG_INVALID_I32);
     ByteWriter_PutI32(
-        &wr, YgExt_ScaleClamp(tel.joint_vel_rad_s, 1000.0f, INT32_MAX, 1U << 3U, &valid));
+        &wr, YgExt_ScaleClamp(tel.joint_pos_rad, 1000.0f, INT32_MAX, YG_FB_VALID_POS, &valid));
+    ByteWriter_PutU32(&wr, YG_INVALID_I32);
+    ByteWriter_PutI32(
+        &wr, YgExt_ScaleClamp(tel.joint_vel_rad_s, 1000.0f, INT32_MAX, YG_FB_VALID_VEL, &valid));
     ByteWriter_PutU16(&wr, 0U); /* [24..25] valid 回填 */
     ByteWriter_PutI16(
-        &wr, (int16_t)YgExt_ScaleClamp(tel.vbus_v, 100.0f, INT16_MAX, 1U << 4U, &valid));
-    ByteWriter_PutU16(&wr, 0x8000U);
-    ByteWriter_PutU16(&wr, 0x8000U);
+        &wr, (int16_t)YgExt_ScaleClamp(tel.vbus_v, 100.0f, INT16_MAX, YG_FB_VALID_VBUS, &valid));
+    ByteWriter_PutU16(&wr, YG_INVALID_I16);
+    ByteWriter_PutU16(&wr, YG_INVALID_I16);
+    ByteWriter_PutI16(
+        &wr, (int16_t)YgExt_ScaleClamp(tel.iq_a, 1000.0f, INT16_MAX, YG_FB_VALID_IQ, &valid));
     ByteWriter_PutI16(&wr,
-                      (int16_t)YgExt_ScaleClamp(tel.iq_a, 1000.0f, INT16_MAX, 1U << 7U, &valid));
+                      (int16_t)YgExt_ScaleClamp(
+                          tel.motor_temp_c, 100.0f, INT16_MAX, YG_FB_VALID_MOTOR_TEMP, &valid));
     ByteWriter_PutI16(
-        &wr, (int16_t)YgExt_ScaleClamp(tel.motor_temp_c, 100.0f, INT16_MAX, 1U << 9U, &valid));
+        &wr,
+        (int16_t)YgExt_ScaleClamp(
+            tel.torque_est_nm, 1000.0f, INT16_MAX, YG_FB_VALID_TORQUE_OR_VQ, &valid));
     ByteWriter_PutI16(
-        &wr, (int16_t)YgExt_ScaleClamp(tel.torque_est_nm, 1000.0f, INT16_MAX, 1U << 10U, &valid));
-    ByteWriter_PutI16(
-        &wr, (int16_t)YgExt_ScaleClamp(tel.dist_effort_est, 1000.0f, INT16_MAX, 1U << 11U, &valid));
+        &wr,
+        (int16_t)YgExt_ScaleClamp(
+            tel.dist_effort_est, 1000.0f, INT16_MAX, YG_FB_VALID_DIST_OR_VD, &valid));
     ByteCodec_WriteU16Le(out + 24U, valid);
     ByteWriter_PutU8(&wr, s_node_id);
-    ByteWriter_PutU8(&wr, tel.fault_bits != 0U ? 8U : YgExt_MapStateToWire(tel.state));
+    ByteWriter_PutU8(
+        &wr, tel.fault_bits != 0U ? YG_WIRE_STATE_FAULT : YgExt_MapStateToWire(tel.state));
     ByteWriter_PutU8(&wr, YgExt_MapModeToWire(tel.active_mode));
     ByteWriter_PutU8(&wr, (uint8_t)(tel.sensor_health & 0xFFU));
     return (uint32_t)wr.pos;
 }
+
+/* 1 字节旧高频快捷参数号 → 5D 参数 ID 映射（协议层保持不引入 param_store.h） */
+#define YG_SHORTCUT_PID_NODE_ID 0x0101U
+#define YG_SHORTCUT_PID_CURRENT_LIMIT 0x0501U
+#define YG_SHORTCUT_PID_SPEED_KP 0x0406U
+#define YG_SHORTCUT_PID_SPEED_KI 0x0407U
+#define YG_SHORTCUT_PID_POS_KP 0x0409U
+#define YG_SHORTCUT_PID_POS_KD 0x040AU
 
 static uint16_t resolve_param_id(const uint8_t *payload, uint32_t len, bool is_write)
 {
@@ -298,17 +314,17 @@ static uint16_t resolve_param_id(const uint8_t *payload, uint32_t len, bool is_w
     switch (legacy)
     {
     case 0x01U:
-        return 0x0101U; /* node_id */
+        return YG_SHORTCUT_PID_NODE_ID;
     case 0x10U:
-        return 0x0501U; /* current_limit_a */
+        return YG_SHORTCUT_PID_CURRENT_LIMIT;
     case 0x20U:
-        return 0x0406U; /* speed_kp */
+        return YG_SHORTCUT_PID_SPEED_KP;
     case 0x21U:
-        return 0x0407U; /* speed_ki */
+        return YG_SHORTCUT_PID_SPEED_KI;
     case 0x30U:
-        return 0x0409U; /* pos_kp */
+        return YG_SHORTCUT_PID_POS_KP;
     case 0x31U:
-        return 0x040AU; /* pos_kd */
+        return YG_SHORTCUT_PID_POS_KD;
     default:
         return (uint16_t)legacy;
     }
@@ -363,11 +379,11 @@ static bool handle_v5_info_boot(const DriveService *svc,
                 rep[20] = 1U;
             }
             rep[21] = s_node_id;
-            rep[22] = 1U; /* role = APP */
+            rep[22] = YG_ROLE_APP;
             rep[23] = info.boot_state;
             ByteCodec_WriteU32Le(rep + 24U, info.image_crc32);
             ByteCodec_WriteU32Le(rep + 28U,
-                                 info.profile_magic != 0U ? info.profile_magic : 0x53593549U);
+                                 info.profile_magic != 0U ? info.profile_magic : YGI_PROFILE_MAGIC);
         }
         else
         {
@@ -394,7 +410,7 @@ static bool handle_v5_info_boot(const DriveService *svc,
             svc->read_identity(svc->user_ctx, &info);
         }
         ByteCodec_WriteU16Le(rep, YG_RES_OK);
-        rep[4] = 1U; /* APP role */
+        rep[4] = YG_ROLE_APP;
         rep[5] = info.boot_state;
         ByteCodec_WriteU16Le(rep + 6U, 1U);
         YgProtocol_WriteU64Le(rep + 8U, 1ULL);
@@ -481,25 +497,25 @@ static bool handle_v5_motion(const DriveService *svc,
             cmd.cmd_seq = ++s_cmd_seq;
             cmd.timestamp_ms = now_ms;
             cmd.op = CMD_OP_SET_TARGET;
-            if (wire_mode == 1U)
+            if (wire_mode == YG_WIRE_MODE_TORQUE)
             {
                 cmd.mode = CTRL_MODE_TORQUE;
                 cmd.payload.torque.torque_nm = f0;
                 code = YG_RES_OK;
             }
-            else if (wire_mode == 2U)
+            else if (wire_mode == YG_WIRE_MODE_SPEED)
             {
                 cmd.mode = CTRL_MODE_SPEED;
                 cmd.payload.speed.speed_rad_s = f0;
                 code = YG_RES_OK;
             }
-            else if (wire_mode == 3U)
+            else if (wire_mode == YG_WIRE_MODE_POSITION)
             {
                 cmd.mode = CTRL_MODE_POSITION_OTG;
                 cmd.payload.position.pos_rad = f0;
                 code = YG_RES_OK;
             }
-            else if (wire_mode == 4U)
+            else if (wire_mode == YG_WIRE_MODE_MIT)
             {
                 cmd.mode = CTRL_MODE_MIT_IMPEDANCE;
                 cmd.payload.mit.pos_rad = f0;
@@ -763,7 +779,7 @@ static bool handle_v5_diag_calib(const DriveService *svc,
         {
             CanFrame raw_tx;
             memset(&raw_tx, 0, sizeof(raw_tx));
-            yg_protocol_can_id_fields_t idf_ff = {3U, s_node_id, req->source_node};
+            yg_protocol_can_id_fields_t idf_ff = {YG_CAN_PRIO_NORMAL, s_node_id, req->source_node};
             (void)yg_protocol_can_id_encode(&idf_ff, &raw_tx.id);
             raw_tx.dlc = 64U;
             raw_tx.flags = CAN_FRAME_FLAG_EXT_ID | CAN_FRAME_FLAG_FDF | CAN_FRAME_FLAG_BRS;

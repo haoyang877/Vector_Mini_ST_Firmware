@@ -5,6 +5,25 @@
 
 #if CFG_ENABLE_CYCLIC_STREAM
 
+static uint16_t cyclic_res_to_wire(CyclicCtrlResult res)
+{
+    switch (res)
+    {
+    case CYCLIC_RES_OK:
+        return YG_RES_OK;
+    case CYCLIC_RES_ACCEPTED:
+        return YG_RES_ACCEPTED;
+    case CYCLIC_RES_DENIED:
+        return YG_RES_DENIED;
+    case CYCLIC_RES_BUSY:
+        return YG_RES_BUSY;
+    case CYCLIC_RES_OUT_OF_RANGE:
+        return YG_RES_OUT_OF_RANGE;
+    default:
+        return YG_RES_FAILED;
+    }
+}
+
 bool YgCyclic_CapsEnabled(const DriveService *svc)
 {
     uint8_t node_id = YgExt_GetNodeId();
@@ -100,12 +119,13 @@ uint32_t YgCyclic_HandleControl(const DriveService *svc,
         gains.terminal_ki_unm_per_rad_s = terminal ? ByteReader_GetU32(&rd) : 0U;
         gains.terminal_limit_unm = terminal ? ByteReader_GetU32(&rd) : 0U;
         gains.terminal = terminal;
-        code = svc->cyclic_control(svc->user_ctx, 0U, p[0], session, &gains, &st);
+        code = cyclic_res_to_wire(
+            svc->cyclic_control(svc->user_ctx, 0U, p[0], session, &gains, &st));
     }
     else
     {
-        code = svc->cyclic_control(
-            svc->user_ctx, 0U, p[0], ByteCodec_ReadU32Le(p + 4U), NULL, &st);
+        code = cyclic_res_to_wire(svc->cyclic_control(
+            svc->user_ctx, 0U, p[0], ByteCodec_ReadU32Le(p + 4U), NULL, &st));
     }
 
     ByteWriter wr = ByteWriter_Init(rep, YG_PROTOCOL_MAX_PAYLOAD_SIZE);
@@ -153,7 +173,7 @@ void YgCyclic_PollFeedback(const DriveService *svc, const ProtocolBusLink *link)
         ByteWriter_PutI16(&wr, fb.speed_mrads);
         ByteWriter_PutU16(&wr, fb.current_budget_ma);
         YgExt_SendFramePrio(link,
-                            2U,
+                            YG_CAN_PRIO_CYCLIC,
                             0U,
                             YG_MASTER_NODE_ID,
                             YG_EXT_MSG_CYCLIC_MIT_FEEDBACK,

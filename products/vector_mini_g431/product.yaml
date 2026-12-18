@@ -24,3 +24,9 @@ features:
   factory_test_in_app: false
 
 protocol: yg_ext
+
+budgets:
+  rom_max_bytes: 48000
+  fast_ram_max_bytes: 10208
+  sram_max_bytes: 22528
+  stack_max_bytes: 2048

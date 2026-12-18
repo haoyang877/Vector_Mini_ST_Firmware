@@ -25,3 +25,9 @@ features:
   legacy_host_compat: true
 
 protocol: yg_ext
+
+budgets:
+  rom_max_bytes: 76000
+  fast_ram_max_bytes: 12288
+  sram_max_bytes: 32768
+  stack_max_bytes: 2048

@@ -70,12 +70,12 @@ typedef struct
                               uint8_t *out_flags);
     bool (*read_coord_crc)(void *ctx, uint8_t axis, bool saved_only, uint32_t *out_crc);
     /* 可选周期位置 / 4 kHz MIT 服务回调（Type 200~204，仅向日葵三轴绑定，NULL 时自动降级） */
-    uint16_t (*cyclic_control)(void *ctx,
-                               uint8_t axis,
-                               uint8_t operation,
-                               uint32_t session,
-                               const CyclicMitGains *gains,
-                               CyclicStatusSnap *out_status);
+    CyclicCtrlResult (*cyclic_control)(void *ctx,
+                                       uint8_t axis,
+                                       uint8_t operation,
+                                       uint32_t session,
+                                       const CyclicMitGains *gains,
+                                       CyclicStatusSnap *out_status);
     void (*cyclic_sync)(void *ctx, uint8_t axis, uint32_t session, uint32_t master_ms);
     void (*cyclic_point)(void *ctx, uint8_t axis, const CyclicBroadcastPoint *point);
     bool (*cyclic_pop_feedback)(void *ctx, uint8_t axis, CyclicMitFeedbackFrame *out_fb);

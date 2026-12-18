@@ -1,4 +1,5 @@
 #include "proto_yg_legacy.h"
+#include "param_store.h"
 #include "proto_yg_cyclic.h"
 
 #include <limits.h>
@@ -7,6 +8,20 @@
 #include <string.h>
 
 #if CFG_ENABLE_LEGACY_HOST_COMPAT
+
+/* 现役 5 号机协议标定任务号与阶段常量 */
+#define YG_LEGACY_TASK_ROTOR_LUT 4U
+#define YG_LEGACY_TASK_ELEC_ZERO 5U
+#define YG_LEGACY_TASK_SET_JOINT_ZERO 7U
+
+#define YG_LEGACY_JOB_PHASE_IN_PROGRESS 1U
+#define YG_LEGACY_JOB_PHASE_COMPLETED 2U
+#define YG_LEGACY_JOB_PHASE_CANCEL_REQ 3U
+#define YG_LEGACY_JOB_PHASE_CANCELLED 4U
+#define YG_LEGACY_JOB_PHASE_FAILED 5U
+
+#define YG_LEGACY_JOB_EFFECT_UNCOMMITTED 1U
+#define YG_LEGACY_JOB_EFFECT_COMMITTED 2U
 
 /* 现役 5 号机主控会话状态（去重/防重放/运动租约/标定票据），纯 Service 域串行访问 */
 static uint16_t s_legacy_fb_seq = 0U;
@@ -88,7 +103,8 @@ static uint32_t encode_feedback_45b(
     }
     else
     {
-        bool out_ok = (tel.gear_ratio <= 1.0f) || ((tel.output_flags & (1U << 1U)) != 0U);
+        bool out_ok =
+            (tel.gear_ratio <= 1.0f) || ((tel.output_flags & AXIS_OUT_FLAG_TRACKED_FRESH) != 0U);
         if (out_ok)
         {
             pos = tel.joint_pos_rad;
@@ -103,36 +119,51 @@ static uint32_t encode_feedback_45b(
     YgProtocol_WriteU32Le(out + 4U, YgExt_MapFaultsToWire(tel.fault_bits));
 
     YgProtocol_WriteU32Le(
-        out + 8U, (uint32_t)YgExt_ScaleClamp(ref_pos, 1000.0f, INT32_MAX, 1U << 0U, &valid));
+        out + 8U,
+        (uint32_t)YgExt_ScaleClamp(ref_pos, 1000.0f, INT32_MAX, YG_FB_VALID_REF_POS, &valid));
     YgProtocol_WriteU32Le(
-        out + 12U, (uint32_t)YgExt_ScaleClamp(pos, 1000.0f, INT32_MAX, 1U << 1U, &valid));
+        out + 12U, (uint32_t)YgExt_ScaleClamp(pos, 1000.0f, INT32_MAX, YG_FB_VALID_POS, &valid));
     YgProtocol_WriteU32Le(
-        out + 16U, (uint32_t)YgExt_ScaleClamp(ref_vel, 1000.0f, INT32_MAX, 1U << 2U, &valid));
+        out + 16U,
+        (uint32_t)YgExt_ScaleClamp(ref_vel, 1000.0f, INT32_MAX, YG_FB_VALID_REF_VEL, &valid));
     YgProtocol_WriteU32Le(
-        out + 20U, (uint32_t)YgExt_ScaleClamp(vel, 1000.0f, INT32_MAX, 1U << 3U, &valid));
+        out + 20U, (uint32_t)YgExt_ScaleClamp(vel, 1000.0f, INT32_MAX, YG_FB_VALID_VEL, &valid));
 
     YgProtocol_WriteU16Le(
-        out + 26U, (uint16_t)YgExt_ScaleClamp(tel.vbus_v, 100.0f, INT16_MAX, 1U << 4U, &valid));
+        out + 26U,
+        (uint16_t)YgExt_ScaleClamp(tel.vbus_v, 100.0f, INT16_MAX, YG_FB_VALID_VBUS, &valid));
     YgProtocol_WriteU16Le(
-        out + 28U, (uint16_t)YgExt_ScaleClamp(tel.ibus_a, 1000.0f, INT16_MAX, 1U << 5U, &valid));
+        out + 28U,
+        (uint16_t)YgExt_ScaleClamp(tel.ibus_a, 1000.0f, INT16_MAX, YG_FB_VALID_IBUS, &valid));
     YgProtocol_WriteU16Le(
-        out + 30U, (uint16_t)YgExt_ScaleClamp(tel.iq_ref_a, 1000.0f, INT16_MAX, 1U << 6U, &valid));
+        out + 30U,
+        (uint16_t)YgExt_ScaleClamp(tel.iq_ref_a, 1000.0f, INT16_MAX, YG_FB_VALID_IQ_REF, &valid));
     YgProtocol_WriteU16Le(
-        out + 32U, (uint16_t)YgExt_ScaleClamp(tel.iq_a, 1000.0f, INT16_MAX, 1U << 7U, &valid));
+        out + 32U,
+        (uint16_t)YgExt_ScaleClamp(tel.iq_a, 1000.0f, INT16_MAX, YG_FB_VALID_IQ, &valid));
     YgProtocol_WriteU16Le(
-        out + 34U, (uint16_t)YgExt_ScaleClamp(tel.mosfet_temp_c, 100.0f, INT16_MAX, 1U << 8U, &valid));
+        out + 34U,
+        (uint16_t)YgExt_ScaleClamp(
+            tel.mosfet_temp_c, 100.0f, INT16_MAX, YG_FB_VALID_MOS_TEMP, &valid));
     YgProtocol_WriteU16Le(
         out + 36U,
         (uint16_t)YgExt_ScaleClamp(
-            tel.motor_temp_valid ? tel.motor_temp_c : NAN, 100.0f, INT16_MAX, 1U << 9U, &valid));
+            tel.motor_temp_valid ? tel.motor_temp_c : NAN,
+            100.0f,
+            INT16_MAX,
+            YG_FB_VALID_MOTOR_TEMP,
+            &valid));
     YgProtocol_WriteU16Le(
-        out + 38U, (uint16_t)YgExt_ScaleClamp(tel.vq_v, 1000.0f, INT16_MAX, 1U << 10U, &valid));
+        out + 38U,
+        (uint16_t)YgExt_ScaleClamp(
+            tel.vq_v, 1000.0f, INT16_MAX, YG_FB_VALID_TORQUE_OR_VQ, &valid));
     YgProtocol_WriteU16Le(
-        out + 40U, (uint16_t)YgExt_ScaleClamp(tel.vd_v, 1000.0f, INT16_MAX, 1U << 11U, &valid));
+        out + 40U,
+        (uint16_t)YgExt_ScaleClamp(tel.vd_v, 1000.0f, INT16_MAX, YG_FB_VALID_DIST_OR_VD, &valid));
 
     YgProtocol_WriteU16Le(out + 24U, valid);
     out[42] = YgExt_GetNodeId();
-    out[43] = tel.fault_bits != 0U ? 8U : YgExt_MapStateToWire(tel.state);
+    out[43] = tel.fault_bits != 0U ? YG_WIRE_STATE_FAULT : YgExt_MapStateToWire(tel.state);
     out[44] = YgExt_MapModeToWire(tel.active_mode);
     return 45U;
 }
@@ -207,10 +238,10 @@ static uint16_t handle_legacy_control_20b(const DriveService *svc,
     cmd.timestamp_ms = now_ms;
     cmd.op = CMD_OP_SET_TARGET;
 
-    if (mode == 1U)
+    if (mode == YG_WIRE_MODE_TORQUE)
     {
         float iq_a = (float)iq_ma / 1000.0f;
-        float i_lim = read_param_f32_or(svc, 0x0501U, false, 7.0f);
+        float i_lim = read_param_f32_or(svc, (uint16_t)PARAM_ID_current_limit_a, false, 7.0f);
         if (fabsf(iq_a) > i_lim + 1e-4f)
         {
             return YG_RES_OUT_OF_RANGE;
@@ -218,7 +249,7 @@ static uint16_t handle_legacy_control_20b(const DriveService *svc,
         cmd.mode = CTRL_MODE_CURRENT_IQ;
         cmd.payload.current.iq_a = iq_a;
     }
-    else if (mode == 2U)
+    else if (mode == YG_WIRE_MODE_SPEED)
     {
         float gear = tel.gear_ratio >= 1.0f ? tel.gear_ratio : 1.0f;
         float dir = (float)(tel.output_direction == -1 ? -1 : 1);
@@ -229,13 +260,13 @@ static uint16_t handle_legacy_control_20b(const DriveService *svc,
         }
         else
         {
-            if (gear > 1.0f && (tel.output_flags & (1U << 1U)) == 0U)
+            if (gear > 1.0f && (tel.output_flags & AXIS_OUT_FLAG_TRACKED_FRESH) == 0U)
             {
                 return YG_RES_DENIED;
             }
             spd_out = (float)spd_mrads / 1000.0f;
         }
-        float max_spd = read_param_f32_or(svc, 0x040BU, false, 31.42f);
+        float max_spd = read_param_f32_or(svc, (uint16_t)PARAM_ID_max_speed, false, 31.42f);
         if (fabsf(spd_out) > max_spd + 1e-4f)
         {
             return YG_RES_OUT_OF_RANGE;
@@ -246,15 +277,16 @@ static uint16_t handle_legacy_control_20b(const DriveService *svc,
     else
     {
         float gear = tel.gear_ratio >= 1.0f ? tel.gear_ratio : 1.0f;
-        if (gear > 1.0f && (tel.output_flags & (1U << 1U)) == 0U)
+        if (gear > 1.0f && (tel.output_flags & AXIS_OUT_FLAG_TRACKED_FRESH) == 0U)
         {
             return YG_RES_DENIED;
         }
         float pos_out = (float)pos_mrad * 0.001f;
-        if (!s_legacy_pos_unlimited && read_param_u32_or(svc, 0x0303U, false, 0U) != 0U)
+        if (!s_legacy_pos_unlimited &&
+            read_param_u32_or(svc, (uint16_t)PARAM_ID_pos_limit_enabled, false, 0U) != 0U)
         {
-            float pmin = read_param_f32_or(svc, 0x0304U, false, -1000.0f);
-            float pmax = read_param_f32_or(svc, 0x0305U, false, 1000.0f);
+            float pmin = read_param_f32_or(svc, (uint16_t)PARAM_ID_pos_min, false, -1000.0f);
+            float pmax = read_param_f32_or(svc, (uint16_t)PARAM_ID_pos_max, false, 1000.0f);
             if (pos_out < pmin - 1e-4f || pos_out > pmax + 1e-4f)
             {
                 return YG_RES_OUT_OF_RANGE;
@@ -332,28 +364,28 @@ typedef struct
 } LegacyFloatMap;
 
 static const LegacyFloatMap s_legacy_fmap[] = {
-    {1U, 3U, 1U, 3U, 0x040BU},    /* max_speed (motor mrad/s) */
-    {2U, 3U, 0U, 3U, 0x0501U},    /* current_limit_a (mA) */
-    {6U, 1U, 0U, 9U, 0x0205U},    /* flux (nWb) */
-    {7U, 1U, 0U, 6U, 0x0202U},    /* Rs (uOhm) */
-    {8U, 1U, 0U, 9U, 0x0203U},    /* Ld (nH) */
-    {9U, 1U, 0U, 9U, 0x0204U},    /* Lq (nH) */
-    {11U, 3U, 4U, 3U, 0x0402U},   /* id_kp */
-    {12U, 3U, 4U, 3U, 0x0403U},   /* id_ki */
-    {13U, 3U, 4U, 3U, 0x0404U},   /* iq_kp */
-    {14U, 3U, 4U, 3U, 0x0405U},   /* iq_ki */
-    {16U, 3U, 6U, 6U, 0x0406U},   /* speed_kp (norm) */
-    {17U, 3U, 6U, 6U, 0x0407U},   /* speed_ki (norm) */
-    {19U, 3U, 1U, 3U, 0x040CU},   /* speed_accel */
-    {20U, 3U, 1U, 3U, 0x040CU},   /* speed_decel */
-    {21U, 3U, 4U, 6U, 0x0409U},   /* pos_kp */
-    {22U, 3U, 4U, 6U, 0x040AU},   /* pos_kd */
-    {23U, 3U, 1U, 3U, 0x040BU},   /* pos_max_speed */
-    {24U, 3U, 1U, 3U, 0x040CU},   /* pos_accel */
-    {25U, 3U, 1U, 3U, 0x040CU},   /* pos_decel */
-    {0x60U, 3U, 0U, 3U, 0x0502U}, /* rated_current_a */
-    {0x61U, 3U, 0U, 3U, 0x0503U}, /* peak_current_a */
-    {0x62U, 3U, 0U, 3U, 0x0504U}, /* thermal_tau_s */
+    {1U, 3U, 1U, 3U, (uint16_t)PARAM_ID_max_speed},
+    {2U, 3U, 0U, 3U, (uint16_t)PARAM_ID_current_limit_a},
+    {6U, 1U, 0U, 9U, (uint16_t)PARAM_ID_motor_flux_wb},
+    {7U, 1U, 0U, 6U, (uint16_t)PARAM_ID_motor_rs_ohm},
+    {8U, 1U, 0U, 9U, (uint16_t)PARAM_ID_motor_ld_h},
+    {9U, 1U, 0U, 9U, (uint16_t)PARAM_ID_motor_lq_h},
+    {11U, 3U, 4U, 3U, (uint16_t)PARAM_ID_id_kp},
+    {12U, 3U, 4U, 3U, (uint16_t)PARAM_ID_id_ki},
+    {13U, 3U, 4U, 3U, (uint16_t)PARAM_ID_iq_kp},
+    {14U, 3U, 4U, 3U, (uint16_t)PARAM_ID_iq_ki},
+    {16U, 3U, 6U, 6U, (uint16_t)PARAM_ID_speed_kp},
+    {17U, 3U, 6U, 6U, (uint16_t)PARAM_ID_speed_ki},
+    {19U, 3U, 1U, 3U, (uint16_t)PARAM_ID_max_accel},
+    {20U, 3U, 1U, 3U, (uint16_t)PARAM_ID_max_accel},
+    {21U, 3U, 4U, 6U, (uint16_t)PARAM_ID_pos_kp},
+    {22U, 3U, 4U, 6U, (uint16_t)PARAM_ID_pos_kd},
+    {23U, 3U, 1U, 3U, (uint16_t)PARAM_ID_max_speed},
+    {24U, 3U, 1U, 3U, (uint16_t)PARAM_ID_max_accel},
+    {25U, 3U, 1U, 3U, (uint16_t)PARAM_ID_max_accel},
+    {0x60U, 3U, 0U, 3U, (uint16_t)PARAM_ID_rated_current_a},
+    {0x61U, 3U, 0U, 3U, (uint16_t)PARAM_ID_peak_current_a},
+    {0x62U, 3U, 0U, 3U, (uint16_t)PARAM_ID_thermal_tau_s},
 };
 
 static uint32_t handle_legacy_param_cmd(const DriveService *svc,
@@ -428,14 +460,14 @@ static uint32_t handle_legacy_param_cmd(const DriveService *svc,
     }
 
     uint8_t lid = d[0];
-    float gear = read_param_f32_or(svc, 0x0602U, is_saved_read, 1.0f);
+    float gear = read_param_f32_or(svc, (uint16_t)PARAM_ID_load_trans_ratio, is_saved_read, 1.0f);
     if (gear < 1.0f)
     {
         gear = 1.0f;
     }
-    uint32_t pp = read_param_u32_or(svc, 0x0201U, is_saved_read, 7U);
-    float flux = read_param_f32_or(svc, 0x0205U, is_saved_read, 0.01f);
-    float i_lim = read_param_f32_or(svc, 0x0501U, is_saved_read, 7.0f);
+    uint32_t pp = read_param_u32_or(svc, (uint16_t)PARAM_ID_motor_pole_pairs, is_saved_read, 7U);
+    float flux = read_param_f32_or(svc, (uint16_t)PARAM_ID_motor_flux_wb, is_saved_read, 0.01f);
+    float i_lim = read_param_f32_or(svc, (uint16_t)PARAM_ID_current_limit_a, is_saved_read, 7.0f);
     float spd_norm_den = (1.5f * (float)pp * flux) * gear * gear * (i_lim > 0.1f ? i_lim : 1.0f);
     if (spd_norm_den < 1e-6f)
     {
@@ -521,10 +553,16 @@ static uint32_t handle_legacy_param_cmd(const DriveService *svc,
                 err_detail = 3U;
             }
             else if (!unpack_can_bitrate_0x71(raw_val, &nom_bps, &dat_bps) ||
-                     svc->write_param(svc->user_ctx, 0U, 0x0102U, PARAM_TYPE_U32, nom_bps) !=
-                         PLAT_OK ||
-                     svc->write_param(svc->user_ctx, 0U, 0x0103U, PARAM_TYPE_U32, dat_bps) !=
-                         PLAT_OK)
+                     svc->write_param(svc->user_ctx,
+                                      0U,
+                                      (uint16_t)PARAM_ID_can_nominal_bps,
+                                      PARAM_TYPE_U32,
+                                      nom_bps) != PLAT_OK ||
+                     svc->write_param(svc->user_ctx,
+                                      0U,
+                                      (uint16_t)PARAM_ID_can_data_bps,
+                                      PARAM_TYPE_U32,
+                                      dat_bps) != PLAT_OK)
             {
                 err_code = YG_RES_OUT_OF_RANGE;
                 err_detail = 4U;
@@ -573,7 +611,8 @@ static uint32_t handle_legacy_param_cmd(const DriveService *svc,
                 out_val = ram_rev;
                 break;
             case 3U:
-                out_val = read_param_u32_or(svc, 0x0101U, is_saved_read, YgExt_GetNodeId());
+                out_val = read_param_u32_or(
+                    svc, (uint16_t)PARAM_ID_can_node_id, is_saved_read, YgExt_GetNodeId());
                 break;
             case 4U:
                 out_val = 1U;
@@ -584,8 +623,9 @@ static uint32_t handle_legacy_param_cmd(const DriveService *svc,
             case 10U:
                 vtype = 1U;
                 out_val = (uint32_t)round_i32_scale(
-                    0.5f * (read_param_f32_or(svc, 0x0203U, is_saved_read, 0.0f) +
-                            read_param_f32_or(svc, 0x0204U, is_saved_read, 0.0f)),
+                    0.5f *
+                        (read_param_f32_or(svc, (uint16_t)PARAM_ID_motor_ld_h, is_saved_read, 0.0f) +
+                         read_param_f32_or(svc, (uint16_t)PARAM_ID_motor_lq_h, is_saved_read, 0.0f)),
                     1e9f);
                 break;
             case 26U:
@@ -628,8 +668,10 @@ static uint32_t handle_legacy_param_cmd(const DriveService *svc,
             case 0x71U:
                 access = 3U;
                 out_val = pack_can_bitrate_0x71(
-                    read_param_u32_or(svc, 0x0102U, is_saved_read, 1000000U),
-                    read_param_u32_or(svc, 0x0103U, is_saved_read, 5000000U));
+                    read_param_u32_or(
+                        svc, (uint16_t)PARAM_ID_can_nominal_bps, is_saved_read, 1000000U),
+                    read_param_u32_or(
+                        svc, (uint16_t)PARAM_ID_can_data_bps, is_saved_read, 5000000U));
                 break;
             default:
                 err_code = YG_RES_UNSUPPORTED;
@@ -715,15 +757,15 @@ static uint32_t handle_legacy_job_cmd(const DriveService *svc,
         uint8_t task_id = 0U;
         if (kind == 1U)
         {
-            task_id = 4U; /* COMM_TASK_CALIB_ROTOR_LUT */
+            task_id = YG_LEGACY_TASK_ROTOR_LUT;
         }
         else if (kind == 2U)
         {
-            task_id = 5U; /* COMM_TASK_CALIB_ELEC_ZERO */
+            task_id = YG_LEGACY_TASK_ELEC_ZERO;
         }
         else if (kind == 6U)
         {
-            task_id = 7U; /* COMM_TASK_SET_JOINT_ZERO（仅写 Page B，绝不擦写 Page A） */
+            task_id = YG_LEGACY_TASK_SET_JOINT_ZERO;
         }
         else
         {
@@ -756,8 +798,8 @@ static uint32_t handle_legacy_job_cmd(const DriveService *svc,
         YgProtocol_WriteU16Le(rep + 2U, 0U);
         YgProtocol_WriteU32Le(rep + 4U, s_legacy_job_ticket);
         YgProtocol_WriteU16Le(rep + 8U, s_legacy_job_kind);
-        rep[10] = 1U; /* IN_PROGRESS */
-        rep[11] = 1U; /* UNCOMMITTED */
+        rep[10] = YG_LEGACY_JOB_PHASE_IN_PROGRESS;
+        rep[11] = YG_LEGACY_JOB_EFFECT_UNCOMMITTED;
         return 12U;
     }
 
@@ -786,41 +828,43 @@ static uint32_t handle_legacy_job_cmd(const DriveService *svc,
         YgProtocol_WriteU16Le(rep + 2U, 0U);
         YgProtocol_WriteU32Le(rep + 4U, s_legacy_job_ticket);
         YgProtocol_WriteU16Le(rep + 8U, s_legacy_job_kind);
-        rep[10] = 3U; /* CANCEL_REQUESTED */
-        rep[11] = 1U;
+        rep[10] = YG_LEGACY_JOB_PHASE_CANCEL_REQ;
+        rep[11] = YG_LEGACY_JOB_EFFECT_UNCOMMITTED;
         return 12U;
     }
 
 fill_job_status:
     {
-        uint8_t phase = 1U;
+        uint8_t phase = YG_LEGACY_JOB_PHASE_IN_PROGRESS;
         uint16_t detail = 0U;
-        uint8_t effects = tel.last_comm_committed != 0U ? 2U : 1U;
+        uint8_t effects = tel.last_comm_committed != 0U ? YG_LEGACY_JOB_EFFECT_COMMITTED
+                                                        : YG_LEGACY_JOB_EFFECT_UNCOMMITTED;
         if (tel.comm_epoch == s_legacy_job_comm_epoch && tel.state == AXIS_STATE_OFF)
         {
-            phase = 1U; /* 尚未被外环消费 */
+            phase = YG_LEGACY_JOB_PHASE_IN_PROGRESS; /* 尚未被外环消费 */
             detail = 0x1000U;
         }
-        else if (tel.state == AXIS_STATE_CALIBRATE || tel.last_comm_result == 1U)
+        else if (tel.state == AXIS_STATE_CALIBRATE ||
+                 tel.last_comm_result == (uint8_t)COMM_RES_RUNNING)
         {
-            phase = 1U;
+            phase = YG_LEGACY_JOB_PHASE_IN_PROGRESS;
             detail = (s_legacy_job_kind == 1U) ? 0x1001U
                      : (s_legacy_job_kind == 2U) ? 0x1002U
                                                  : 0x1003U;
         }
-        else if (tel.last_comm_result == 2U)
+        else if (tel.last_comm_result == (uint8_t)COMM_RES_SUCCEEDED)
         {
-            phase = 2U; /* COMPLETED */
-            effects = 2U;
+            phase = YG_LEGACY_JOB_PHASE_COMPLETED;
+            effects = YG_LEGACY_JOB_EFFECT_COMMITTED;
         }
-        else if (tel.last_comm_result == 3U)
+        else if (tel.last_comm_result == (uint8_t)COMM_RES_CANCELLED)
         {
-            phase = 4U; /* CANCELLED */
+            phase = YG_LEGACY_JOB_PHASE_CANCELLED;
         }
         else
         {
-            phase = 5U; /* FAILED */
-            detail = (tel.last_comm_result == 5U) ? 8U : 7U;
+            phase = YG_LEGACY_JOB_PHASE_FAILED;
+            detail = (tel.last_comm_result == (uint8_t)COMM_RES_SAVE_FAILED) ? 8U : 7U;
         }
         YgProtocol_WriteU16Le(rep + 0U, YG_RES_OK);
         YgProtocol_WriteU16Le(rep + 2U, detail);
@@ -912,13 +956,13 @@ static YgLegacyDispatch handle_legacy_start(const DriveService *svc,
     }
     uint8_t mode = req->payload[0];
     uint8_t sflags = req->payload[1];
-    if ((sflags != 0U && !(sflags == 1U && mode == 3U)) || req->payload[2] != 0U ||
-        req->payload[3] != 0U)
+    if ((sflags != 0U && !(sflags == 1U && mode == YG_WIRE_MODE_POSITION)) ||
+        req->payload[2] != 0U || req->payload[3] != 0U)
     {
         YgProtocol_WriteU16Le(rep, YG_RES_BAD_FIELD);
         return YG_LEGACY_REPLY;
     }
-    if (mode != 1U && mode != 2U && mode != 3U)
+    if (mode != YG_WIRE_MODE_TORQUE && mode != YG_WIRE_MODE_SPEED && mode != YG_WIRE_MODE_POSITION)
     {
         YgProtocol_WriteU16Le(rep, YG_RES_UNSUPPORTED);
         return YG_LEGACY_REPLY;
@@ -937,9 +981,9 @@ static YgLegacyDispatch handle_legacy_start(const DriveService *svc,
     cmd.cmd_seq = YgExt_NextCmdSeq();
     cmd.timestamp_ms = now_ms;
     cmd.op = CMD_OP_START_MODE;
-    cmd.mode = (mode == 1U) ? CTRL_MODE_CURRENT_IQ
-               : (mode == 2U) ? CTRL_MODE_SPEED
-                              : CTRL_MODE_POSITION_OTG;
+    cmd.mode = (mode == YG_WIRE_MODE_TORQUE)  ? CTRL_MODE_CURRENT_IQ
+               : (mode == YG_WIRE_MODE_SPEED) ? CTRL_MODE_SPEED
+                                              : CTRL_MODE_POSITION_OTG;
     cmd.payload.start.flags = sflags;
     if (!svc->post_command(svc->user_ctx, 0U, &cmd))
     {
@@ -947,7 +991,7 @@ static YgLegacyDispatch handle_legacy_start(const DriveService *svc,
         return YG_LEGACY_REPLY;
     }
     s_legacy_has_target = false;
-    s_legacy_pos_unlimited = (mode == 3U && sflags == 1U);
+    s_legacy_pos_unlimited = (mode == YG_WIRE_MODE_POSITION && sflags == 1U);
     YgProtocol_WriteU16Le(rep + 0U, YG_RES_ACCEPTED);
     YgProtocol_WriteU16Le(rep + 2U, 0U);
     return YG_LEGACY_REPLY;
@@ -1016,13 +1060,18 @@ static YgLegacyDispatch handle_legacy_output_fb(const DriveService *svc,
     memset(&tel, 0, sizeof(tel));
     svc->read_telemetry(svc->user_ctx, 0U, &tel);
     uint16_t dummy_v = 0U;
-    uint16_t oflags = (uint16_t)(tel.output_flags & (uint8_t)~3U);
-    int32_t hall_mrad = (tel.output_flags & 1U) != 0U
-                            ? YgExt_ScaleClamp(tel.output_hall_rad, 1000.0f, INT32_MAX, 1U, &oflags)
-                            : INT32_MIN;
-    int32_t trk_mrad = (tel.output_flags & 2U) != 0U
-                           ? YgExt_ScaleClamp(tel.joint_pos_rad, 1000.0f, INT32_MAX, 2U, &oflags)
-                           : INT32_MIN;
+    uint16_t oflags = (uint16_t)(tel.output_flags &
+                                 (uint8_t)~(AXIS_OUT_FLAG_HALL_FRESH | AXIS_OUT_FLAG_TRACKED_FRESH));
+    int32_t hall_mrad =
+        (tel.output_flags & AXIS_OUT_FLAG_HALL_FRESH) != 0U
+            ? YgExt_ScaleClamp(
+                  tel.output_hall_rad, 1000.0f, INT32_MAX, AXIS_OUT_FLAG_HALL_FRESH, &oflags)
+            : INT32_MIN;
+    int32_t trk_mrad =
+        (tel.output_flags & AXIS_OUT_FLAG_TRACKED_FRESH) != 0U
+            ? YgExt_ScaleClamp(
+                  tel.joint_pos_rad, 1000.0f, INT32_MAX, AXIS_OUT_FLAG_TRACKED_FRESH, &oflags)
+            : INT32_MIN;
     int32_t zero_mrad = YgExt_ScaleClamp(tel.output_zero_rad, 1000.0f, INT32_MAX, 0U, &dummy_v);
     int32_t gear_milli = YgExt_ScaleClamp(tel.gear_ratio, 1000.0f, INT32_MAX, 0U, &dummy_v);
     YgProtocol_WriteU16Le(rep + 0U, YG_RES_OK);

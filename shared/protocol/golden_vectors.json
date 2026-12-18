@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "description": "YG-ESC v5 29-bit CAN-FD 跨语言协议黄金向量（C sim/test_yg_ext_protocol.c 与 Python esc_sdk/ota 双侧交叉校验）",
+  "can_ids": [
+    {
+      "name": "host_to_node7_normal",
+      "priority": 3,
+      "source_node": 2,
+      "destination_node": 7,
+      "can_id_hex": "0x0CEF0702"
+    },
+    {
+      "name": "node5_to_host_cyclic",
+      "priority": 2,
+      "source_node": 5,
+      "destination_node": 2,
+      "can_id_hex": "0x08EF0205"
+    }
+  ],
+  "request_frames": [
+    {
+      "name": "type116_legacy_20b_iq_250ma",
+      "node": 7,
+      "message_type": 116,
+      "sequence": 1,
+      "payload_hex": "010000000000000000000000fa00000000000000",
+      "can_id_hex": "0x0CEF0702",
+      "dlc": 48,
+      "wire_hex": "5aa5012002077400010014000000001f010000000000000000000000fa0000000000000037f800000000000000000000"
+    },
+    {
+      "name": "type200_arm_mit_terminal_official",
+      "node": 5,
+      "message_type": 200,
+      "sequence": 303,
+      "payload_hex": "040000007856341280841e00a086010040420f0080f0fa0220bcbe00a0bb0d00",
+      "can_id_hex": "0x0CEF0502",
+      "dlc": 64,
+      "wire_hex": "5aa501200205c8002f012000000000c1040000007856341280841e00a086010040420f0080f0fa0220bcbe00a0bb0d004e010000000000000000000000000000"
+    }
+  ],
+  "push_frames": [
+    {
+      "name": "type204_mit_feedback_official",
+      "priority": 2,
+      "source_node": 5,
+      "destination_node": 2,
+      "message_type": 204,
+      "flags": 0,
+      "sequence": 12352,
+      "payload_length": 16,
+      "dlc": 48,
+      "wire_hex": "5aa501000502cc0040301000000000d7785634124030201070a0fefff7ff581bb9360000000000000000000000000000",
+      "expected_fields": {
+        "session": 305419896,
+        "tick": 270544960,
+        "pos_err_urad": -90000,
+        "vel_mrad_s": -9,
+        "iq_ma": 7000
+      }
+    }
+  ],
+  "feedback_payloads": {
+    "v5_44b": {
+      "message_type": 108,
+      "payload_hex": "00002a0000000000000000802306000000000080c40900009a0e600900800080e204420e34036aff0706030f",
+      "expected": {
+        "result_code": 0,
+        "sequence": 42,
+        "valid_bits": 3738,
+        "joint_pos_rad": 1.571,
+        "joint_vel_rad_s": 2.5,
+        "vbus_v": 24.0,
+        "iq_a": 1.25,
+        "motor_temp_c": 36.5,
+        "torque_est_nm": 0.82,
+        "dist_effort_est": -0.15,
+        "node": 7,
+        "state": 6,
+        "mode": 3,
+        "sensor_health": 15
+      }
+    },
+    "legacy_45b": {
+      "message_type": 108,
+      "payload_hex": "0000630000000000400600003b060000f4010000f2010000ff0f6a09400152034d035c0d0a0fb004ceff070603",
+      "expected": {
+        "result_code": 0,
+        "correlated_seq": 99,
+        "valid_bits": 4095,
+        "ref_pos_rad": 1.6,
+        "actual_pos_rad": 1.595,
+        "ref_vel_rad_s": 0.5,
+        "actual_vel_rad_s": 0.498,
+        "vbus_v": 24.1,
+        "ibus_a": 0.32,
+        "iq_ref_a": 0.85,
+        "iq_a": 0.845,
+        "mcu_temp_c": 34.2,
+        "motor_temp_c": 38.5,
+        "vq_v": 1.2,
+        "vd_v": -0.05,
+        "node": 7,
+        "state": 6,
+        "mode": 3
+      }
+    }
+  }
+}

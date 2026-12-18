@@ -34,6 +34,7 @@ AT32F456_CONFIG = ArmTargetConfig(
         "platform/commissioning",
         "platform/protocol",
         "compat/yg_legacy",
+        "products/common",
         "products/yg_robot_v1_at32",
     ),
     sdk_include_dirs=(
@@ -67,6 +68,7 @@ AT32F456_CONFIG = ArmTargetConfig(
     ),
     product_sources=(
         "platform/mcu/at32f456/mcu_at32f456.c",
+        "products/common/drive_service_bind.c",
         "products/yg_robot_v1_at32/joint_presets.c",
         "products/yg_robot_v1_at32/main_at32f456.c",
     ),

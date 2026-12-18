@@ -28,7 +28,7 @@ PLAT_COLD_FUNC void DiagScope_Step(AxisRuntime *axis,
                                    const AxisFeedback *fb)
 {
     DiagScopeState *sc = &axis->scope;
-    if (axis->state == AXIS_STATE_CALIBRATE || axis->pending_comm_save != 0U)
+    if (axis->state == AXIS_STATE_CALIBRATE || axis->pending_comm_save != COMM_SAVE_NONE)
     {
         sc->state = SCOPE_STATE_IDLE;
         return;
@@ -219,7 +219,7 @@ PLAT_COLD_FUNC PlatformStatus Axis_ScopeArm(AxisRuntime *axis,
         Mcu_CriticalExit(pm);
         return PLAT_OK;
     }
-    if (axis->state == AXIS_STATE_CALIBRATE || axis->pending_comm_save != 0U)
+    if (axis->state == AXIS_STATE_CALIBRATE || axis->pending_comm_save != COMM_SAVE_NONE)
     {
         fill_scope_status(axis, out_status);
         return PLAT_ERR_DENIED_STATE;
@@ -264,7 +264,7 @@ PLAT_COLD_FUNC PlatformStatus Axis_ScopeRead(const AxisRuntime *axis,
     fill_scope_status(axis, out_status);
     uint8_t copied = 0U;
     if (out_samples != NULL && max_count > 0U && axis->state != AXIS_STATE_CALIBRATE &&
-        axis->pending_comm_save == 0U)
+        axis->pending_comm_save == COMM_SAVE_NONE)
     {
         uint16_t avail = scope_captured_count(sc);
         bool ring = (sc->trig_mode == (uint8_t)SCOPE_TRIG_ON_FAULT && sc->ring_wrapped != 0U &&

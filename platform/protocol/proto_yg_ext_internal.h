@@ -50,7 +50,41 @@
 
 #define YG_MASTER_NODE_ID 2U
 #define YG_V5_STATE_SELECTOR 0x80U
+#define YG_MOTOR_STATE_SELECTOR 0x01U
+#define YG_ROLE_APP 1U
+#define YG_CAN_PRIO_CYCLIC 2U
+#define YG_CAN_PRIO_NORMAL 3U
 
+/* 线协议轴状态与模式编码 */
+#define YG_WIRE_STATE_INIT 3U
+#define YG_WIRE_STATE_CALIBRATION 4U
+#define YG_WIRE_STATE_IDLE 5U
+#define YG_WIRE_STATE_RUNNING 6U
+#define YG_WIRE_STATE_FAULT 8U
+
+#define YG_WIRE_MODE_NONE 0U
+#define YG_WIRE_MODE_TORQUE 1U
+#define YG_WIRE_MODE_SPEED 2U
+#define YG_WIRE_MODE_POSITION 3U
+#define YG_WIRE_MODE_MIT 4U
+
+/* 44B / 45B 状态反馈有效位掩码与无效哨兵值 */
+#define YG_FB_VALID_REF_POS (1U << 0U)
+#define YG_FB_VALID_POS (1U << 1U)
+#define YG_FB_VALID_REF_VEL (1U << 2U)
+#define YG_FB_VALID_VEL (1U << 3U)
+#define YG_FB_VALID_VBUS (1U << 4U)
+#define YG_FB_VALID_IBUS (1U << 5U)
+#define YG_FB_VALID_IQ_REF (1U << 6U)
+#define YG_FB_VALID_IQ (1U << 7U)
+#define YG_FB_VALID_MOS_TEMP (1U << 8U)
+#define YG_FB_VALID_MOTOR_TEMP (1U << 9U)
+#define YG_FB_VALID_TORQUE_OR_VQ (1U << 10U)
+#define YG_FB_VALID_DIST_OR_VD (1U << 11U)
+#define YG_INVALID_I32 0x80000000U
+#define YG_INVALID_I16 0x8000U
+
+/* 协议结果码（仅存在于协议层，运行层禁止硬编码本组数值） */
 #define YG_RES_OK 0U
 #define YG_RES_ACCEPTED 1U
 #define YG_RES_UNSUPPORTED 2U

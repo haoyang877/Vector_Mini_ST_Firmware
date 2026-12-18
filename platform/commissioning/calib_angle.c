@@ -108,7 +108,7 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
             runner->load_vel_integral = 0.0f;
             runner->prev_raw_q15 = runner->angle_anchor_q15;
             out_drive->reset_observer = true;
-            out_drive->observer_geom_mode = 2U;
+            out_drive->observer_geom_mode = OBS_GEOM_FREEZE_ALL;
         }
         return st < 0 ? COMM_STEP_FAILED : COMM_STEP_RUNNING;
     }
@@ -144,7 +144,7 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
         out_drive->elec_angle_q15 = (uint16_t)((uint32_t)directed_q15 * pp - (uint32_t)coarse_ez);
         out_drive->q_ref = MathFast_Clamp(
             runner->rotor_spd_kp * v_err + runner->load_vel_integral, -i_cl_lim, i_cl_lim);
-        out_drive->observer_geom_mode = 2U;
+        out_drive->observer_geom_mode = OBS_GEOM_FREEZE_ALL;
 
         uint32_t st2 = ++runner->stage_ticks;
         runner->progress_pct = (uint8_t)(10U + (st2 < 30720U ? (st2 >> 11U) : 15U));
@@ -193,19 +193,19 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
         runner->progress_pct = (uint8_t)(25U + (st3 < 20480U ? (st3 >> 11U) : 10U));
         if (!runner->rotor_bias_frozen)
         {
-            out_drive->observer_geom_mode = 0U;
+            out_drive->observer_geom_mode = OBS_GEOM_ADAPT_ALL;
             uint16_t done_blks = (uint16_t)(obs->geom_blocks - runner->rotor_freeze_block);
             if (spd_ok && obs->geom_valid && done_blks >= 1U &&
                 (obs->center_norm < 0.02f || done_blks >= 6U))
             {
                 runner->rotor_bias_frozen = true;
                 runner->rotor_freeze_block = obs->geom_blocks;
-                out_drive->observer_geom_mode = 1U;
+                out_drive->observer_geom_mode = OBS_GEOM_FREEZE_BIAS;
             }
         }
         else
         {
-            out_drive->observer_geom_mode = 1U;
+            out_drive->observer_geom_mode = OBS_GEOM_FREEZE_BIAS;
             if (spd_ok && obs->geom_valid &&
                 (uint16_t)(obs->geom_blocks - runner->rotor_freeze_block) >= 2U)
             {
@@ -218,7 +218,7 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
                 runner->angle_sum_q15 = 0;
                 runner->stage = 4U;
                 runner->stage_ticks = 0U;
-                out_drive->observer_geom_mode = 2U;
+                out_drive->observer_geom_mode = OBS_GEOM_FREEZE_ALL;
                 return COMM_STEP_RUNNING;
             }
         }
@@ -230,7 +230,7 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
     }
 
     /* Stage 4：全分辨率 1024 分箱采样（全程锁定 b_hat 与 (cx,cy,W) 消除块边界跳变） */
-    out_drive->observer_geom_mode = 2U;
+    out_drive->observer_geom_mode = OBS_GEOM_FREEZE_ALL;
     const uint32_t target_turns = 8U;
     if (!obs->geom_valid || obs->epoch != runner->rotor_obs_epoch)
     {
@@ -603,7 +603,8 @@ COMM_COLD bool Comm_FinalizeRotorLut(CommissioningRunner *runner)
         {
             return false;
         }
-        sum_buf[i] = centered << 4;
+        /* 使用乘法而非有符号左移，避免 C11 负数左移未定义行为 */
+        sum_buf[i] = centered * 16;
     }
     /* 6 遍 Q4 [1,2,1]/4 圆周微平滑（σ≈1.7 bin）：滤除高频分箱采样噪防 600 Hz PLL 微分放大，
      * 同时保留 98.9% 的 14 阶与 97.5% 的 21 阶编码器真实非线性。 */

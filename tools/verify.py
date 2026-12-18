@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from urllib.parse import unquote
 
@@ -55,6 +56,17 @@ ZIG = _find_zig()
 _ARM_BIN = _find_arm_bin()
 ARMCLANG = _ARM_BIN / "armclang.exe"
 FROMELF = _ARM_BIN / "fromelf.exe"
+EXE_EXT = ".exe" if os.name == "nt" else ""
+
+STRICT_C_WARN_FLAGS = [
+    "-Wall",
+    "-Wextra",
+    "-Wdouble-promotion",
+    "-Wshadow",
+    "-Wundef",
+    "-Werror",
+]
+SIM_C_WARN_FLAGS = ["-Wall", "-Wextra", "-Wshadow", "-Wundef", "-Werror"]
 
 INCLUDE_DIRS = [
     "platform/base",
@@ -68,6 +80,7 @@ INCLUDE_DIRS = [
     "platform/commissioning",
     "platform/protocol",
     "compat/yg_legacy",
+    "products/common",
     "shared/protocol",
 ]
 
@@ -196,8 +209,125 @@ def _check_full_layer_dag() -> int:
     return checked_files
 
 
+def _check_target_contracts_sync() -> int:
+    """校验 shared/targets/*.h 与对应 *.json 的全部 TARGET_* 常量双向一致，杜绝手工改漂。"""
+    targets_dir = ROOT / "shared/targets"
+    define_re = re.compile(r"^\s*#\s*define\s+(TARGET_\w+)\s+(.+?)\s*$", re.M)
+    checked = 0
+    errors: list[str] = []
+    for json_path in sorted(targets_dir.glob("*.json")):
+        hdr_path = json_path.with_suffix(".h")
+        if not hdr_path.is_file():
+            errors.append(f"Missing header for target contract: {json_path.name}")
+            continue
+        data = json.loads(json_path.read_text(encoding="utf-8"))
+        json_consts = {k: str(v).strip() for k, v in data.get("constants", {}).items()}
+        hdr_consts = {
+            m.group(1): m.group(2).strip()
+            for m in define_re.finditer(hdr_path.read_text(encoding="utf-8"))
+        }
+        if json_consts != hdr_consts:
+            only_json = sorted(set(json_consts) - set(hdr_consts))
+            only_hdr = sorted(set(hdr_consts) - set(json_consts))
+            diffs = [
+                f"{k}: json={json_consts[k]} vs h={hdr_consts[k]}"
+                for k in sorted(set(json_consts) & set(hdr_consts))
+                if json_consts[k] != hdr_consts[k]
+            ]
+            errors.append(
+                f"{json_path.stem}: only_json={only_json}, only_h={only_hdr}, diffs={diffs}"
+            )
+        checked += 1
+    if errors:
+        raise AssertionError("Target contract (.h/.json) mismatch:\n  " + "\n  ".join(errors))
+    return checked
+
+
+def _check_keil_uvprojx_sync() -> int:
+    """校验两份 Keil .uvprojx 与构建配置/product.yaml 在源码、头路径与热路径优化上完全同步。"""
+    import build_at32f456  # noqa: PLC0415
+    import build_stm32g431  # noqa: PLC0415
+
+    opt_code_map = {"-O2": "3", "-Os": "4"}
+    pairs = [
+        ("products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx", build_at32f456.AT32F456_CONFIG),
+        ("products/vector_mini_g431/ESC-V5-STM32G431.uvprojx", build_stm32g431.STM32G431_CONFIG),
+    ]
+    checked_targets = 0
+    errors: list[str] = []
+    for uv_rel, cfg in pairs:
+        uv_path = ROOT / uv_rel
+        uv_dir = uv_path.parent
+        tree = ET.parse(uv_path)
+        manifest = gen_product.parse_simple_yaml(
+            (ROOT / cfg.product_yaml).read_text(encoding="utf-8")
+        )
+        gen_srcs = set(gen_product.resolve_sources(manifest))
+        expected_common = (
+            gen_srcs | set(cfg.sdk_sources) | set(cfg.shared_sources) | set(cfg.product_sources)
+        )
+        expected_loader = expected_common | {cfg.loader_desc_source}
+        expected_incs = set(cfg.platform_include_dirs) | set(cfg.sdk_include_dirs)
+        expected_opt_code = opt_code_map.get(cfg.hot_opt_flag, "")
+
+        for tgt in tree.findall(".//Target"):
+            tname = tgt.findtext("TargetName", "")
+            checked_targets += 1
+            inc_str = tgt.findtext(".//Cads/VariousControls/IncludePath", "")
+            uv_incs: set[str] = set()
+            for part in inc_str.split(";"):
+                cleaned = part.strip().replace("\\", "/")
+                if not cleaned:
+                    continue
+                uv_incs.add((uv_dir / cleaned).resolve().relative_to(ROOT).as_posix())
+
+            uv_c: set[str] = set()
+            uv_s: set[str] = set()
+            uv_hot_opt: dict[str, str] = {}
+            for fnode in tgt.findall(".//Groups/Group/Files/File"):
+                fp = fnode.findtext("FilePath", "").strip().replace("\\", "/")
+                if not fp:
+                    continue
+                if fnode.findtext(".//FileOption/CommonProperty/IncludeInBuild", "1") == "0":
+                    continue
+                rel = (uv_dir / fp).resolve().relative_to(ROOT).as_posix()
+                if rel.endswith(".c"):
+                    uv_c.add(rel)
+                elif rel.endswith(".s"):
+                    uv_s.add(rel)
+                optim = fnode.findtext(".//FileOption/FileArmAds/Cads/Optim")
+                if optim:
+                    uv_hot_opt[pathlib.Path(rel).stem] = optim
+
+            exp_c = expected_loader if "Loader" in tname else expected_common
+            if uv_c != exp_c:
+                errors.append(
+                    f"{uv_rel} [{tname}] .c mismatch: "
+                    f"missing={sorted(exp_c - uv_c)} extra={sorted(uv_c - exp_c)}"
+                )
+            if uv_s != {cfg.startup_asm}:
+                errors.append(
+                    f"{uv_rel} [{tname}] .s mismatch: got={sorted(uv_s)} exp=[{cfg.startup_asm}]"
+                )
+            if uv_incs != expected_incs:
+                errors.append(
+                    f"{uv_rel} [{tname}] IncludePath mismatch: "
+                    f"missing={sorted(expected_incs - uv_incs)} "
+                    f"extra={sorted(uv_incs - expected_incs)}"
+                )
+            exp_hot_map = {stem: expected_opt_code for stem in cfg.hot_stems}
+            if uv_hot_opt != exp_hot_map:
+                errors.append(
+                    f"{uv_rel} [{tname}] hot-path Optim mismatch: "
+                    f"got={uv_hot_opt} exp={exp_hot_map}"
+                )
+    if errors:
+        raise AssertionError("Keil .uvprojx out of sync:\n  " + "\n  ".join(errors))
+    return checked_targets
+
+
 def gate_architecture_boundaries() -> None:
-    """Gate 1：核心零 MCU/BOARD 条件编译、全仓 .h/.c 严格层间 DAG 与 16 头独立编译。"""
+    """Gate 1：核心零 MCU/BOARD 条件编译、严格层间 DAG、契约/工程同步与 23 头独立编译。"""
     print("=== Gate 1: Architecture & Dependency Boundaries ===")
     for sub in ("platform/base", "platform/kernel", "platform/runtime", "platform/load"):
         for path in (ROOT / sub).rglob("*.[ch]"):
@@ -217,6 +347,8 @@ def gate_architecture_boundaries() -> None:
             raise AssertionError(f"Forbidden hardware/core include in protocol: {path}")
 
     checked_files = _check_full_layer_dag()
+    checked_contracts = _check_target_contracts_sync()
+    checked_uv_targets = _check_keil_uvprojx_sync()
 
     headers = [
         "platform/base/platform_types.h",
@@ -242,6 +374,7 @@ def gate_architecture_boundaries() -> None:
         "compat/yg_legacy/legacy_schema14_layout.h",
         "compat/yg_legacy/legacy_schema14_xip.h",
         "compat/yg_legacy/proto_yg_legacy.h",
+        "products/common/drive_service_bind.h",
     ]
     out_dir = ROOT / "outputs/v4_check/hdrs"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -254,9 +387,7 @@ def gate_architecture_boundaries() -> None:
                 str(ZIG),
                 "cc",
                 "-std=c11",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
+                *STRICT_C_WARN_FLAGS,
                 "-c",
                 str(stub),
                 "-o",
@@ -265,19 +396,91 @@ def gate_architecture_boundaries() -> None:
             ]
         )
     print(
-        f"  PASS: {len(headers)}/{len(headers)} standalone header DAG checks + "
-        f"{checked_files} .h/.c strict layer matrix checks + zero core #if leakage"
+        f"  PASS: {len(headers)}/{len(headers)} strict header DAG checks + "
+        f"{checked_files} .h/.c layer checks + {checked_contracts} target contracts + "
+        f"{checked_uv_targets} Keil .uvprojx targets synced"
     )
 
 
-def gate_generate_and_sim() -> None:
-    """Gate 2 & 3：3 产品声明生成与 11+2 项 PC 真物理闭环仿真。"""
-    print("=== Gate 2 & 3: Product Generation + PC Closed-Loop Physics Simulation ===")
-    products = [
-        ROOT / "products/yg_robot_v1_at32/product.yaml",
-        ROOT / "products/vector_mini_g431/product.yaml",
-        ROOT / "products/dual_axis_mit_sim/product.yaml",
+def _build_and_run_sim(
+    label: str,
+    gen_dir: pathlib.Path,
+    fw_sources: list[str],
+    sim_sources: list[str],
+    extra_inc_dirs: list[pathlib.Path],
+    sanitizers: str,
+) -> None:
+    """以严格警告（固件启用 -Wdouble-promotion）+ Sanitizer 构建并运行单套 PC 仿真测试。"""
+    inc_flags = [
+        f"-I{gen_dir}",
+        f"-I{ROOT / 'sim'}",
+        *[f"-I{d}" for d in extra_inc_dirs],
+        *[f"-I{ROOT / d}" for d in INCLUDE_DIRS],
     ]
+    san_flags = [f"-fsanitize={sanitizers}", "-fno-sanitize-recover=all"] if sanitizers else []
+    obj_dir = ROOT / "outputs/v4_check/sim_objs" / label
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    objs: list[str] = []
+    for rel in fw_sources:
+        src = ROOT / rel
+        obj = obj_dir / (src.stem + ".o")
+        run(
+            [
+                str(ZIG),
+                "cc",
+                "-std=c11",
+                "-O2",
+                "-UNDEBUG",
+                *STRICT_C_WARN_FLAGS,
+                *san_flags,
+                "-include",
+                "generated_product_config.h",
+                *inc_flags,
+                "-c",
+                str(src),
+                "-o",
+                str(obj),
+            ]
+        )
+        objs.append(str(obj))
+    for rel in sim_sources:
+        src = ROOT / rel
+        obj = obj_dir / (src.stem + ".o")
+        run(
+            [
+                str(ZIG),
+                "cc",
+                "-std=c11",
+                "-O2",
+                "-UNDEBUG",
+                *SIM_C_WARN_FLAGS,
+                *san_flags,
+                "-include",
+                "generated_product_config.h",
+                *inc_flags,
+                "-c",
+                str(src),
+                "-o",
+                str(obj),
+            ]
+        )
+        objs.append(str(obj))
+    exe = ROOT / "outputs/v4_check" / f"{label}{EXE_EXT}"
+    run([str(ZIG), "cc", *san_flags, *objs, "-lm", "-o", str(exe)])
+    for line in run([str(exe)]).strip().splitlines():
+        print(f"  {line}")
+
+
+def gate_generate_and_sim() -> None:
+    """Gate 2 & 3：3 产品声明生成与 19+2 项严格警告 + Sanitizer PC 闭环仿真。"""
+    sanitizers = os.environ.get("VERIFY_SANITIZERS", "undefined").strip()
+    print(
+        f"=== Gate 2 & 3: Product Generation + PC Closed-Loop Physics Simulation "
+        f"(sanitizer={sanitizers or 'none'}) ==="
+    )
+    products = sorted((ROOT / "products").glob("*/product.yaml"))
+    if not products:
+        raise AssertionError("No products/*/product.yaml manifests found")
     for p in products:
         out = ROOT / "outputs/v4_check/gen" / p.parent.name
         info = gen_product.generate(p, out)
@@ -288,103 +491,39 @@ def gate_generate_and_sim() -> None:
 
     gen_dir = ROOT / "outputs/v4_check/gen/dual_axis_mit_sim"
     src_info = json.loads((gen_dir / "sources.json").read_text(encoding="utf-8"))
-    exe = ROOT / "outputs/v4_check/test_platform_v4.exe"
-    inc_flags = [
-        f"-I{gen_dir}",
-        f"-I{ROOT / 'sim'}",
-        f"-I{ROOT / 'products/yg_robot_v1_at32'}",
-        *[f"-I{ROOT / d}" for d in INCLUDE_DIRS],
-    ]
-    c_files = [str(ROOT / s) for s in src_info["sources"]] + [
-        str(ROOT / "products/yg_robot_v1_at32/joint_presets.c"),
-        str(ROOT / "sim/mcu_sim.c"),
-        str(ROOT / "sim/test_platform_v4.c"),
-    ]
-    run(
-        [
-            str(ZIG),
-            "cc",
-            "-std=c11",
-            "-O2",
-            "-UNDEBUG",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-include",
-            "generated_product_config.h",
-            *inc_flags,
-            *c_files,
-            "-lm",
-            "-o",
-            str(exe),
-        ]
+    _build_and_run_sim(
+        "test_platform_v4",
+        gen_dir,
+        [*src_info["sources"], "products/yg_robot_v1_at32/joint_presets.c"],
+        ["sim/mcu_sim.c", "sim/test_platform_v4.c"],
+        [ROOT / "products/yg_robot_v1_at32"],
+        sanitizers,
     )
-    for line in run([str(exe)]).strip().splitlines():
-        print(f"  {line}")
 
     gen_mini = ROOT / "outputs/v4_check/gen/vector_mini_g431"
     mini_src = json.loads((gen_mini / "sources.json").read_text(encoding="utf-8"))
     mini_yg_sources = [
         s for s in mini_src["sources"] if "proto_" not in s and not s.startswith("shared/protocol/")
     ] + ["platform/protocol/proto_yg_v2.c", "products/vector_mini_g431/motor_presets.c"]
-    exe_mini = ROOT / "outputs/v4_check/test_yg_and_mini_board.exe"
-    mini_inc = [
-        f"-I{gen_mini}",
-        f"-I{ROOT / 'sim'}",
-        f"-I{ROOT / 'products/vector_mini_g431'}",
-        *[f"-I{ROOT / d}" for d in INCLUDE_DIRS],
-    ]
-    run(
-        [
-            str(ZIG),
-            "cc",
-            "-std=c11",
-            "-O2",
-            "-UNDEBUG",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-include",
-            "generated_product_config.h",
-            *mini_inc,
-            *[str(ROOT / s) for s in mini_yg_sources],
-            str(ROOT / "sim/mcu_sim.c"),
-            str(ROOT / "sim/test_yg_and_mini_board.c"),
-            "-lm",
-            "-o",
-            str(exe_mini),
-        ]
+    _build_and_run_sim(
+        "test_yg_and_mini_board",
+        gen_mini,
+        mini_yg_sources,
+        ["sim/mcu_sim.c", "sim/test_yg_and_mini_board.c"],
+        [ROOT / "products/vector_mini_g431"],
+        sanitizers,
     )
-    for line in run([str(exe_mini)]).strip().splitlines():
-        print(f"  {line}")
 
     gen_at32 = ROOT / "outputs/v4_check/gen/yg_robot_v1_at32"
     at32_src = json.loads((gen_at32 / "sources.json").read_text(encoding="utf-8"))
-    exe_yg_ext = ROOT / "outputs/v4_check/test_yg_ext_protocol.exe"
-    ext_inc = [f"-I{gen_at32}", f"-I{ROOT / 'sim'}", *[f"-I{ROOT / d}" for d in INCLUDE_DIRS]]
-    run(
-        [
-            str(ZIG),
-            "cc",
-            "-std=c11",
-            "-O2",
-            "-UNDEBUG",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-include",
-            "generated_product_config.h",
-            *ext_inc,
-            *[str(ROOT / s) for s in at32_src["sources"]],
-            str(ROOT / "sim/mcu_sim.c"),
-            str(ROOT / "sim/test_yg_ext_protocol.c"),
-            "-lm",
-            "-o",
-            str(exe_yg_ext),
-        ]
+    _build_and_run_sim(
+        "test_yg_ext_protocol",
+        gen_at32,
+        list(at32_src["sources"]),
+        ["sim/mcu_sim.c", "sim/test_yg_ext_protocol.c"],
+        [],
+        sanitizers,
     )
-    for line in run([str(exe_yg_ext)]).strip().splitlines():
-        print(f"  {line}")
 
 
 def gate_armclang_cortex_m4() -> None:
@@ -412,9 +551,7 @@ def gate_armclang_cortex_m4() -> None:
                     "-Oz",
                     "-ffunction-sections",
                     "-fdata-sections",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
+                    *STRICT_C_WARN_FLAGS,
                     "-include",
                     "generated_product_config.h",
                     f"-I{gen_dir}",
@@ -498,9 +635,7 @@ def gate_armclang_cortex_m4() -> None:
                 "-Oz",
                 "-ffunction-sections",
                 "-fdata-sections",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
+                *STRICT_C_WARN_FLAGS,
                 "-include",
                 "generated_product_config.h",
                 f"-I{min_gen}",
@@ -537,8 +672,43 @@ def _check_map_no_bloat_symbols(map_rel: str, label: str) -> None:
         raise AssertionError(f"{label} linked banned soft-float/bloat symbols: {hit}")
 
 
+def _load_product_budgets(product_yaml_rel: str) -> dict[str, int]:
+    """从 products/<name>/product.yaml 读取声明式 ROM/高速RAM/SRAM/栈上限。"""
+    manifest = gen_product.parse_simple_yaml((ROOT / product_yaml_rel).read_text(encoding="utf-8"))
+    budgets = manifest.get("budgets")
+    if not isinstance(budgets, dict):
+        raise AssertionError(f"Missing declarative budgets section in {product_yaml_rel}")
+    return {k: int(v) for k, v in budgets.items()}
+
+
+def _check_target_budgets(
+    label: str, metrics: dict, fast_key: str, budgets: dict[str, int]
+) -> None:
+    """按 product.yaml 声明式预算强制校验 ROM、高速段（ER_FAST/ER_CCM）、SRAM 与静态栈深。"""
+    rom_max = budgets["rom_max_bytes"]
+    fast_max = budgets["fast_ram_max_bytes"]
+    sram_max = budgets["sram_max_bytes"]
+    stack_max = budgets["stack_max_bytes"]
+    if metrics["bin_bytes"] > rom_max:
+        raise AssertionError(f"{label} .bin exceeded {rom_max} B budget: {metrics['bin_bytes']} B")
+    if metrics.get(fast_key, 0) == 0 or metrics[fast_key] > fast_max:
+        raise AssertionError(
+            f"{label} {fast_key} out of {fast_max} B budget: {metrics.get(fast_key)} B"
+        )
+    if metrics.get("total_sram_used_bytes", 99999) > sram_max:
+        raise AssertionError(
+            f"{label} total SRAM exceeded {sram_max} B budget: "
+            f"{metrics.get('total_sram_used_bytes')} B"
+        )
+    if metrics.get("max_stack_bytes", 99999) > stack_max:
+        raise AssertionError(
+            f"{label} static max stack exceeded {stack_max} B budget: "
+            f"{metrics.get('max_stack_bytes')} B"
+        )
+
+
 def gate_at32f456_full_link() -> dict | None:
-    """Gate 5：AT32F456 双目标全量链接 + 体积/SRAM 预算 + 官方 OTA 打包校验。"""
+    """Gate 5：AT32F456 双目标全量链接 + 声明式预算门禁 + 官方 OTA 打包校验。"""
     if not ARMCLANG.exists() or not FROMELF.exists():
         print("=== Gate 5: SKIPPED (Keil ARMClang not found) ===")
         return None
@@ -546,6 +716,7 @@ def gate_at32f456_full_link() -> dict | None:
     import build_at32f456  # noqa: PLC0415
 
     report = build_at32f456.build_all()
+    budgets = _load_product_budgets(build_at32f456.AT32F456_CONFIG.product_yaml)
     gen_hdr = (ROOT / "outputs/v5_at32/gen/generated_product_config.h").read_text(encoding="utf-8")
     checked_in = (ROOT / "products/yg_robot_v1_at32/generated_product_config.h").read_text(
         encoding="utf-8"
@@ -553,15 +724,7 @@ def gate_at32f456_full_link() -> dict | None:
     if gen_hdr != checked_in:
         raise AssertionError("products/yg_robot_v1_at32/generated_product_config.h is out of sync!")
     for name, m in report["targets"].items():
-        # AT32F456 开启路线 A 5号机现役协议 + Type 200~204 周期 MIT/末端积分，软门禁为 76000 B（硬件槽位 96 KiB）
-        if m["bin_bytes"] > 76000:
-            raise AssertionError(f"AT32 {name} .bin exceeded 76000 B budget: {m['bin_bytes']} B")
-        if m.get("er_fast_bytes", 0) == 0 or m["er_fast_bytes"] > 12288:
-            raise AssertionError(f"AT32 {name} ER_FAST out of budget: {m.get('er_fast_bytes')} B")
-        if m.get("total_sram_used_bytes", 99999) > 32768:
-            raise AssertionError(
-                f"AT32 {name} total SRAM exceeded 32 KiB: {m.get('total_sram_used_bytes')} B"
-            )
+        _check_target_budgets(f"AT32 {name}", m, "er_fast_bytes", budgets)
         _check_map_no_bloat_symbols(m["map"], f"AT32 {name}")
         print(
             f"  [AT32F456  {name:10s}] .bin={m['bin_bytes']:5d} B | "
@@ -579,7 +742,7 @@ def gate_at32f456_full_link() -> dict | None:
 
 
 def gate_stm32g431_full_link() -> dict | None:
-    """Gate 6：STM32G431 双目标全量链接 + 体积/SRAM/栈预算 + 官方 OTA 打包校验。"""
+    """Gate 6：STM32G431 双目标全量链接 + 声明式预算门禁 + 官方 OTA 打包校验。"""
     if not ARMCLANG.exists() or not FROMELF.exists():
         print("=== Gate 6: SKIPPED (Keil ARMClang not found) ===")
         return None
@@ -589,6 +752,7 @@ def gate_stm32g431_full_link() -> dict | None:
     import build_stm32g431  # noqa: PLC0415
 
     report = build_stm32g431.build_all()
+    budgets = _load_product_budgets(build_stm32g431.STM32G431_CONFIG.product_yaml)
     gen_hdr = (ROOT / "outputs/v5_g431/gen/generated_product_config.h").read_text(encoding="utf-8")
     checked_in = (ROOT / "products/vector_mini_g431/generated_product_config.h").read_text(
         encoding="utf-8"
@@ -596,19 +760,7 @@ def gate_stm32g431_full_link() -> dict | None:
     if gen_hdr != checked_in:
         raise AssertionError("products/vector_mini_g431/generated_product_config.h is out of sync!")
     for name, m in report["targets"].items():
-        if m["bin_bytes"] > 48000:
-            raise AssertionError(f"G431 {name} .bin exceeded 48 KiB budget: {m['bin_bytes']} B")
-        if m.get("er_ccm_bytes", 0) == 0 or m["er_ccm_bytes"] > 10208:
-            raise AssertionError(f"G431 {name} ER_CCM out of budget: {m.get('er_ccm_bytes')} B")
-        if m.get("total_sram_used_bytes", 99999) > 22528:
-            raise AssertionError(
-                f"G431 {name} total SRAM exceeded 22 KiB SRAM1+SRAM2 ceiling: "
-                f"{m.get('total_sram_used_bytes')} B"
-            )
-        if m.get("max_stack_bytes", 99999) > 2048:
-            raise AssertionError(
-                f"G431 {name} static max stack exceeded 2 KiB: {m.get('max_stack_bytes')} B"
-            )
+        _check_target_budgets(f"G431 {name}", m, "er_ccm_bytes", budgets)
         _check_map_no_bloat_symbols(m["map"], f"G431 {name}")
         print(
             f"  [STM32G431 {name:10s}] .bin={m['bin_bytes']:5d} B | "
@@ -652,6 +804,8 @@ def gate_python_style() -> None:
         "tools/build_at32f456.py",
         "tools/build_stm32g431.py",
         "tools/commission_cli.py",
+        "tools/esc_sdk",
+        "tools/release.py",
         "tools/servo_studio.py",
         "tools/verify.py",
         "tests",

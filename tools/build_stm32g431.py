@@ -34,6 +34,7 @@ STM32G431_CONFIG = ArmTargetConfig(
         "platform/commissioning",
         "platform/protocol",
         "compat/yg_legacy",
+        "products/common",
         "products/vector_mini_g431",
     ),
     sdk_include_dirs=(
@@ -54,6 +55,7 @@ STM32G431_CONFIG = ArmTargetConfig(
     ),
     product_sources=(
         "platform/mcu/stm32g431/mcu_stm32g431.c",
+        "products/common/drive_service_bind.c",
         "products/vector_mini_g431/motor_presets.c",
         "products/vector_mini_g431/main_stm32g431.c",
     ),

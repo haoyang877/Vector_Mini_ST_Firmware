@@ -86,11 +86,11 @@ bool CyclicStream_TryStepRun(struct AxisRuntime *axis,
                              float eff_limit_a,
                              float *out_iq_ref_a); /* [CTRL_ISR] */
 
-uint16_t Axis_CyclicControl(struct AxisRuntime *axis,
-                            uint8_t operation,
-                            uint32_t session,
-                            const CyclicMitGains *gains,
-                            CyclicStatusSnap *out_status); /* [SERVICE] */
+CyclicCtrlResult Axis_CyclicControl(struct AxisRuntime *axis,
+                                    uint8_t operation,
+                                    uint32_t session,
+                                    const CyclicMitGains *gains,
+                                    CyclicStatusSnap *out_status); /* [SERVICE] */
 void Axis_CyclicSync(struct AxisRuntime *axis, uint32_t session, uint32_t master_ms); /* [SERVICE] */
 void Axis_CyclicPoint(struct AxisRuntime *axis, const CyclicBroadcastPoint *point);   /* [SERVICE] */
 bool Axis_CyclicPopFeedback(struct AxisRuntime *axis,

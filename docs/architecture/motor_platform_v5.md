@@ -4,7 +4,7 @@
 
 ## 严格 5 层单向无环 DAG 与历史兼容隔离
 
-平台在五维正交领域模型（功率板 / 芯片 / 电机本体 / 多传感 / 机械负载）的基础上，强制执行 **Layer 0 → Layer 4 严格无环分层 + `compat/` 独立历史兼容隔离层**。所有跨层 `#include` 均由 [verify.py](../../tools/verify.py) Gate 1 全仓静态扫描与 23 份核心头独立编译实时护航：
+平台在五维正交领域模型（功率板 / 芯片 / 电机本体 / 多传感 / 机械负载）的基础上，强制执行 **Layer 0 → Layer 4 严格无环分层 + `compat/` 独立历史兼容隔离层**。所有跨层 `#include`、目标契约同步与 Keil `.uvprojx` 同步均由 [verify.py](../../tools/verify.py) Gate 1 全仓静态扫描与 24 份核心头严苛编译实时护航：
 
 ```mermaid
 flowchart TD
@@ -53,7 +53,7 @@ flowchart TD
 | **Layer 3** `platform/runtime/` | `axis_runtime`（唯一五态机与三域单写者双缓冲编排）、`param_store` + `params.def`（单一数据源 71 项参数与 Flash A/B 分仓）、`diag_scope`（DWT 周期诊断、片上录波与自动故障黑匣子）、`cyclic_stream`（4 kHz 周期同步点队列与 15 ms 缺流保护） | 具体协议帧格式、产品预设数值与 `CFG_ENABLE_LEGACY_*` 宏 |
 | **Layer 4** `platform/protocol/` | 仅经 `DriveService` 门面交互的可插拔总线协议：`proto_yg_ext`（CAN-FD 核心帧路由与 v5 原生服务）、`proto_yg_cyclic`（Type 200~204 4 kHz 周期同步流编解码）、`proto_yg_v2`、`proto_mit_can` | 直接包含 `mcu_hal.h`、`board_spec.h`、`drive_foc.h` 或 `axis_runtime.h` |
 | **Compat** `compat/yg_legacy/` | 历史产品兼容隔离区：`legacy_schema14_layout.h`（现役 4,372 B 偏移单一真相源）、`legacy_schema14_xip.{h,c}`（只读 XIP 标定/种子/坐标 CRC32 导入）、`proto_yg_legacy.{h,c}`（5 号机现役 Route A `Type 101~162` 完整兼容）；未勾选产品经头文件空桩实现 0 B 编译裁剪 | 反向污染 `platform/kernel/`、`platform/commissioning/` 或强行写入老设备 Page A |
-| **Layer 4** `products/` | 声明式清单 `product.yaml`、产品级关节/电机预设、链接脚本 `.sct`、Keil AC6 工程与板级 `main` 装配 | 重复实现平台算法或参数校验 |
+| **Layer 4** `products/` | 公共 `DriveService_BindAxes` 装配器（`products/common/`）、声明式清单与资源预算 `product.yaml`、产品级关节/电机预设、链接脚本 `.sct`、Keil AC6 工程与板级 `main` 装配 | 重复实现平台算法、`svc_*` 胶水或参数校验 |
 
 ## 执行上下文、五态机与双芯片资源预算（`v2.0.2`）
 
@@ -62,14 +62,14 @@ flowchart TD
   2. **外环 `CTRL_ISR`（4 kHz，`PendSV_Handler`，优先级 2）**：原子切换五维参数快照、推进唯一五态主状态机（`OFF / RUN / CALIBRATE / FAULT / BOOTLOAD`）、执行 `CyclicStream` 4 kHz 同步点队列插值/缺流保护与广义负载空间速度/OTG/MIT 控制律、双 Notch 陷波与 DOB 扰动/碰撞/堵转判定，发布只读 `AxisTelemetry` 快照并推进默认武装的 `SCOPE_TRIG_ON_FAULT` 故障前触发黑匣子。
   3. **前台 `SERVICE`（主循环，CAN/SysTick 优先级 3）**：运行 `Axis_ServicePoll`（关波后标定拟合与 Flash Page A/B 落盘、OTA 邮箱交接）、`Protocol_Poll`（含软件 TX 队列防 AT32 单 PTB 丢包）与 CAN Bus-Off 恢复。
 - **双芯片公共构建引擎**：[armclang_build.py](../../tools/armclang_build.py) 统一封装 Keil AC6 编译、链接、`.map/.htm` 解析与官方 Loader OTA 离线打包校验，[build_at32f456.py](../../tools/build_at32f456.py) 与 [build_stm32g431.py](../../tools/build_stm32g431.py) 仅为 ~90 行声明式目标配置。7 个热路径文件按 `-O2/-Os -flto` 编译并放进 `ER_FAST`/`ER_CCM`，其余冷路径严格 `-Oz` 非 LTO 编译以保持静态最大栈深精确可审计。
-- **AT32F456 `yg_robot_v1_at32` 实测预算（`v2.0.2 / 0x00020002`，含 5 号机 Route A + Type 200~204 4 kHz 周期 MIT/末端积分）**：
-  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，槽位 96 KiB，软门禁 `<= 76,000 B`）：实测 **`75,128 B / 75,272 B`**；
-  - 高速 SRAM `ER_FAST`（含 `Axis_FastTick20kHz`、`Axis_ControlTickOuter`、`CyclicStream_StepOuter/TryStepRun`、`MotionCtrl_StepCyclicMit`）：实测 **`11,832 B <= 12,288 B`**；
-  - 总 SRAM：**`27,216 B <= 32,768 B`**；静态最大栈深：**`1,432 B <= 2,048 B`**；零软浮点膨胀符号；
+- **AT32F456 `yg_robot_v1_at32` 实测预算（`v2.0.2 / 0x00020002`，预算声明于 [product.yaml](../../products/yg_robot_v1_at32/product.yaml)）**：
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，槽位 96 KiB，软门禁 `<= 76,000 B`）：实测 **`75,032 B / 75,176 B`**；
+  - 高速 SRAM `ER_FAST`（含 `Axis_FastTick20kHz`、`Axis_ControlTickOuter`、`CyclicStream_StepOuter/TryStepRun`、`MotionCtrl_StepCyclicMit`）：实测 **`11,844 B <= 12,288 B`**；
+  - 总 SRAM：**`27,232 B <= 32,768 B`**；静态最大栈深：**`1,432 B <= 2,048 B`**；零软浮点膨胀符号；
   - 6 关节产品预设位于 [joint_presets.c](../../products/yg_robot_v1_at32/joint_presets.c)：`0x03/0x04` 左右轮（HT8115-4 直驱）、`0x05` Roll（HT8115-4 直驱，90 Hz 巴特沃斯 PLL + 直驱 HOLD 积分冻结）、`0x06/0x07` Pitch/Yaw（YQ-5708 40:1 双编，600 Hz PLL）、`0x08` Lift（YQ-5708 40:1 ±30° 行程软限位）。
-- **STM32G431 `vector_mini_g431` 实测预算（`v2.0.2 / 0x00020002`，纯 CMSIS 寄存器驱动，0 HAL `.c`，`compat/yg_legacy` 与 `cyclic_stream` 0 B 裁剪）**：
+- **STM32G431 `vector_mini_g431` 实测预算（`v2.0.2 / 0x00020002`，纯 CMSIS 寄存器驱动，预算声明于 [product.yaml](../../products/vector_mini_g431/product.yaml)）**：
   - 时钟 170 MHz（8 MHz HSE），`TIM1` 20 kHz 中心对齐互补 PWM，`ADC2` 4x 硬件过采样，`SPI2` 支持 TLE5012B 15-bit 3 线半双工与通用 4 线磁编 DMA1/DMAMUX1 零阻塞异步重叠，`FDCAN1` 支持 `500K/2M` 与 `1M/5M`；
-  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，邮箱 `0x20007FE0`，软门禁 `<= 48,000 B`）：实测 **`47,892 B / 48,000 B`**；
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，邮箱 `0x20007FE0`，软门禁 `<= 48,000 B`）：实测 **`47,732 B / 47,840 B`**；
   - 零等待 `ER_CCM`（严格止于 `0x100027E0`，绝不触碰 `0x20007FE0` 邮箱）：实测 **`6,800 B <= 10,208 B`**；
   - 总 SRAM：**`13,888 B <= 22,528 B`**；静态最大栈深：**`1,296 B <= 2,048 B`**；零软浮点膨胀符号；
   - 硬件触发与持久化契约：`TIM1->CR2.MMS = 111`（`OC4REF -> TIM1_TRGO`）不依赖 `BDTR.MOE` 在关波与运行态稳定 20 kHz 触发 `ADC2`（`JQDIS = 1`），`Mcu_FlashErasePage` 按 `Page A = 6 KiB` 三页完整擦除并刷新 `FLASH_ACR_DCRST`。
@@ -141,7 +141,7 @@ AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套
 ## 当前已验证范围与待实现边界
 
 - **已实现并验证**：
-  - **一站式 9 项离线门禁（[verify.py](../../tools/verify.py)）**：全绿通过，包含 5 层全仓 61 文件严格 DAG 矩阵 + 23 份核心头文件独立编译 + 全 `platform/` 零 MCU/BOARD/LEGACY 宏扫描、3 产品代码生成、**19/19 全平台真物理闭环仿真**（含 `Test 18` 主动母线泵升钳位 + 关波零偏温漂追踪 + 自动故障黑匣子、`Test 19` 无感磁链观测器标定抑制 `1p/2p/6p` 且保留真实 `p` 阶误差）+ Mini G431 TLE5012B 15-bit + 7 段 YG 扩展 CAN-FD 双模回归、ARMClang `-Oz` 审计与最小零字节裁剪（`24,005 B`）、AT32F456 & STM32G431 双目标全量链接 + 零软浮点膨胀符号校验 + 官方 Loader OTA 离线复检、22 项 Python 单元测试与产线 CLI 离线自检、Ruff 静态检查及文档链接与仓库卫生校验；
+  - **一站式 9 项离线门禁（[verify.py](../../tools/verify.py)）与 GitHub CI（[ci.yml](../../.github/workflows/ci.yml)）**：全绿通过，包含 5 层全仓 63 文件严格 DAG 矩阵 + 24 份核心头文件严苛警告独立编译（`-Wdouble-promotion -Wshadow -Wundef -Werror`）+ 2 份目标契约与 4 个 Keil `.uvprojx` 目标双向同步校验 + 全 `platform/` 零 MCU/BOARD/LEGACY 宏扫描、自动发现产品代码生成、**19/19 全平台真物理闭环仿真（启用 UBSan，Linux CI 启用 ASan+UBSan）** + Mini G431 TLE5012B 15-bit + 7 段 YG 扩展 CAN-FD 双模回归、ARMClang `-Oz` 审计与最小零字节裁剪（`24,005 B`）、AT32F456 & STM32G431 双目标声明式预算全量链接 + 零软浮点膨胀符号校验 + 官方 Loader OTA 离线复检、25 项 Python 单元测试（含 [golden_vectors.json](../../shared/protocol/golden_vectors.json) 与 [release.py](../../tools/release.py)）与产线 CLI 离线自检、Ruff 静态检查及文档链接与仓库卫生校验；
   - **Keil MDK 双芯片工程**：[ESC-V5-AT32F456.uvprojx](../../products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) 与 [ESC-V5-STM32G431.uvprojx](../../products/vector_mini_g431/ESC-V5-STM32G431.uvprojx) 同步挂载于 [YG-ESC-V5.uvmpw](../../YG-ESC-V5.uvmpw)，与 `gen_product.py` 源文件清单及头文件路径保持一致；
   - **5 号机向日葵三轴实机验收（AT32F456 `v2.0.1` / `v2.0.2`，Roll `node 5` / Pitch `node 6` / Yaw `node 7`，现役 `motord v0.126.3`）**：三轴无损保留原厂 `Page A` `schema14 + OEN3` 标定，`ram_diffs={}` 零漂移；连续通过原版严格门限 `--strict` `SF-R01`（142.26 s @ 50 Hz，`mis=0/rej=0/late=0`，三轴跟踪峰值全部优于现役 `v1.14.12`）与单次全量 59 段 `SF-M59`（329 s，7 次组间 mode=3 交接 0.70~4.02 s，Roll 电流跟踪误差 `-54%`、Iq RMS `-10.3%`，Pitch/Yaw 速度与电流抖动 `-17%~-33%`）；
   - **AT32F456 单轴台架实机验证（40:1 关节样机）**：CAN-FD OTA、8/8 首板自检、分段 DWT 审计（`-O2 + ER_FAST` 快环 LIVE RUN `18.47 us avg`，外环 `20.61 us avg`、`overrun=0`）、20 kHz 片上示波器、4 kHz 双音 Notch 陷波 `-31.5 dB`、3-LUT 断电 XIP 复载、`ID_LOAD` 与 `verify-motion`（OTG/MIT/DOB/碰撞急停 + 64 B 黑匣子）；

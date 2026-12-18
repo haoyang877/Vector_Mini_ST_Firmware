@@ -100,16 +100,25 @@ static void step_position_otg(MotionKernelState *motion,
 #endif
 
 #if CFG_ENABLE_DIRECT_DRIVE_HOLD
+#define DD_DIRECT_GEAR_THRESHOLD 2.0f
+#define DD_POS_VEL_LPF_HZ 35.0f
+#define DD_HOLD_LOCK_POS_ERR_RAD 0.0010f
+#define DD_HOLD_LOCK_VEL_RAD_S 0.03f
+#define DD_HOLD_UNLOCK_POS_ERR_RAD 0.0015f
+#define DD_HOLD_UNLOCK_VEL_RAD_S 0.08f
+#define DD_HOLD_SETTLE_TIME_S 0.050f
+
 static float filter_pos_vel_if_direct_drive(MotionKernelState *motion,
                                             const MotorConfig *cfg,
                                             const LoadModel *load,
                                             float raw_vel,
                                             float dt_s)
 {
-    if (load->transmission.trans_ratio_rad_per_unit < 2.0f && cfg->tuning.pos_kd > 0.0f)
+    if (load->transmission.trans_ratio_rad_per_unit < DD_DIRECT_GEAR_THRESHOLD &&
+        cfg->tuning.pos_kd > 0.0f)
     {
         /* 1:1 高阻尼直驱位置环（Roll）沿用现役 35 Hz 测速低通，防止 pos_kd 放大磁编量化噪触发振荡 */
-        const float ratio = PLAT_TWO_PI * 35.0f * dt_s;
+        const float ratio = PLAT_TWO_PI * DD_POS_VEL_LPF_HZ * dt_s;
         const float alpha = ratio / (1.0f + ratio);
         if (!motion->pos_vel_lpf_init)
         {
@@ -132,27 +141,27 @@ static bool update_direct_drive_hold(
 {
     if (!otg_finished)
     {
-        motion->hold_phase = 0U;
+        motion->hold_phase = (uint8_t)DD_HOLD_INACTIVE;
         motion->hold_settle_s = 0.0f;
         return false;
     }
-    if (motion->hold_phase == 2U)
+    if (motion->hold_phase == (uint8_t)DD_HOLD_LOCKED)
     {
-        if (fabsf(pos_err) > 0.0015f || fabsf(vel_fb) > 0.08f)
+        if (fabsf(pos_err) > DD_HOLD_UNLOCK_POS_ERR_RAD || fabsf(vel_fb) > DD_HOLD_UNLOCK_VEL_RAD_S)
         {
-            motion->hold_phase = 1U;
+            motion->hold_phase = (uint8_t)DD_HOLD_SETTLING;
             motion->hold_settle_s = 0.0f;
             return false;
         }
         return true;
     }
-    motion->hold_phase = 1U;
-    if (fabsf(pos_err) <= 0.001f && fabsf(vel_fb) <= 0.03f)
+    motion->hold_phase = (uint8_t)DD_HOLD_SETTLING;
+    if (fabsf(pos_err) <= DD_HOLD_LOCK_POS_ERR_RAD && fabsf(vel_fb) <= DD_HOLD_LOCK_VEL_RAD_S)
     {
         motion->hold_settle_s += dt_s;
-        if (motion->hold_settle_s >= 0.050f)
+        if (motion->hold_settle_s >= DD_HOLD_SETTLE_TIME_S)
         {
-            motion->hold_phase = 2U;
+            motion->hold_phase = (uint8_t)DD_HOLD_LOCKED;
             return true;
         }
     }
@@ -730,7 +739,7 @@ float MotionCtrl_StepCyclicMit(CyclicMitCtrl *mit,
     motion->otg_target = mit->ref_pos_rad;
     motion->pos_vel_lpf = fb->joint_vel_rad_s;
     motion->pos_vel_lpf_init = true;
-    motion->hold_phase = 0U;
+    motion->hold_phase = (uint8_t)DD_HOLD_INACTIVE;
     motion->hold_settle_s = 0.0f;
     motion->otg_initialized = true;
     return iq_out_a;

@@ -175,16 +175,16 @@ static AXIS_COLD uint32_t step_commissioning_fast(AxisRuntime *axis,
     }
     else
     {
-        axis->foc.observer_geom_mode = 0U;
+        axis->foc.observer_geom_mode = (uint8_t)OBS_GEOM_ADAPT_ALL;
         cmd->run_observer = false;
         cmd->primitive = DRIVE_PRIM_FREEWHEEL;
         if (step_st == COMM_STEP_DONE_SAVE_USER)
         {
-            axis->pending_comm_save = 1U;
+            axis->pending_comm_save = (uint8_t)COMM_SAVE_USER_PAGE_B;
         }
         else if (step_st == COMM_STEP_DONE_SAVE_CALIB)
         {
-            axis->pending_comm_save = 2U;
+            axis->pending_comm_save = (uint8_t)COMM_SAVE_CALIB_PAGE_A;
         }
         else if (step_st == COMM_STEP_DONE_NO_SAVE &&
                  axis->commissioning.completed_task == COMM_TASK_FACTORY_HW_CHECK)
@@ -263,7 +263,7 @@ static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, 
         return;
     }
 
-    if (axis->state == AXIS_STATE_CALIBRATE && axis->pending_comm_save == 0U)
+    if (axis->state == AXIS_STATE_CALIBRATE && axis->pending_comm_save == (uint8_t)COMM_SAVE_NONE)
     {
 #if CFG_ENABLE_COMMISSIONING
         Commissioning_Cancel(&axis->commissioning);
@@ -685,7 +685,7 @@ static AXIS_COLD void handle_outer_command(AxisRuntime *axis,
     case CMD_OP_DISABLE:
         if (axis->state == AXIS_STATE_CALIBRATE)
         {
-            axis->last_comm_result = 3U; /* CANCELLED */
+            axis->last_comm_result = (uint8_t)COMM_RES_CANCELLED;
         }
         transition_state(axis, AXIS_STATE_OFF, fb);
         break;
@@ -765,9 +765,9 @@ static AXIS_COLD void handle_outer_command(AxisRuntime *axis,
                 fb->health_flags |= SENSOR_HEALTH_ZERO_SET | SENSOR_HEALTH_MULTITURN_READY;
                 MotionCtrl_Reset(&axis->motion, 0.0f, fb->joint_vel_rad_s);
                 axis->comm_epoch++;
-                axis->last_comm_result = 1U;
+                axis->last_comm_result = (uint8_t)COMM_RES_RUNNING;
                 axis->last_comm_committed = 0U;
-                axis->pending_comm_save = 3U; /* 持久化至 Page B，不擦写 Page A 出厂标定 */
+                axis->pending_comm_save = (uint8_t)COMM_SAVE_ZERO_PAGE_B;
             }
             else if (Commissioning_Start(&axis->commissioning,
                                          (CommissioningTaskId)cmd->payload.commissioning.task_id,
@@ -776,9 +776,9 @@ static AXIS_COLD void handle_outer_command(AxisRuntime *axis,
                                          &axis->active_load) == PLAT_OK)
             {
                 axis->comm_epoch++;
-                axis->last_comm_result = 1U;
+                axis->last_comm_result = (uint8_t)COMM_RES_RUNNING;
                 axis->last_comm_committed = 0U;
-                axis->pending_comm_save = 0U;
+                axis->pending_comm_save = (uint8_t)COMM_SAVE_NONE;
                 transition_state(axis, AXIS_STATE_CALIBRATE, fb);
             }
         }
@@ -788,7 +788,7 @@ static AXIS_COLD void handle_outer_command(AxisRuntime *axis,
     case CMD_OP_CANCEL_COMMISSIONING:
         if (axis->state == AXIS_STATE_CALIBRATE)
         {
-            axis->last_comm_result = 3U; /* CANCELLED */
+            axis->last_comm_result = (uint8_t)COMM_RES_CANCELLED;
             transition_state(axis, AXIS_STATE_OFF, fb);
         }
         break;
@@ -964,27 +964,27 @@ static AXIS_COLD void publish_outer_telemetry(AxisRuntime *axis,
             : NAN;
     if (hall_fresh)
     {
-        oflags |= (1U << 0U);
+        oflags |= AXIS_OUT_FLAG_HALL_FRESH;
     }
     if (has_hall)
     {
-        oflags |= (1U << 4U);
+        oflags |= AXIS_OUT_FLAG_HAS_HALL;
     }
 #else
     tel->output_hall_rad = NAN;
 #endif
     if (tracked_fresh)
     {
-        oflags |= (1U << 1U);
+        oflags |= AXIS_OUT_FLAG_TRACKED_FRESH;
     }
     if ((axis->fusion.calib.calib_flags & SENSOR_CALIB_FLAG_JOINT_ZERO) != 0U)
     {
-        oflags |= (1U << 2U);
+        oflags |= AXIS_OUT_FLAG_ZERO_SET;
     }
     if ((axis->fusion.calib.calib_flags & SENSOR_CALIB_FLAG_DUAL_ALIGNED) != 0U ||
         axis->fusion.gear_ratio == 1.0f)
     {
-        oflags |= (1U << 3U);
+        oflags |= AXIS_OUT_FLAG_DUAL_ALIGNED;
     }
     tel->output_flags = oflags;
     tel->sensor_health = fb->health_flags;
@@ -1189,11 +1189,13 @@ AXIS_MINSIZE void Axis_ControlTickOuter(AxisRuntime *axis)
     }
     else if (axis->state == AXIS_STATE_CALIBRATE)
     {
-        if (axis->pending_comm_save != 0U || axis->commissioning.active_task == COMM_TASK_NONE)
+        if (axis->pending_comm_save != (uint8_t)COMM_SAVE_NONE ||
+            axis->commissioning.active_task == COMM_TASK_NONE)
         {
-            if (axis->pending_comm_save == 0U && axis->last_comm_result == 1U)
+            if (axis->pending_comm_save == (uint8_t)COMM_SAVE_NONE &&
+                axis->last_comm_result == (uint8_t)COMM_RES_RUNNING)
             {
-                axis->last_comm_result = 4U; /* FAILED */
+                axis->last_comm_result = (uint8_t)COMM_RES_FAILED;
             }
             transition_state(axis, AXIS_STATE_OFF, &fb);
         }
@@ -1405,59 +1407,65 @@ AXIS_COLD void Axis_ServicePoll(AxisRuntime *axis)
     Mcu_WatchdogKick();
 
 #if CFG_ENABLE_COMMISSIONING
-    if (axis->pending_comm_save != 0U && Axis_IsSafeForFlash(axis))
+    if (axis->pending_comm_save != (uint8_t)COMM_SAVE_NONE && Axis_IsSafeForFlash(axis))
     {
         const CommissioningResult *res = Commissioning_GetResult(&axis->commissioning);
-        uint8_t save_kind = axis->pending_comm_save;
-        axis->pending_comm_save = 0U;
+        CommSaveKind save_kind = (CommSaveKind)axis->pending_comm_save;
+        axis->pending_comm_save = (uint8_t)COMM_SAVE_NONE;
 
-        if (save_kind == 1U)
+        if (save_kind == COMM_SAVE_USER_PAGE_B)
         {
             if (res->has_rl)
             {
-                write_f32_param(axis, 0x0202U, res->rs_ohm);
-                write_f32_param(axis, 0x0203U, res->ld_h);
-                write_f32_param(axis, 0x0204U, res->lq_h);
+                write_f32_param(axis, (uint16_t)PARAM_ID_motor_rs_ohm, res->rs_ohm);
+                write_f32_param(axis, (uint16_t)PARAM_ID_motor_ld_h, res->ld_h);
+                write_f32_param(axis, (uint16_t)PARAM_ID_motor_lq_h, res->lq_h);
             }
             if (res->has_flux)
             {
-                (void)Axis_WriteParam(axis, 0x0201U, PARAM_TYPE_U32, (uint32_t)res->pole_pairs);
-                write_f32_param(axis, 0x0205U, res->flux_wb);
+                (void)Axis_WriteParam(
+                    axis, (uint16_t)PARAM_ID_motor_pole_pairs, PARAM_TYPE_U32, (uint32_t)res->pole_pairs);
+                write_f32_param(axis, (uint16_t)PARAM_ID_motor_flux_wb, res->flux_wb);
             }
             if (res->has_load_id)
             {
-                write_f32_param(axis, 0x0606U, res->load_inertia_eq);
-                write_f32_param(axis, 0x0607U, res->load_viscous_damping);
-                write_f32_param(axis, 0x0608U, res->load_coulomb_friction);
-                write_f32_param(axis, 0x060AU, res->load_static_bias_effort);
+                write_f32_param(axis, (uint16_t)PARAM_ID_load_inertia_eq, res->load_inertia_eq);
+                write_f32_param(
+                    axis, (uint16_t)PARAM_ID_load_viscous_damping, res->load_viscous_damping);
+                write_f32_param(
+                    axis, (uint16_t)PARAM_ID_load_coulomb_friction, res->load_coulomb_friction);
+                write_f32_param(
+                    axis, (uint16_t)PARAM_ID_load_static_bias_effort, res->load_static_bias_effort);
             }
             PlatformStatus st_save = Axis_SaveUserParams(axis);
-            axis->last_comm_result = (st_save == PLAT_OK) ? 2U : 5U;
+            axis->last_comm_result =
+                (uint8_t)((st_save == PLAT_OK) ? COMM_RES_SUCCEEDED : COMM_RES_SAVE_FAILED);
             axis->last_comm_committed = (st_save == PLAT_OK) ? 1U : 0U;
         }
-        else if (save_kind == 2U)
+        else if (save_kind == COMM_SAVE_CALIB_PAGE_A)
         {
             if (!Commissioning_Finalize(&axis->commissioning) ||
                 !save_factory_calib_merged(axis, Commissioning_GetResult(&axis->commissioning)))
             {
                 axis->pending_comm_fault = FAULT_BIT_CALIBRATION_FAIL;
-                axis->last_comm_result = 5U;
+                axis->last_comm_result = (uint8_t)COMM_RES_SAVE_FAILED;
                 axis->last_comm_committed = 0U;
             }
             else
             {
-                axis->last_comm_result = 2U;
+                axis->last_comm_result = (uint8_t)COMM_RES_SUCCEEDED;
                 axis->last_comm_committed = 1U;
             }
         }
-        else if (save_kind == 3U)
+        else if (save_kind == COMM_SAVE_ZERO_PAGE_B)
         {
             if (axis->param_store.ram_revision < 0xFFFFFFFFU)
             {
                 axis->param_store.ram_revision++;
             }
             PlatformStatus st_save = Axis_SaveUserParams(axis);
-            axis->last_comm_result = (st_save == PLAT_OK) ? 2U : 5U;
+            axis->last_comm_result =
+                (uint8_t)((st_save == PLAT_OK) ? COMM_RES_SUCCEEDED : COMM_RES_SAVE_FAILED);
             axis->last_comm_committed = (st_save == PLAT_OK) ? 1U : 0U;
         }
     }
@@ -1466,7 +1474,7 @@ AXIS_COLD void Axis_ServicePoll(AxisRuntime *axis)
     if (axis->bootload_requested && Axis_IsSafeForFlash(axis))
     {
         axis->bootload_requested = false;
-        Mcu_RequestBootloader(0x424F4F54U, axis->bootload_arg);
+        Mcu_RequestBootloader(BOOT_REQUEST_MAGIC, axis->bootload_arg);
     }
 }
 
@@ -1621,15 +1629,15 @@ AXIS_COLD void Axis_ReadParamStatus(const AxisRuntime *axis,
     uint8_t flags = 0U;
     if (srev != 0U)
     {
-        flags |= (1U << 0U);
+        flags |= PARAM_STS_FLAG_HAS_SAVED;
     }
     if (srev == 0U || rev != srev)
     {
-        flags |= (1U << 1U);
+        flags |= PARAM_STS_FLAG_DIRTY;
     }
     if (axis->param_store.last_save_failed)
     {
-        flags |= (1U << 2U);
+        flags |= PARAM_STS_FLAG_SAVE_FAILED;
     }
     if (out_rev != NULL)
     {

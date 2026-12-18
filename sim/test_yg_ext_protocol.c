@@ -110,12 +110,12 @@ static bool svc_coord_crc(void *ctx, uint8_t axis, bool saved_only, uint32_t *cr
     return Axis_ReadCoordinateCrc(&((AxisRuntime *)ctx)[axis], saved_only, crc);
 }
 
-static uint16_t svc_cyclic_ctrl(void *ctx,
-                                uint8_t axis,
-                                uint8_t op,
-                                uint32_t session,
-                                const CyclicMitGains *gains,
-                                CyclicStatusSnap *out_status)
+static CyclicCtrlResult svc_cyclic_ctrl(void *ctx,
+                                        uint8_t axis,
+                                        uint8_t op,
+                                        uint32_t session,
+                                        const CyclicMitGains *gains,
+                                        CyclicStatusSnap *out_status)
 {
     return Axis_CyclicControl(&((AxisRuntime *)ctx)[axis], op, session, gains, out_status);
 }

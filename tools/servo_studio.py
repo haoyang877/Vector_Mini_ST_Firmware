@@ -2,7 +2,7 @@
 
 设计边界：
 - 零第三方依赖（纯 Python 标准库 ThreadingHTTPServer + 单页离线 HTML/Canvas/SVG UI）；
-- 复用 tools/commission_cli.py 的全部 5D 协议、参数字典、标定、示波器、Bode 与 OTA 逻辑；
+- 复用 tools/esc_sdk/ 的全部 5D 协议、参数字典、标定、示波器、Bode 与运动验收公共 SDK；
 - 默认仅绑定 127.0.0.1，启动时保持未连接；任何运动激励均需显式安全确认；
 - 顶部急停（Spacebar）与服务退出时自动中止任务并下发 Type 110 关波停机；
 - 内置离线仿真模式（MockAxisClient），零硬件即可完整调试与单元测试全部功能。
@@ -34,7 +34,7 @@ for _rel in ("tools", "tools/ota"):
     if _d not in sys.path:
         sys.path.insert(0, _d)
 
-import commission_cli as cli  # noqa: E402
+import esc_sdk as cli  # noqa: E402
 from controlcanfd import ControlCanFd  # noqa: E402
 from upgrade_client import UpgradeClient, UpgradePackage  # noqa: E402
 

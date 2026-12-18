@@ -26,6 +26,15 @@ typedef enum
 #define PARAM_FLAG_CLAMP_BOARD_CURRENT (1U << 1)
 #define PARAM_FLAG_PERSISTENT (1U << 2)
 
+/* 由单一数据源 params.def 自动派生的 71 项具名参数 ID 枚举（0 B ROM/RAM 开销，消除裸十六进制 ID） */
+typedef enum
+{
+#define PARAM_ENTRY(id, field, ctype, ptype, perm, flags, defv, minv, maxv, unit, desc) \
+    PARAM_ID_##field = (id),
+#include "params.def"
+#undef PARAM_ENTRY
+} ParamId;
+
 typedef union
 {
     uint32_t u32;

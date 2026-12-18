@@ -9,10 +9,31 @@
 
 #if CFG_ENABLE_CYCLIC_STREAM
 
+/* 周期位置 / 4 kHz MIT 流物理门限常量（统一带单位具名管理） */
+#define CYCLIC_FIRST_SUNFLOWER_NODE 5U
+#define CYCLIC_LAST_SUNFLOWER_NODE 7U
+#define CYCLIC_TICK_US 250U
+#define CYCLIC_MIT_STARVE_MS 15U
+#define CYCLIC_MIT_EXTRAP_MAX_TICKS 8U
+#define CYCLIC_MAX_STEP_MIT_MS 15U
+#define CYCLIC_MAX_STEP_POS_MS 3U
+#define CYCLIC_VEL_LPF_HZ 15.0f
+#define CYCLIC_POS_WINDOW_STD_RAD (0.1f * PLAT_DEG_TO_RAD)
+#define CYCLIC_POS_WINDOW_TERM_RAD (1.0f * PLAT_DEG_TO_RAD)
+#define CYCLIC_SETTLED_VEL_RAD_S 0.010f
+#define CYCLIC_MAX_POS_RAD 2147.4835f
+#define CYCLIC_MAX_VEL_RAD_S 32.768f
+#define CYCLIC_MAX_BUDGET_A 65.536f
+#define CYCLIC_MIN_KT_UNM_PER_A 10000U
+#define CYCLIC_MAX_TERM_KI_UNM 4000000000U
+#define CYCLIC_MAX_TERM_LIM_UNM 2147000000U
+
 static int cyclic_slot_for_axis(const AxisRuntime *axis)
 {
     uint32_t id = axis->param_store.ram.can_node_id;
-    return (id >= 5U && id <= 7U) ? (int)(id - 5U) : -1;
+    return (id >= CYCLIC_FIRST_SUNFLOWER_NODE && id <= CYCLIC_LAST_SUNFLOWER_NODE)
+               ? (int)(id - CYCLIC_FIRST_SUNFLOWER_NODE)
+               : -1;
 }
 
 static bool cyclic_active_session_valid(const AxisRuntime *axis)
@@ -49,7 +70,7 @@ static void fill_cyclic_status(const CyclicStreamState *cs, CyclicStatusSnap *ou
 
 PLAT_COLD_FUNC void CyclicStream_Init(AxisRuntime *axis)
 {
-    float lpf_r = PLAT_TWO_PI * 15.0f * axis->outer_dt_s;
+    float lpf_r = PLAT_TWO_PI * CYCLIC_VEL_LPF_HZ * axis->outer_dt_s;
     axis->cyclic.vel_lpf_alpha = lpf_r / (1.0f + lpf_r);
 }
 
@@ -63,7 +84,8 @@ static void cyclic_advance_queue(CyclicStreamState *cs, uint32_t outer_tick)
 {
     bool is_mit = (cs->mode == CYCLIC_OP_ARM_MIT);
     if (is_mit && cs->applied != 0U &&
-        (uint32_t)(outer_tick - cs->previous.tick) >= 15U * CYCLIC_STREAM_TICKS_PER_MS)
+        (uint32_t)(outer_tick - cs->previous.tick) >=
+            CYCLIC_MIT_STARVE_MS * CYCLIC_STREAM_TICKS_PER_MS)
     {
         ++cs->missing;
         cs->count = 0U;
@@ -100,7 +122,7 @@ static void cyclic_advance_queue(CyclicStreamState *cs, uint32_t outer_tick)
             interpolated = true;
             break;
         }
-        uint32_t late_us = (uint32_t)late * 250U;
+        uint32_t late_us = (uint32_t)late * CYCLIC_TICK_US;
         if (late_us > cs->max_late_us)
         {
             cs->max_late_us = late_us;
@@ -122,7 +144,9 @@ static void cyclic_advance_queue(CyclicStreamState *cs, uint32_t outer_tick)
         if (is_mit)
         {
             uint32_t elapsed = outer_tick - cs->previous.tick;
-            float dt_ext = (float)(elapsed < 8U ? elapsed : 8U) * 0.00025f;
+            float dt_ext =
+                (float)(elapsed < CYCLIC_MIT_EXTRAP_MAX_TICKS ? elapsed : CYCLIC_MIT_EXTRAP_MAX_TICKS) *
+                (float)CYCLIC_TICK_US * 1.0e-6f;
             cs->mit.ref_pos_rad = cs->previous.pos_rad + cs->previous.vel_rad_s * dt_ext;
         }
         else
@@ -237,9 +261,11 @@ PLAT_FAST_FUNC bool CyclicStream_TryStepRun(AxisRuntime *axis,
                                                  eff_limit_a);
     if (cs->disarming && cs->brake_started && cs->mit.settled)
     {
-        float win = cs->terminal_handback ? 0.0174532925f : 0.0017453293f;
+        float win =
+            cs->terminal_handback ? CYCLIC_POS_WINDOW_TERM_RAD : CYCLIC_POS_WINDOW_STD_RAD;
         float v_chk = cs->terminal_handback ? fb->joint_vel_rad_s : cs->mit.out_vel_lpf_rad_s;
-        if (fabsf(cs->mit.ref_pos_rad - fb->joint_pos_rad) <= win && fabsf(v_chk) <= 0.010f)
+        if (fabsf(cs->mit.ref_pos_rad - fb->joint_pos_rad) <= win &&
+            fabsf(v_chk) <= CYCLIC_SETTLED_VEL_RAD_S)
         {
             axis->active_target.payload.position.pos_rad = cs->mit.ref_pos_rad;
             axis->motion.otg_target = cs->mit.ref_pos_rad;
@@ -250,37 +276,37 @@ PLAT_FAST_FUNC bool CyclicStream_TryStepRun(AxisRuntime *axis,
     return true;
 }
 
-static uint16_t cyclic_arm_active_or_mit(AxisRuntime *axis,
-                                         uint8_t operation,
-                                         uint32_t session,
-                                         const CyclicMitGains *gains,
-                                         bool req_terminal,
-                                         CyclicStatusSnap *out_status)
+static CyclicCtrlResult cyclic_arm_active_or_mit(AxisRuntime *axis,
+                                                 uint8_t operation,
+                                                 uint32_t session,
+                                                 const CyclicMitGains *gains,
+                                                 bool req_terminal,
+                                                 CyclicStatusSnap *out_status)
 {
     CyclicStreamState *cs = &axis->cyclic;
     AxisTelemetry tel = axis->telemetry_buf[axis->telemetry_idx];
-    bool out_ok = (tel.gear_ratio <= 1.0f) || ((tel.output_flags & (1U << 1U)) != 0U);
+    bool out_ok = (tel.gear_ratio <= 1.0f) || ((tel.output_flags & AXIS_OUT_FLAG_TRACKED_FRESH) != 0U);
     if (!cyclic_active_session_valid(axis) || !out_ok || !isfinite(tel.joint_pos_rad) ||
         !(tel.gear_ratio >= 1.0f) || (tel.output_direction != 1 && tel.output_direction != -1))
     {
-        return 5U; /* DENIED */
+        return CYCLIC_RES_DENIED;
     }
     float origin = axis->motion.otg_initialized ? axis->motion.otg_pos : tel.joint_pos_rad;
     float scaled = origin * 1.0e6f;
-    if (!isfinite(origin) || fabsf(origin) > 2147.4835f)
+    if (!isfinite(origin) || fabsf(origin) > CYCLIC_MAX_POS_RAD)
     {
-        return 11U; /* OUT_OF_RANGE */
+        return CYCLIC_RES_OUT_OF_RANGE;
     }
     bool otg_done =
         axis->motion.otg_initialized &&
         fabsf(axis->motion.otg_pos - axis->active_target.payload.position.pos_rad) <= 1e-4f &&
         fabsf(axis->motion.otg_vel) <= 1e-3f && fabsf(axis->motion.otg_acc) <= 1e-2f;
-    bool settled = otg_done && fabsf(origin - tel.joint_pos_rad) <= 0.0017453293f &&
-                   fabsf(cs->mit.out_vel_lpf_rad_s) <= 0.010f;
+    bool settled = otg_done && fabsf(origin - tel.joint_pos_rad) <= CYCLIC_POS_WINDOW_STD_RAD &&
+                   fabsf(cs->mit.out_vel_lpf_rad_s) <= CYCLIC_SETTLED_VEL_RAD_S;
     if (!settled)
     {
         out_status->detail = CYCLIC_DETAIL_WAIT_SETTLED;
-        return 6U; /* BUSY */
+        return CYCLIC_RES_BUSY;
     }
 
     int32_t captured_urad = (int32_t)(scaled >= 0.0f ? (scaled + 0.5f) : (scaled - 0.5f));
@@ -310,35 +336,36 @@ static uint16_t cyclic_arm_active_or_mit(AxisRuntime *axis,
         float iq_ma_f = iq_now * out_dir * 1000.0f;
         cs->captured_iq_ma = (int32_t)(iq_ma_f >= 0.0f ? (iq_ma_f + 0.5f) : (iq_ma_f - 0.5f));
     }
-    return 0U;
+    return CYCLIC_RES_OK;
 }
 
-PLAT_COLD_FUNC uint16_t Axis_CyclicControl(AxisRuntime *axis,
-                                           uint8_t operation,
-                                           uint32_t session,
-                                           const CyclicMitGains *gains,
-                                           CyclicStatusSnap *out_status)
+PLAT_COLD_FUNC CyclicCtrlResult Axis_CyclicControl(AxisRuntime *axis,
+                                                   uint8_t operation,
+                                                   uint32_t session,
+                                                   const CyclicMitGains *gains,
+                                                   CyclicStatusSnap *out_status)
 {
     if (axis == NULL || out_status == NULL)
     {
-        return 5U;
+        return CYCLIC_RES_DENIED;
     }
     memset(out_status, 0, sizeof(*out_status));
     if (operation == CYCLIC_OP_ARM_MIT)
     {
         if (gains == NULL || gains->kp_unm_per_rad == 0U || gains->kd_unm_per_rad_s == 0U ||
-            gains->torque_per_amp_unm_per_a < 10000U || gains->current_slew_ua_per_s == 0U ||
-            gains->terminal_ki_unm_per_rad_s > 4000000000U ||
-            gains->terminal_limit_unm > 2147000000U ||
+            gains->torque_per_amp_unm_per_a < CYCLIC_MIN_KT_UNM_PER_A ||
+            gains->current_slew_ua_per_s == 0U ||
+            gains->terminal_ki_unm_per_rad_s > CYCLIC_MAX_TERM_KI_UNM ||
+            gains->terminal_limit_unm > CYCLIC_MAX_TERM_LIM_UNM ||
             ((gains->terminal_ki_unm_per_rad_s == 0U) != (gains->terminal_limit_unm == 0U)))
         {
-            return 11U; /* OUT_OF_RANGE */
+            return CYCLIC_RES_OUT_OF_RANGE;
         }
     }
 
     uint32_t primask = Mcu_CriticalEnter();
     CyclicStreamState *cs = &axis->cyclic;
-    uint16_t code = 0U;
+    CyclicCtrlResult res = CYCLIC_RES_OK;
 
     if (operation == CYCLIC_OP_ARM_SHADOW || operation == CYCLIC_OP_ARM_ACTIVE ||
         operation == CYCLIC_OP_ARM_MIT)
@@ -349,28 +376,28 @@ PLAT_COLD_FUNC uint16_t Axis_CyclicControl(AxisRuntime *axis,
             if (cs->session != session || cs->mode != operation || cs->disarming || cs->braking ||
                 cs->mit.terminal_integral != req_terminal)
             {
-                code = 6U; /* BUSY */
+                res = CYCLIC_RES_BUSY;
             }
             else if (cs->epoch == axis->session_epoch &&
                      (operation == CYCLIC_OP_ARM_SHADOW || cyclic_active_session_valid(axis)))
             {
-                code = 0U; /* 幂等重复 ARM 返回同一原捕获值 */
+                res = CYCLIC_RES_OK; /* 幂等重复 ARM 返回同一原捕获值 */
             }
             else
             {
-                code = 5U; /* DENIED */
+                res = CYCLIC_RES_DENIED;
             }
         }
         else if (session == 0U || session == cs->session || cyclic_slot_for_axis(axis) < 0)
         {
-            code = 5U;
+            res = CYCLIC_RES_DENIED;
         }
         else if (operation == CYCLIC_OP_ARM_SHADOW)
         {
             FastStatusSnap st = axis->fast_status_buf[axis->fast_status_idx];
             if (axis->state != AXIS_STATE_OFF || !st.pwm_actually_off)
             {
-                code = 5U;
+                res = CYCLIC_RES_DENIED;
             }
             else
             {
@@ -386,7 +413,7 @@ PLAT_COLD_FUNC uint16_t Axis_CyclicControl(AxisRuntime *axis,
         }
         else
         {
-            code = cyclic_arm_active_or_mit(
+            res = cyclic_arm_active_or_mit(
                 axis, operation, session, gains, req_terminal, out_status);
         }
     }
@@ -394,7 +421,7 @@ PLAT_COLD_FUNC uint16_t Axis_CyclicControl(AxisRuntime *axis,
     {
         if (session == 0U || session != cs->session)
         {
-            code = 5U; /* DENIED */
+            res = CYCLIC_RES_DENIED;
         }
         else if (cs->mode != CYCLIC_OP_ARM_SHADOW && cs->applied != 0U)
         {
@@ -405,7 +432,7 @@ PLAT_COLD_FUNC uint16_t Axis_CyclicControl(AxisRuntime *axis,
             cs->braking = true;
             cs->disarming = true;
             cs->count = 0U;
-            code = 1U; /* ACCEPTED */
+            res = CYCLIC_RES_ACCEPTED;
         }
         else
         {
@@ -416,7 +443,7 @@ PLAT_COLD_FUNC uint16_t Axis_CyclicControl(AxisRuntime *axis,
 
     fill_cyclic_status(cs, out_status);
     Mcu_CriticalExit(primask);
-    return code;
+    return res;
 }
 
 PLAT_COLD_FUNC void Axis_CyclicSync(AxisRuntime *axis, uint32_t session, uint32_t master_ms)
@@ -504,7 +531,8 @@ static bool cyclic_ref_allowed(const AxisRuntime *axis,
         return pos_rad == cs->origin_out_rad && vel_rad_s == 0.0f && acc_rad_s2 == 0.0f;
     }
     uint32_t delta_ms = master_ms - cs->last_ms;
-    uint32_t max_step = (cs->mode == CYCLIC_OP_ARM_MIT) ? 15U : 3U;
+    uint32_t max_step =
+        (cs->mode == CYCLIC_OP_ARM_MIT) ? CYCLIC_MAX_STEP_MIT_MS : CYCLIC_MAX_STEP_POS_MS;
     if (delta_ms == 0U || delta_ms > max_step)
     {
         return false;
@@ -570,7 +598,8 @@ PLAT_COLD_FUNC void Axis_CyclicPoint(AxisRuntime *axis, const CyclicBroadcastPoi
     uint32_t due =
         cs->local_tick + (point->execute_tick_ms - cs->master_ms) * CYCLIC_STREAM_TICKS_PER_MS;
     int32_t ahead = (int32_t)(due - tick);
-    uint32_t max_step = (cs->mode == CYCLIC_OP_ARM_MIT) ? 15U : 3U;
+    uint32_t max_step =
+        (cs->mode == CYCLIC_OP_ARM_MIT) ? CYCLIC_MAX_STEP_MIT_MS : CYCLIC_MAX_STEP_POS_MS;
     uint8_t tail =
         (uint8_t)((cs->head + cs->count + CYCLIC_STREAM_CAPACITY - 1U) % CYCLIC_STREAM_CAPACITY);
     uint32_t last_due = (cs->count != 0U) ? cs->points[tail].tick : cs->previous.tick;
@@ -664,7 +693,8 @@ PLAT_COLD_FUNC bool Axis_CyclicPopFeedback(AxisRuntime *axis, CyclicMitFeedbackF
     float budget = axis->active_cfg.limits.current_limit_a;
     Mcu_CriticalExit(primask);
 
-    if (!(fabsf(q) < 2147.4835f && fabsf(v) < 32.768f && budget >= 0.0f && budget < 65.536f))
+    if (!(fabsf(q) < CYCLIC_MAX_POS_RAD && fabsf(v) < CYCLIC_MAX_VEL_RAD_S && budget >= 0.0f &&
+          budget < CYCLIC_MAX_BUDGET_A))
     {
         return false;
     }

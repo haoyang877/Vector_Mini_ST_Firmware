@@ -1,6 +1,6 @@
 # 编程规范
 
-核对日期：2026-12-16。本文件是 5D 通用电机驱动平台仓库自有代码的唯一编程规则来源。
+核对日期：2026-12-18。本文件是 5D 通用电机驱动平台仓库自有代码的唯一编程规则来源。
 职责、依赖和状态所有权见 [ARCHITECTURE.md](ARCHITECTURE.md)，执行流程见 [AGENTS.md](AGENTS.md)。
 
 ## 决策顺序与适用范围
@@ -91,6 +91,11 @@ target、measured、filtered、applied；标志使用 requested、active、valid
   仅多个内部调用者不足以成为公共 API，跨模块共享还须满足设计判定表。
 - 协议/存储使用明确位宽和必要的尺寸、偏移检查，不依赖内存布局直接替代协议编解码。
   重命名须检查所有调用方、工程输入、测试和文档；冻结 ABI 变更需独立版本迁移。
+- **魔法数字与跨层常量四级治理**（零 Flash/RAM 额外成本）：
+  1. 跨层枚举、状态机码与位掩码（如 `CyclicCtrlResult`、`ObserverGeomMode`、`DirectDriveHoldPhase`、`CommSaveKind`、`CommJobResult`、`AXIS_OUT_FLAG_*`、`PARAM_STS_FLAG_*`、`BOOT_REQUEST_MAGIC`）统一归口 [platform_types.h](platform/base/platform_types.h)，严禁在 Layer 2/3 运行层返回或硬编码协议线结果码（如 `5U`/`6U`/`11U`），须由协议层显式映射；
+  2. 参数 ID 一律由单一数据源 [params.def](platform/runtime/params.def) 自动派生为 `ParamId` 枚举（`PARAM_ID_<field>`），`runtime/` 与 `compat/` 禁止手写 `0x0202U` 类裸十六进制参数号（协议层保持不引入 `param_store.h` 时使用局部具名宏）；
+  3. 协议线状态/模式/有效位/哨兵值统一收口于协议内部头（如 [proto_yg_ext_internal.h](platform/protocol/proto_yg_ext_internal.h)），跨语言字节流契约同步沉淀于 [golden_vectors.json](shared/protocol/golden_vectors.json)；
+  4. 单模块物理门限与定时参数（如死区、窗口、缺流超时）使用带单位后缀的模块局部 `#define`（如 `CYCLIC_POS_WINDOW_STD_RAD`、`DD_HOLD_SETTLE_TIME_S`），禁止裸浮点/整数散落算法分支。
 - ISR/快环工作量有界，不分配、不阻塞、不执行 Flash/存储、CRC 批处理或无界日志。
   时序、临界区及硬件边界遵循 ARCHITECTURE.md。
 
@@ -113,9 +118,10 @@ target、measured、filtered、applied；标志使用 requested、active、valid
 
 | 内容 | 执行方式 |
 | --- | --- |
-| 架构依赖边界、11 头 DAG 与生成器 | `python tools/verify.py`（Gate 1~3） |
-| 闭环物理仿真、体积/栈审计与双 MCU 全量链接 + OTA 校验 | `python tools/verify.py`（Gate 4~6） |
-| 单元测试、CLI 离线仿真、Ruff 检查与文档卫生 | `python tools/verify.py`（Gate 7~9） |
+| 架构依赖边界、24 头严格警告 DAG、目标契约与 `.uvprojx` 双向同步 | `python tools/verify.py`（Gate 1~2） |
+| 闭环物理仿真（含 UBSan/ASan 零 UB）、体积/栈审计与双 MCU 声明式预算链接 + OTA 校验 | `python tools/verify.py`（Gate 3~6） |
+| 单元测试（含共享黄金向量）、CLI 离线仿真、Ruff 检查与文档卫生 | `python tools/verify.py`（Gate 7~9） |
+| 干净工作树发布清单生成与相对基线增量审计 | `python tools/release.py` |
 | 职责、命名词义、拆分、所有权 | 人工评审；自动检查器不代表全部规则已自动覆盖 |
 | 实机行为、功率热安全与时序 | 显式授权台架场景下通过 `tools/commission_cli.py` 验证 |
 

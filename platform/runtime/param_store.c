@@ -64,7 +64,7 @@ static bool validate_value(const ParamMeta *meta, const BoardSpec *board, uint32
     }
     if (meta->type == PARAM_TYPE_I32)
     {
-        if (meta->id == 0x0605U && val.i32 != 1 && val.i32 != -1)
+        if (meta->id == PARAM_ID_load_output_direction && val.i32 != 1 && val.i32 != -1)
         {
             return false;
         }
@@ -447,7 +447,7 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
 
         for (uint16_t i = 0U; i < chosen_hdr->record_count; ++i)
         {
-            if (chosen_rec[i].id == 0x0104U && preset_fn != NULL)
+            if (chosen_rec[i].id == PARAM_ID_motor_preset_id && preset_fn != NULL)
             {
                 (void)preset_fn(chosen_rec[i].raw_bits, &store->ram);
                 break;

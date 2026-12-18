@@ -12,8 +12,13 @@
 
 #define PLAT_PI 3.14159265358979323846f
 #define PLAT_TWO_PI 6.28318530717958647692f
+#define PLAT_DEG_TO_RAD (PLAT_PI / 180.0f)
 #define PLAT_Q15_TO_RAD (PLAT_TWO_PI / 65536.0f)
 #define PLAT_RAD_TO_Q15 (65536.0f / PLAT_TWO_PI)
+
+/* 跨层公共魔数（Bootloader 交接与产品身份页） */
+#define BOOT_REQUEST_MAGIC 0x424F4F54U /* "BOOT" */
+#define YGI_PROFILE_MAGIC 0x53593549U  /* "Y5IS" */
 
 /* 20 kHz 快环热代码段与冷代码段统一属性宏（收敛编译器方言，消除各模块重复 #if defined(__clang__)） */
 #if defined(__clang__) && defined(__arm__)
@@ -33,6 +38,54 @@
 #define PLAT_COLD_FUNC
 #define PLAT_MINSIZE_FUNC
 #endif
+
+/* 磁链观测器直流偏置与几何椭圆校正模式（跨标定/FOC/运行时共享） */
+typedef enum
+{
+    OBS_GEOM_ADAPT_ALL = 0U,   /* 自适应更新直流偏置 b_hat 与椭圆几何 (cx, cy, W) */
+    OBS_GEOM_FREEZE_BIAS = 1U, /* 冻结偏置 b_hat，按整数机械圈精锁几何 (cx, cy, W) */
+    OBS_GEOM_FREEZE_ALL = 2U,  /* 冻结偏置与几何，保持零块跳变参考角 */
+} ObserverGeomMode;
+
+/* 1:1 高阻尼直驱位置环到位 HOLD 阶段状态 */
+typedef enum
+{
+    DD_HOLD_INACTIVE = 0U, /* 运动中或未启用直驱 HOLD */
+    DD_HOLD_SETTLING = 1U, /* 已到位等待 50 ms 静稳驻留 */
+    DD_HOLD_LOCKED = 2U,   /* 已冻结速度环积分，保持静稳支撑转矩 */
+} DirectDriveHoldPhase;
+
+/* 离线标定/辨识待落盘事务类型（Fast/Control 域置位，Service 域安全落盘） */
+typedef enum
+{
+    COMM_SAVE_NONE = 0U,
+    COMM_SAVE_USER_PAGE_B = 1U,  /* 电参数/负载辨识结果写入 Page B */
+    COMM_SAVE_CALIB_PAGE_A = 2U, /* 角度/双编/齿槽标定后处理并写入 Page A */
+    COMM_SAVE_ZERO_PAGE_B = 3U,  /* 机械设零偏置写入 Page B（不擦写 Page A） */
+} CommSaveKind;
+
+/* 离线标定/辨识任务结果码（跨运行时与协议层共享） */
+typedef enum
+{
+    COMM_RES_NONE = 0U,
+    COMM_RES_RUNNING = 1U,
+    COMM_RES_SUCCEEDED = 2U,
+    COMM_RES_CANCELLED = 3U,
+    COMM_RES_FAILED = 4U,
+    COMM_RES_SAVE_FAILED = 5U,
+} CommJobResult;
+
+/* AxisTelemetry.output_flags 位掩码 */
+#define AXIS_OUT_FLAG_HALL_FRESH (1U << 0U)
+#define AXIS_OUT_FLAG_TRACKED_FRESH (1U << 1U)
+#define AXIS_OUT_FLAG_ZERO_SET (1U << 2U)
+#define AXIS_OUT_FLAG_DUAL_ALIGNED (1U << 3U)
+#define AXIS_OUT_FLAG_HAS_HALL (1U << 4U)
+
+/* ParamStatus 查询标志位掩码 */
+#define PARAM_STS_FLAG_HAS_SAVED (1U << 0U)
+#define PARAM_STS_FLAG_DIRTY (1U << 1U)
+#define PARAM_STS_FLAG_SAVE_FAILED (1U << 2U)
 
 /* 底层 3 原语功率执行指令（供 FOC 内核、离线标定与运行时共享，打破跨层反向依赖） */
 typedef enum
@@ -333,6 +386,15 @@ typedef struct
 } AxisScopeStatus;
 
 /* 现役 5 轴向日葵周期位置 / MIT v1 (Type 200~204, CAPS bit29/30/31) 跨层值对象 */
+typedef enum
+{
+    CYCLIC_RES_OK = 0U,
+    CYCLIC_RES_ACCEPTED = 1U,
+    CYCLIC_RES_DENIED = 2U,
+    CYCLIC_RES_BUSY = 3U,
+    CYCLIC_RES_OUT_OF_RANGE = 4U,
+} CyclicCtrlResult;
+
 #define CYCLIC_OP_STATUS 0U
 #define CYCLIC_OP_ARM_SHADOW 1U
 #define CYCLIC_OP_ARM_ACTIVE 2U

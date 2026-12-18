@@ -114,7 +114,7 @@ def compile_c(
     if use_lto:
         cmd.append("-flto")
     if strict_warnings:
-        cmd.extend(["-Wall", "-Wextra", "-Werror"])
+        cmd.extend(["-Wall", "-Wextra", "-Wdouble-promotion", "-Wshadow", "-Wundef", "-Werror"])
     else:
         cmd.extend(["-Wno-everything"])
     if force_include is not None:
@@ -279,7 +279,10 @@ def build_all(cfg: ArmTargetConfig, out_root: pathlib.Path | None = None) -> dic
     inc_flags = [
         f"-I{gen_dir}",
         *[f"-I{ROOT / d}" for d in cfg.platform_include_dirs],
-        *[f"-I{ROOT / d}" for d in cfg.sdk_include_dirs],
+        *[
+            (f"-isystem{ROOT / d}" if d.startswith("vendor/") else f"-I{ROOT / d}")
+            for d in cfg.sdk_include_dirs
+        ],
     ]
     common_defs = list(cfg.common_defs)
 

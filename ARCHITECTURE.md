@@ -10,17 +10,17 @@
 | **Layer 1 · 硬件与功率板** | `platform/mcu/`、`platform/boards/` | 芯片级外设 HAL（`at32f456` / `stm32g431`）与功率板物理硬限/采样换算（`yg_esc_v1` / `mini_g431_v1`） |
 | **Layer 2 · 物理与控制核心** | `platform/motors/`、`platform/load/`、`platform/sensors/`、`platform/kernel/`、`platform/commissioning/` | 电机模型、广义负载与 Notch/DOB、多传感融合与 XIP LUT、FOC/运动控制/安全保护核，以及拆分为调度（`commissioning_runner`）+ 辨识（`ident_plant`）+ 标定自检（`calib_angle`）的离线整定引擎；**全部零 `AxisRuntime` 反向依赖** |
 | **Layer 3 · 运行时编排** | `platform/runtime/` | 三域单写者轴状态机（`axis_runtime`）、单一数据源参数分仓（`params.def` + `param_store`）、片上录波与自动故障黑匣子（`diag_scope`）、4 kHz 周期同步流（`cyclic_stream`） |
-| **Layer 4 · 协议、兼容与装配** | `platform/protocol/`、`compat/yg_legacy/`、`products/` | 仅通过 `DriveService` 门面交互的协议层（`proto_yg_ext` / `proto_yg_cyclic` / `proto_yg_v2` / `proto_mit_can`）；历史兼容隔离层（`legacy_schema14_layout.h` / `legacy_schema14_xip` / `proto_yg_legacy`，未启用产品 0 B 编译）；声明式产品装配 `product.yaml`、关节预设、链接脚本、Keil 工程与 `main` |
-| **共享、厂商与验证** | `shared/`、`vendor/`、`sim/`、`tools/`、`tests/` | Bootloader/主机共享 CAN-FD 帧/CRC/身份页/邮箱契约；最小厂商 CMSIS/外设源码；PC 真物理闭环仿真；`armclang_build.py` 公共构建引擎、9 项门禁、产线 CLI 与单元测试 |
+| **Layer 4 · 协议、兼容与装配** | `platform/protocol/`、`compat/yg_legacy/`、`products/` | 仅通过 `DriveService` 门面交互的协议层（`proto_yg_ext` / `proto_yg_cyclic` / `proto_yg_v2` / `proto_mit_can`）；历史兼容隔离层（`legacy_schema14_layout.h` / `legacy_schema14_xip` / `proto_yg_legacy`，未启用产品 0 B 编译）；公共轴服务绑定（`products/common/drive_service_bind`）、声明式产品装配与预算 `product.yaml`、关节预设、链接脚本、Keil 工程与 `main` |
+| **共享、厂商与验证** | `shared/`、`vendor/`、`sim/`、`tools/`、`tests/`、`.github/` | Bootloader/主机共享 CAN-FD 帧/CRC/黄金向量（`golden_vectors.json`）/身份页/邮箱契约；最小厂商 CMSIS/外设源码；PC 真物理闭环仿真（UBSan/ASan）；`armclang_build.py`、`esc_sdk/` 公共上位机 SDK、9 项门禁 `verify.py`、发布流水线 `release.py`、GitHub CI 与单元测试 |
 
 ## 依赖铁律（由 `tools/verify.py` Gate 1/5/6 强制拦截）
 
 1. **核心零平台宏**：`platform/base/`、`platform/kernel/`、`platform/runtime/`、`platform/load/` 禁止出现任何 `MCU_`、`BOARD_`、`AT32`、`STM32` 条件编译。
 2. **平台核心零历史兼容宏**：整个 `platform/` 全部目录禁止出现 `CFG_ENABLE_LEGACY_*`；控制能力均以语义化开关（如 `CFG_ENABLE_DIRECT_DRIVE_HOLD`、`CFG_ENABLE_CYCLIC_STREAM`）裁剪，历史格式与旧主机兼容彻底隔离在 `compat/yg_legacy/`（未勾选时由头文件零字节 `static inline` 空桩折叠）。
-3. **协议完全解耦**：`platform/protocol/` 仅通过 `DriveService` 门面交互，禁止包含 `mcu_hal.h`、`board_spec.h`、`drive_foc.h` 或 `axis_runtime.h`。
-4. **全仓严格无环 DAG**：Gate 1 扫描全仓 `.h/.c`（当前 61 份源文件）强制执行严格层间依赖矩阵（0 反向依赖、0 循环依赖），并对 23 份核心契约头文件逐一执行 `-std=c11 -Wall -Wextra -Werror` 独立编译。
-5. **零软浮点膨胀污染**：Gate 5/6 检查链接 `.map` 严禁意外链接 `__aeabi_dadd` / `__aeabi_dmul` / `__aeabi_ddiv` / `llround` / `lroundf` 等软浮点/膨胀库符号。
-6. **单一数据源（SSOT）**：全部 **71 项**在线参数统一声明于 [params.def](platform/runtime/params.def)，现役 `schema14/OEN3` 字节偏移统一声明于 [legacy_schema14_layout.h](compat/yg_legacy/legacy_schema14_layout.h) 并由生产代码与回归测试共用。
+3. **协议完全解耦与结果码隔离**：`platform/protocol/` 仅通过 `DriveService` 门面交互，禁止包含 `mcu_hal.h`、`board_spec.h`、`drive_foc.h` 或 `axis_runtime.h`；运行层严禁硬编码协议线结果码，须返回语义枚举（如 `CyclicCtrlResult`）由协议层统一映射。
+4. **全仓严格无环 DAG、严苛警告与工程同步**：Gate 1 扫描全仓 `.h/.c`（当前 63 份源文件）强制执行严格层间依赖矩阵（0 反向依赖、0 循环依赖），校验 2 份 `shared/targets/*.{h,json}` 目标契约与 4 个 Keil `.uvprojx` 目标（源码/头路径/热路径优化）100% 同步，并对 24 份核心契约头文件逐一执行 `-std=c11 -Wall -Wextra -Wdouble-promotion -Wshadow -Wundef -Werror` 独立编译；Gate 3 启用 UBSan（Linux CI 启用 ASan+UBSan）杜绝未定义行为。
+5. **零软浮点膨胀污染与声明式预算**：Gate 5/6 从各产品 `product.yaml` 读取 `budgets:` 强制校验 ROM、高速 RAM、SRAM 与静态最大栈深，并检查链接 `.map` 严禁意外链接 `__aeabi_dadd` / `__aeabi_dmul` / `__aeabi_ddiv` / `llround` / `lroundf`。
+6. **单一数据源（SSOT）**：全部 **71 项**在线参数统一声明于 [params.def](platform/runtime/params.def)（自动派生 `ParamId` 枚举），现役 `schema14/OEN3` 字节偏移统一声明于 [legacy_schema14_layout.h](compat/yg_legacy/legacy_schema14_layout.h)，跨语言 CAN-FD 黄金向量统一声明于 [golden_vectors.json](shared/protocol/golden_vectors.json)。
 7. **零堆分配**：全平台静态内存分配，标定/自辨识与片上高速示波器互斥独占复用 6 KiB `ServiceScratch` 联合体，Page A 标定三表经 Flash XIP 原地查表（0 B RAM）。
 
 ## 实时执行域与所有权

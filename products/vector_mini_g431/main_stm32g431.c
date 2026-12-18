@@ -1,5 +1,6 @@
 #include "axis_runtime.h"
 #include "device_identity.h"
+#include "drive_service_bind.h"
 #include "image_format.h"
 #include "mcu_hal.h"
 #include "motor_presets.h"
@@ -12,131 +13,13 @@
 
 /*
  * STM32G431 Vector Mini ST 通用电机平台产品入口：
- * - 仅负责静态装配单轴运行时、绑定 TLE5012B 传感描述与产品预设、连接 DriveService 与中断向量。
- * - 零控制算法、零寄存器细节、零参数校验逻辑（全部复用 platform/ 正交积木）。
+ * - 仅负责静态装配单轴运行时、绑定 TLE5012B 传感描述与产品预设、注入芯片特有身份/OTA 回调与中断向量。
+ * - 通用 DriveService 轴桥接复用 products/common/drive_service_bind.c，零重复胶水。
  */
 
 static AxisRuntime g_axes[PRODUCT_AXIS_COUNT];
 
-/* ─────────────────────────── DriveService 协议门面桥接 ─────────────────────────── */
-
-static bool svc_post_command(void *ctx, uint8_t axis, const AxisCommand *cmd)
-{
-    AxisRuntime *axes = (AxisRuntime *)ctx;
-    return axis < PRODUCT_AXIS_COUNT && Axis_PostCommand(&axes[axis], cmd);
-}
-
-static void svc_read_telemetry(void *ctx, uint8_t axis, AxisTelemetry *out)
-{
-    AxisRuntime *axes = (AxisRuntime *)ctx;
-    if (axis < PRODUCT_AXIS_COUNT)
-    {
-        Axis_ReadTelemetry(&axes[axis], out);
-    }
-}
-
-static bool svc_read_freeze_frame(void *ctx, uint8_t axis, FaultFreezeFrame *out)
-{
-    AxisRuntime *axes = (AxisRuntime *)ctx;
-    return axis < PRODUCT_AXIS_COUNT && Axis_ReadFreezeFrame(&axes[axis], out);
-}
-
-static void svc_read_diagnostics(void *ctx, uint8_t axis, bool reset_peaks, AxisDiagnostics *out)
-{
-    AxisRuntime *axes = (AxisRuntime *)ctx;
-    if (axis < PRODUCT_AXIS_COUNT)
-    {
-        Axis_ReadDiagnostics(&axes[axis], reset_peaks, out);
-    }
-}
-
-static PlatformStatus svc_scope_arm(void *ctx,
-                                    uint8_t axis,
-                                    uint8_t trigger_mode,
-                                    uint16_t decim,
-                                    uint16_t count,
-                                    int16_t trigger_ma,
-                                    AxisScopeStatus *out_status)
-{
-    AxisRuntime *axes = (AxisRuntime *)ctx;
-    if (axis >= PRODUCT_AXIS_COUNT)
-    {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    return Axis_ScopeArm(&axes[axis], trigger_mode, decim, count, trigger_ma, out_status);
-}
-
-static PlatformStatus svc_scope_read(void *ctx,
-                                     uint8_t axis,
-                                     uint16_t start_idx,
-                                     uint8_t max_count,
-                                     ScopeSample *out_samples,
-                                     uint8_t *out_count,
-                                     AxisScopeStatus *out_status)
-{
-    AxisRuntime *axes = (AxisRuntime *)ctx;
-    if (axis >= PRODUCT_AXIS_COUNT)
-    {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    return Axis_ScopeRead(&axes[axis], start_idx, max_count, out_samples, out_count, out_status);
-}
-
-static PlatformStatus svc_read_param(
-    void *ctx, uint8_t axis, uint16_t param_id, ParamType *out_type, uint32_t *out_raw_bits)
-{
-    AxisRuntime *axes = (AxisRuntime *)ctx;
-    if (axis >= PRODUCT_AXIS_COUNT)
-    {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    return Axis_ReadParam(&axes[axis], param_id, out_type, out_raw_bits);
-}
-
-static PlatformStatus
-svc_write_param(void *ctx, uint8_t axis, uint16_t param_id, ParamType type, uint32_t raw_bits)
-{
-    AxisRuntime *axes = (AxisRuntime *)ctx;
-    if (axis >= PRODUCT_AXIS_COUNT)
-    {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    return Axis_WriteParam(&axes[axis], param_id, type, raw_bits);
-}
-
-static PlatformStatus svc_save_user_params(void *ctx, uint8_t axis)
-{
-    AxisRuntime *axes = (AxisRuntime *)ctx;
-    if (axis >= PRODUCT_AXIS_COUNT)
-    {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    return Axis_SaveUserParams(&axes[axis]);
-}
-
-static PlatformStatus svc_restore_defaults(void *ctx, uint8_t axis)
-{
-    AxisRuntime *axes = (AxisRuntime *)ctx;
-    if (axis >= PRODUCT_AXIS_COUNT)
-    {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    return Axis_RestoreUserDefaults(&axes[axis]);
-}
-
-static PlatformStatus svc_request_bootloader(void *ctx, uint8_t axis, uint32_t arg)
-{
-    AxisRuntime *axes = (AxisRuntime *)ctx;
-    if (axis >= PRODUCT_AXIS_COUNT)
-    {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    AxisCommand cmd;
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.op = CMD_OP_ENTER_BOOTLOAD;
-    cmd.payload.commissioning.task_arg = arg;
-    return Axis_PostCommand(&axes[axis], &cmd) ? PLAT_OK : PLAT_ERR_BUSY;
-}
+/* ─────────────────────────── 芯片特有身份与引导确认回调 ─────────────────────────── */
 
 static void svc_read_identity(void *ctx, DeviceIdentityInfo *out)
 {
@@ -265,23 +148,10 @@ int main(void)
     (void)Mcu_CanConfigure(
         0U, g_axes[0].param_store.ram.can_nominal_bps, g_axes[0].param_store.ram.can_data_bps);
 
-    const DriveService service = {
-        .axis_count = PRODUCT_AXIS_COUNT,
-        .user_ctx = g_axes,
-        .post_command = svc_post_command,
-        .read_telemetry = svc_read_telemetry,
-        .read_freeze_frame = svc_read_freeze_frame,
-        .read_param = svc_read_param,
-        .write_param = svc_write_param,
-        .save_user_params = svc_save_user_params,
-        .restore_defaults = svc_restore_defaults,
-        .request_bootloader = svc_request_bootloader,
-        .read_identity = svc_read_identity,
-        .confirm_boot_image = svc_confirm_boot_image,
-        .read_diagnostics = svc_read_diagnostics,
-        .scope_arm = svc_scope_arm,
-        .scope_read = svc_scope_read,
-    };
+    DriveService service;
+    DriveService_BindAxes(&service, g_axes);
+    service.read_identity = svc_read_identity;
+    service.confirm_boot_image = svc_confirm_boot_image;
     const ProtocolBusLink link = {
         .bus_index = 0U,
         .pop_rx = Mcu_CanPopRx,

@@ -279,6 +279,7 @@ typedef enum
     SCOPE_TRIG_IMMEDIATE = 0, /* 立即开录（稳态 FFT / 齿槽 / Notch 对比） */
     SCOPE_TRIG_ON_RUN = 1,    /* 轴进入 RUN 态瞬间开录 */
     SCOPE_TRIG_ON_IQ_REF = 2, /* |iq_ref_ma| >= trigger_ma 瞬间开录 */
+    SCOPE_TRIG_ON_FAULT = 3,  /* 故障前触发黑匣子：运行期静默环录，故障瞬间自动冻结 */
 } ScopeTriggerMode;
 
 typedef struct

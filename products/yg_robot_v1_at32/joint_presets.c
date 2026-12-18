@@ -71,8 +71,9 @@ static void apply_yq5708_common(UserParamRam *ram)
     ram->load_viscous_damping = 0.30f;
     ram->load_coulomb_friction = 0.25f;
 
-    /* 将原电机轴 A/(rad/s) 增益折算到输出轴 N·m/(rad/s)：K_out = K_motor * Kt * G^2 */
-    const float scale = YQ5708_KT_NM_PER_A * YQ5708_GEAR_RATIO * YQ5708_GEAR_RATIO;
+    /* 将原电机轴归一化速度环增益折算到输出轴 N·m/(rad/s)：K_out = K_norm * Kt * G^2 * I_lim */
+    const float scale =
+        YQ5708_KT_NM_PER_A * YQ5708_GEAR_RATIO * YQ5708_GEAR_RATIO * ram->current_limit_a;
     ram->speed_kp = 0.048f * scale;
     ram->speed_ki = 0.50f * scale;
     ram->pos_kp = 2.0f;
@@ -97,8 +98,8 @@ bool YgRobotV1_ApplyJointPreset(uint32_t preset_id, UserParamRam *ram)
         apply_ht8115_common(ram);
         ram->can_node_id = preset_id;
         ram->sensor_fusion_mode = (uint32_t)FUSION_MODE_SINGLE_ROTOR;
-        ram->speed_kp = 0.05f * HT8115_KT_NM_PER_A;
-        ram->speed_ki = 0.50f * HT8115_KT_NM_PER_A;
+        ram->speed_kp = 0.05f * HT8115_KT_NM_PER_A * ram->current_limit_a;
+        ram->speed_ki = 0.50f * HT8115_KT_NM_PER_A * ram->current_limit_a;
         ram->pos_kp = 2.0f;
         ram->pos_kd = 0.0f;
         ram->max_speed = 5.0f * PLAT_TWO_PI;
@@ -106,13 +107,14 @@ bool YgRobotV1_ApplyJointPreset(uint32_t preset_id, UserParamRam *ram)
         ram->pos_limit_enabled = 0U;
         return true;
 
-    case 5U: /* 0x05 Roll 关节直驱（带高摩擦，标定拖动电流默认 5.0 A） */
+    case 5U: /* 0x05 Roll 关节直驱（带高摩擦，标定拖动电流默认 5.0 A；1:1 直驱采用 90 Hz PLL 抑制磁编量化噪） */
         apply_ht8115_common(ram);
         ram->can_node_id = preset_id;
+        ram->speed_pll_hz = 90.0f;
         ram->calib_current_a = 5.0f;
         ram->sensor_fusion_mode = (uint32_t)FUSION_MODE_SINGLE_ROTOR;
-        ram->speed_kp = 0.55f * HT8115_KT_NM_PER_A;
-        ram->speed_ki = 2.50f * HT8115_KT_NM_PER_A;
+        ram->speed_kp = 0.55f * HT8115_KT_NM_PER_A * ram->current_limit_a;
+        ram->speed_ki = 2.50f * HT8115_KT_NM_PER_A * ram->current_limit_a;
         ram->pos_kp = 16.0f;
         ram->pos_kd = 1.6f;
         ram->max_speed = 5.0f * PLAT_TWO_PI;

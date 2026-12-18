@@ -104,7 +104,7 @@ uint32_t Safety_EvalFast(SafetyGuard *guard,
                          bool sensor_valid); /* [FAST_ISR] 返回本拍新触发故障位 */
 
 uint32_t Safety_EvalSlow(SafetyGuard *guard,
-                         float iq_rms_a,
+                         float i_rms_sq_a2,
                          float dt_s,
                          float mosfet_temp_c,
                          float motor_temp_c,

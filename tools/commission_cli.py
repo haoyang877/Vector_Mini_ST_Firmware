@@ -78,6 +78,7 @@ SCOPE_TRIGGER_MODES: dict[str, int] = {
     "immediate": 0,
     "on-run": 1,
     "on-iq": 2,
+    "on-fault": 3,
 }
 
 RESULT_NAMES: dict[int, str] = {

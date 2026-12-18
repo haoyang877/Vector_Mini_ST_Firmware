@@ -35,13 +35,19 @@ svm_modulate(float mod_alpha, float mod_beta, float min_duty, float max_duty, fl
 }
 
 #if CFG_ENABLE_OBSERVER
-static void update_flux_observer(FocKernelState *foc,
-                                 const MotorConfig *cfg,
-                                 float i_alpha_a,
-                                 float i_beta_a,
-                                 float v_alpha_v,
-                                 float v_beta_v,
-                                 float dt_s)
+#if defined(__clang__)
+#define FOC_COLD __attribute__((noinline, minsize))
+#else
+#define FOC_COLD
+#endif
+
+static FOC_COLD void update_flux_observer(FocKernelState *foc,
+                                          const MotorConfig *cfg,
+                                          float i_alpha_a,
+                                          float i_beta_a,
+                                          float v_alpha_v,
+                                          float v_beta_v,
+                                          float dt_s)
 {
     /* Ortega 非线性磁链观测器（纯静态计算，无感运行与标定热备份共享） */
     float rs = cfg->electrical.rs_ohm;
@@ -193,9 +199,9 @@ void DriveFoc_StepFast(FocKernelState *foc,
         float id_ref_a = MathFast_Clamp(cmd->d_ref, -i_lim_a, i_lim_a);
         float iq_ref_a = MathFast_Clamp(cmd->q_ref, -i_lim_a, i_lim_a);
 
-#if CFG_ENABLE_FIELD_WEAKENING
         if (!cmd->override_elec_angle)
         {
+#if CFG_ENABLE_FIELD_WEAKENING
             float id_mtpa_a = 0.0f;
             float dl = cfg->electrical.ld_h - cfg->electrical.lq_h;
             /* 凸极 IPM 电机（Lq != Ld）解析 MTPA 最优 d 轴轨迹（有理化公式零奇点） */
@@ -203,17 +209,35 @@ void DriveFoc_StepFast(FocKernelState *foc,
             {
                 float psi = cfg->electrical.flux_wb;
                 float iq_sq = iq_ref_a * iq_ref_a;
-                float disc = psi * psi + 4.0f * dl * dl * iq_sq;
-                id_mtpa_a = (2.0f * dl * iq_sq) / (psi + sqrtf(disc));
+                id_mtpa_a = (2.0f * dl * iq_sq) / (psi + sqrtf(psi * psi + 4.0f * dl * dl * iq_sq));
             }
             id_ref_a = MathFast_Clamp(cmd->d_ref + id_mtpa_a + foc->fw_id_ref_a, -i_lim_a, i_lim_a);
+#endif
+            /* 无硬件泄放电阻时的软件主动母线泵升钳位（50 us 瞬时响应）：
+             * Vbus 越过 (V_OVP - 3.5 V) 后两级介入：① 注入 +Id 定子铜耗泄放动能；② 削减再生 Iq */
+            float vbus_prot_v = fmaxf(vbus_v, elec->vbus_v);
+            float v_regen_start = board->abs_max_bus_voltage_v - 3.5f;
+            if (!board->has_brake_resistor && v_regen_start > board->abs_min_bus_voltage_v &&
+                vbus_prot_v > v_regen_start)
+            {
+                float alpha = MathFast_Clamp((vbus_prot_v - v_regen_start) * 0.4f, 0.0f, 1.0f);
+                bool regen = (iq_ref_a * elec_vel_rad_s * cfg->electrical.flux_wb) < 0.0f;
+                if (regen || alpha > 0.30f)
+                {
+                    id_ref_a = fmaxf(id_ref_a, alpha * 0.70f * i_lim_a);
+                    foc->fw_id_ref_a = 0.0f;
+                }
+                if (regen)
+                {
+                    iq_ref_a *= (1.0f - 0.90f * alpha);
+                }
+            }
             if (fabsf(id_ref_a) > 1e-3f)
             {
                 float iq_lim_a = sqrtf(fmaxf(i_lim_a * i_lim_a - id_ref_a * id_ref_a, 0.0f));
-                iq_ref_a = MathFast_Clamp(cmd->q_ref, -iq_lim_a, iq_lim_a);
+                iq_ref_a = MathFast_Clamp(iq_ref_a, -iq_lim_a, iq_lim_a);
             }
         }
-#endif
 
         float err_d_a = id_ref_a - id_a;
         float err_q_a = iq_ref_a - iq_a;

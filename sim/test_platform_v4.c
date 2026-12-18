@@ -1792,6 +1792,144 @@ static void test_17_abz_quad_and_hall_switch_closed_loop(void)
     puts("[PASS] Test 17: Universal Multi-Sensor Closed-Loop (ABZ+Z Index & 120-deg Hall Interp)");
 }
 
+static void test_18_bus_pumping_idle_offset_and_fault_blackbox(void)
+{
+    /* 18A. 无泄放电阻母线泵升两级软件保护：有限容值 680 uF 二极管隔离母线高速强再生制动 */
+    const BoardSpec *board = Board_GetSpec();
+    MotorConfig cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.electrical.pole_pairs = 14U;
+    cfg.electrical.rs_ohm = 0.55f;
+    cfg.electrical.ld_h = 0.00014f;
+    cfg.electrical.lq_h = 0.00014f;
+    cfg.electrical.flux_wb = 0.0038f;
+    cfg.electrical.torque_constant_nm_per_a = 0.080f;
+    cfg.electrical.identified_valid = true;
+    cfg.tuning.current_bandwidth_hz = 1200.0f;
+    cfg.tuning.overmod_max_ratio = 0.96f;
+    cfg.tuning.fw_max_id_a = 0.0f;
+    cfg.limits.current_limit_a = 15.0f;
+    assert(MotorModel_ResolveAndClamp(&cfg, board->abs_max_phase_current_a, INFINITY) == PLAT_OK);
+
+    FocKernelState foc;
+    DriveFoc_Reset(&foc);
+    FastCommandSnap cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.primitive = DRIVE_PRIM_CURRENT_DQ;
+    cmd.phase_mask_abc = 0x7U;
+    cmd.d_ref = 0.0f;
+    cmd.q_ref = -12.0f; /* 高速强再生制动 */
+    cmd.current_limit_a = 15.0f;
+
+    float id_a = 0.0f;
+    float iq_a = 0.0f;
+    float vbus_v = 28.0f;
+    float vbus_peak = 28.0f;
+    float id_peak = 0.0f;
+    const float we = 3200.0f; /* 高速强反电势 (12.16 V > 12A*0.55Ω=6.6V，真实净回灌 ~100 W) */
+    const float dt = 5e-5f;
+    const float c_bus = 680e-6f;
+    for (unsigned k = 0U; k < 2000U; ++k) /* 100 ms 再生制动 */
+    {
+        BoardElectricalSample elec = {
+            .ia_a = id_a,
+            .ib_a = -0.5f * id_a + 0.8660254f * iq_a,
+            .ic_a = -0.5f * id_a - 0.8660254f * iq_a,
+            .vbus_v = vbus_v,
+            .ibus_a = 0.0f,
+            .valid = true,
+        };
+        FocStepOutput out;
+        DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, we, 0.0f, dt, &out);
+        /* dq 一阶 RL 电磁响应 + 二极管隔离直流母线电容能量守恒 */
+        float did = (out.vd_v - cfg.electrical.rs_ohm * id_a + we * cfg.electrical.lq_h * iq_a) /
+                    cfg.electrical.ld_h;
+        float diq = (out.vq_v - cfg.electrical.rs_ohm * iq_a -
+                     we * (cfg.electrical.ld_h * id_a + cfg.electrical.flux_wb)) /
+                    cfg.electrical.lq_h;
+        id_a += did * dt;
+        iq_a += diq * dt;
+        float p_from_bus = 1.5f * (out.vd_v * id_a + out.vq_v * iq_a);
+        /* 仅当向母线倒灌功率 (p_from_bus < 0) 时电容充电升压；正功率由电源二极管补给维持 >=28 V */
+        vbus_v -= (p_from_bus / fmaxf(vbus_v, 10.0f)) * (dt / c_bus);
+        if (vbus_v < 28.0f)
+        {
+            vbus_v = 28.0f;
+        }
+        if (vbus_v > vbus_peak)
+        {
+            vbus_peak = vbus_v;
+        }
+        if (id_a > id_peak)
+        {
+            id_peak = id_a;
+        }
+    }
+    printf("  Bus-Pump Clamp (680uF, 100W regen): Vbus_peak=%.2f V (<%.1f OVP), Id_diss_peak=+%.2f A, Iq_end=%.2f A\n",
+           vbus_peak,
+           board->abs_max_bus_voltage_v,
+           id_peak,
+           iq_a);
+    assert(vbus_peak > 34.5f && vbus_peak < board->abs_max_bus_voltage_v - 0.5f);
+    assert(id_peak > 4.0f);
+    assert(fabsf(iq_a) < 6.0f);
+
+    /* 18B. 关波静止态零偏慢速温漂追踪 + 18C. 上电自动武装故障前触发黑匣子 (SCOPE_TRIG_ON_FAULT) */
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+        .spi_profile = SensorFusion_GetMt6835Profile(),
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(axis.scope_trig_mode == (uint8_t)SCOPE_TRIG_ON_FAULT &&
+           axis.scope_state == SCOPE_STATE_ARMED);
+    run_sim_ticks(&axis, 1U, 100U); /* 完成冷态零偏采集 */
+    assert(axis.offsets.ready);
+
+    /* 模拟关波静止态运放零偏漂移 +40 counts，40000 拍 (2 s) 应平滑收窄残差 >60% */
+    float orig_off = axis.offsets.phase_offset_counts[0];
+    axis.offsets.phase_offset_counts[0] = orig_off - 40.0f;
+    run_sim_ticks(&axis, 1U, 40000U);
+    float err_after_idle = fabsf(axis.offsets.phase_offset_counts[0] - orig_off);
+    assert(err_after_idle < 12.0f);
+
+    /* 启动速度闭环运行 >40 ms 使 128 帧 5 kHz 环录滚满回绕，再注入硬件过流 BKIN 检验自动冻结 */
+    assert(Axis_WriteParam(&axis, 0x0507U, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+    AxisCommand run_cmd;
+    memset(&run_cmd, 0, sizeof(run_cmd));
+    run_cmd.op = CMD_OP_SET_TARGET;
+    run_cmd.mode = CTRL_MODE_SPEED;
+    run_cmd.payload.speed.speed_rad_s = 8.0f;
+    assert(Axis_PostCommand(&axis, &run_cmd));
+    run_sim_ticks(&axis, 1U, 1200U); /* 60 ms -> 300 samples -> ring wrapped */
+    assert(axis.scope_ring_wrapped == 1U && axis.scope_state == SCOPE_STATE_ARMED);
+
+    SimMcu_GetPlant(0U)->vbus_v = 45.0f; /* 注入突发过压故障，检验黑匣子自动冻结 */
+    run_sim_ticks(&axis, 1U, 20U);
+    assert(axis.state == AXIS_STATE_FAULT);
+    assert(axis.scope_state == SCOPE_STATE_DONE);
+
+    ScopeSample bb[8];
+    uint8_t got = 0U;
+    AxisScopeStatus sst;
+    assert(Axis_ScopeRead(&axis, 120U, 8U, bb, &got, &sst) == PLAT_OK);
+    assert(sst.state == SCOPE_STATE_DONE && sst.trigger_mode == (uint8_t)SCOPE_TRIG_ON_FAULT &&
+           sst.captured_count == 128U && got == 8U);
+    assert(bb[6].vel_mrads > 1000); /* 故障前真实转速波形被按时间顺序冻结 */
+    printf("  Idle Offset Drift: err 40.0 -> %.1f cts | Fault Blackbox: %u pts frozen (pre-fault vel=%d mrad/s)\n",
+           err_after_idle,
+           (unsigned)sst.captured_count,
+           (int)bb[6].vel_mrads);
+    puts("[PASS] Test 18: Active Bus-Pump Clamp, Idle Offset Drift Tracking & Auto Fault Blackbox");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1812,6 +1950,7 @@ int main(void)
     test_15_fast_atan2_lead_and_deadtime_comp();
     test_16_field_weakening_overmod_and_ipm_mtpa();
     test_17_abz_quad_and_hall_switch_closed_loop();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (17/17)");
+    test_18_bus_pumping_idle_offset_and_fault_blackbox();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (18/18)");
     return 0;
 }

@@ -700,6 +700,13 @@ static void apply_legacy_seed(UserParamRam *ram,
         ram->can_nominal_bps = seed->can_nominal_bps;
         ram->can_data_bps = seed->can_data_bps;
     }
+    /* 继承现役 schema14 整定时关闭未辨识台架默认负载前馈与非单位效率，严格还原 1:1 现役外环增益；
+     * 若用户后续执行 ID_LOAD 或写入 Page B，将在其后覆盖生效。 */
+    ram->load_drive_efficiency = 1.0f;
+    ram->load_backdrive_efficiency = 1.0f;
+    ram->load_inertia_eq = 0.0f;
+    ram->load_viscous_damping = 0.0f;
+    ram->load_coulomb_friction = 0.0f;
     float gear = ram->load_trans_ratio >= 1.0f ? ram->load_trans_ratio : 1.0f;
     for (size_t i = 0U; i < sizeof(s_rules) / sizeof(s_rules[0]); ++i)
     {
@@ -707,7 +714,9 @@ static void apply_legacy_seed(UserParamRam *ram,
         float v = read_le_f32(base + off);
         if ((s_rules[i].s14_off & 0x8000U) != 0U)
         {
-            v *= 1.5f * (float)ram->motor_pole_pairs * ram->motor_flux_wb * gear * gear;
+            /* 与 proto_yg_ext 现役 ID 16/17 归一化分母 Kt * G^2 * I_lim 严格一致 */
+            float i_lim = ram->current_limit_a > 0.1f ? ram->current_limit_a : 1.0f;
+            v *= 1.5f * (float)ram->motor_pole_pairs * ram->motor_flux_wb * gear * gear * i_lim;
         }
         if (v >= s_rules[i].lo && v <= s_rules[i].hi)
         {

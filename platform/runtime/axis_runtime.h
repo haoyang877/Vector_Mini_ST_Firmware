@@ -153,6 +153,10 @@ typedef struct
     float otg_vel;
     float otg_acc;
     float otg_target;
+    float pos_vel_lpf;   /* 位置环高阻尼直驱轴 35 Hz 测速低通状态 */
+    float hold_settle_s; /* 位置环端点到位保持累计时间 (s) */
+    uint8_t hold_phase;  /* 0=MOVE 1=SETTLE 2=HOLD（静稳冻结防静差积风） */
+    bool pos_vel_lpf_init;
     bool otg_initialized;
 } MotionKernelState;
 
@@ -206,6 +210,9 @@ typedef struct AxisRuntime
     uint32_t last_output_update_ms;
     uint32_t comm_epoch;
     float last_iq_ref_a;
+#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+    float cyclic_vel_lpf_alpha;
+#endif
     bool output_seen;
     bool host_pos_unlimited;
     uint8_t last_comm_result;
@@ -248,6 +255,7 @@ typedef struct AxisRuntime
     /* 零额外缓冲区片上高速录波控制块（复用 scratch.scope_ws，与标定严格互斥） */
     volatile uint8_t scope_state;
     uint8_t scope_trig_mode;
+    uint8_t scope_ring_wrapped;
     uint16_t scope_decim;
     uint16_t scope_decim_cnt;
     uint16_t scope_target_count;

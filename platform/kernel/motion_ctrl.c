@@ -95,13 +95,80 @@ static void step_position_otg(MotionKernelState *motion,
     motion->otg_target = target_pos;
 }
 
+#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+static float filter_pos_vel_if_direct_drive(MotionKernelState *motion,
+                                            const MotorConfig *cfg,
+                                            const LoadModel *load,
+                                            float raw_vel,
+                                            float dt_s)
+{
+    if (load->transmission.trans_ratio_rad_per_unit < 2.0f && cfg->tuning.pos_kd > 0.0f)
+    {
+        /* 1:1 高阻尼直驱位置环（Roll）沿用现役 35 Hz 测速低通，防止 pos_kd 放大磁编量化噪触发振荡 */
+        const float ratio = PLAT_TWO_PI * 35.0f * dt_s;
+        const float alpha = ratio / (1.0f + ratio);
+        if (!motion->pos_vel_lpf_init)
+        {
+            motion->pos_vel_lpf = raw_vel;
+            motion->pos_vel_lpf_init = true;
+        }
+        else
+        {
+            motion->pos_vel_lpf += alpha * (raw_vel - motion->pos_vel_lpf);
+        }
+        return motion->pos_vel_lpf;
+    }
+    motion->pos_vel_lpf = raw_vel;
+    motion->pos_vel_lpf_init = true;
+    return raw_vel;
+}
+
+static bool update_direct_drive_hold(
+    MotionKernelState *motion, bool otg_finished, float pos_err, float vel_fb, float dt_s)
+{
+    if (!otg_finished)
+    {
+        motion->hold_phase = 0U;
+        motion->hold_settle_s = 0.0f;
+        return false;
+    }
+    if (motion->hold_phase == 2U)
+    {
+        if (fabsf(pos_err) > 0.0015f || fabsf(vel_fb) > 0.08f)
+        {
+            motion->hold_phase = 1U;
+            motion->hold_settle_s = 0.0f;
+            return false;
+        }
+        return true;
+    }
+    motion->hold_phase = 1U;
+    if (fabsf(pos_err) <= 0.001f && fabsf(vel_fb) <= 0.03f)
+    {
+        motion->hold_settle_s += dt_s;
+        if (motion->hold_settle_s >= 0.050f)
+        {
+            motion->hold_phase = 2U;
+            return true;
+        }
+    }
+    else
+    {
+        motion->hold_settle_s = 0.0f;
+    }
+    return false;
+}
+#endif
+
 static float run_speed_pi_effort(MotionKernelState *motion,
                                  const MotorConfig *cfg,
                                  const LoadModel *load,
                                  float pos_fb,
                                  float speed_ref,
+                                 float ff_vel_ref,
                                  float ref_accel,
                                  bool ramp_speed,
+                                 bool freeze_integral,
                                  float speed_fb,
                                  float ext_ff_effort,
                                  float dob_comp_effort,
@@ -114,6 +181,7 @@ static float run_speed_pi_effort(MotionKernelState *motion,
         motion->speed_ramped = MathFast_Clamp(
             speed_ref, motion->speed_ramped - accel_step, motion->speed_ramped + accel_step);
         ref_accel = (motion->speed_ramped - motion->prev_speed_ref) / dt_s;
+        ff_vel_ref = motion->speed_ramped;
     }
     else
     {
@@ -122,14 +190,15 @@ static float run_speed_pi_effort(MotionKernelState *motion,
     motion->prev_speed_ref = motion->speed_ramped;
 
     float err = motion->speed_ramped - speed_fb;
-    /* 物理负载动力学前馈 + 外部前馈（如上位机多连杆重力）+ DOB 未建模扰动残差抵消 */
-    float ff_effort =
-        LoadModel_ComputeFeedforwardEffort(load, pos_fb, motion->speed_ramped, ref_accel) +
-        ext_ff_effort + dob_comp_effort;
+    /* 物理负载动力学前馈（仅吃轨迹前馈速度 ff_vel_ref，不吃闭环误差项）+ 外部前馈 + DOB 残差抵消 */
+    float ff_effort = LoadModel_ComputeFeedforwardEffort(load, pos_fb, ff_vel_ref, ref_accel) +
+                      ext_ff_effort + dob_comp_effort;
 
-    /* 后向欧拉 + Back-Calculation 抗饱和速度 PI：大阶跃出力受限时消除退饱和滞后超调 */
+    /* 后向欧拉 + Back-Calculation 抗饱和速度 PI；直驱到位 HOLD 态冻结误差积分保留支撑转矩 */
     float p_effort = cfg->tuning.speed_kp * err;
-    float int_cand = motion->speed_integral_effort + cfg->tuning.speed_ki * err * dt_s;
+    float int_cand = freeze_integral
+                         ? motion->speed_integral_effort
+                         : (motion->speed_integral_effort + cfg->tuning.speed_ki * err * dt_s);
     float raw_effort = p_effort + int_cand + ff_effort;
     float clamped = MathFast_Clamp(raw_effort, -max_output_effort, max_output_effort);
     motion->speed_integral_effort =
@@ -145,6 +214,8 @@ void MotionCtrl_Reset(MotionKernelState *motion, float current_pos, float curren
     motion->otg_pos = current_pos;
     motion->otg_vel = current_vel;
     motion->otg_target = current_pos;
+    motion->pos_vel_lpf = current_vel;
+    motion->pos_vel_lpf_init = true;
     motion->otg_initialized = true;
 }
 
@@ -196,8 +267,10 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
                                          load,
                                          fb->joint_pos_rad,
                                          spd_ref,
+                                         spd_ref,
                                          0.0f,
                                          true,
+                                         false,
                                          fb->joint_vel_rad_s,
                                          target->payload.speed.torque_ff_nm,
                                          dob_comp_effort,
@@ -227,9 +300,20 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
             motion, pos_target, max_spd, cfg->limits.max_accel, cfg->limits.max_jerk, dt_s);
 
         float pos_err = motion->otg_pos - fb->joint_pos_rad;
-        float vel_err = motion->otg_vel - fb->joint_vel_rad_s;
-        float speed_cmd = MathFast_Clamp(motion->otg_vel + cfg->tuning.pos_kp * pos_err +
-                                             cfg->tuning.pos_kd * vel_err,
+#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+        float vel_fb = filter_pos_vel_if_direct_drive(motion, cfg, load, fb->joint_vel_rad_s, dt_s);
+        bool otg_finished =
+            (motion->otg_pos == pos_target && motion->otg_vel == 0.0f && motion->otg_acc == 0.0f);
+        bool freeze_int =
+            (load->transmission.trans_ratio_rad_per_unit < 2.0f && cfg->tuning.pos_kd > 0.0f) &&
+            update_direct_drive_hold(motion, otg_finished, pos_err, vel_fb, dt_s);
+#else
+        float vel_fb = fb->joint_vel_rad_s;
+        bool freeze_int = false;
+#endif
+        /* 对齐现役 position_control：otg_vel + Kp*pos_err - Kd*vel_fb，避免 (1+Kd)*otg_vel 过冲 */
+        float speed_cmd = MathFast_Clamp(motion->otg_vel + cfg->tuning.pos_kp * pos_err -
+                                             cfg->tuning.pos_kd * vel_fb,
                                          -cfg->limits.max_speed,
                                          cfg->limits.max_speed);
         effort_cmd = run_speed_pi_effort(motion,
@@ -237,9 +321,11 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
                                          load,
                                          fb->joint_pos_rad,
                                          speed_cmd,
+                                         motion->otg_vel,
                                          motion->otg_acc,
                                          false,
-                                         fb->joint_vel_rad_s,
+                                         freeze_int,
+                                         vel_fb,
                                          0.0f,
                                          dob_comp_effort,
                                          dt_s,
@@ -264,6 +350,8 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
                                          fb->joint_pos_rad,
                                          speed_cmd,
                                          0.0f,
+                                         0.0f,
+                                         false,
                                          false,
                                          fb->joint_vel_rad_s,
                                          0.0f,
@@ -395,10 +483,10 @@ float MotionCtrl_StepCyclicCascade(MotionKernelState *motion,
     motion->otg_acc = ref_acc_rad_s2;
     motion->otg_initialized = true;
 
+    float vel_fb = filter_pos_vel_if_direct_drive(motion, cfg, load, fb->joint_vel_rad_s, dt_s);
     float pos_err = ref_pos_rad - fb->joint_pos_rad;
-    float vel_err = ref_vel_rad_s - fb->joint_vel_rad_s;
     float speed_cmd = MathFast_Clamp(
-        ref_vel_rad_s + cfg->tuning.pos_kp * pos_err + cfg->tuning.pos_kd * vel_err,
+        ref_vel_rad_s + cfg->tuning.pos_kp * pos_err - cfg->tuning.pos_kd * vel_fb,
         -cfg->limits.max_speed,
         cfg->limits.max_speed);
     float effort_cmd = run_speed_pi_effort(motion,
@@ -406,9 +494,11 @@ float MotionCtrl_StepCyclicCascade(MotionKernelState *motion,
                                            load,
                                            fb->joint_pos_rad,
                                            speed_cmd,
+                                           ref_vel_rad_s,
                                            ref_acc_rad_s2,
                                            false,
-                                           fb->joint_vel_rad_s,
+                                           false,
+                                           vel_fb,
                                            0.0f,
                                            dob_comp_effort,
                                            dt_s,
@@ -615,6 +705,10 @@ float MotionCtrl_StepCyclicMit(CyclicStreamState *stream,
     motion->otg_vel = stream->ref_vel_rad_s;
     motion->otg_acc = 0.0f;
     motion->otg_target = stream->ref_pos_rad;
+    motion->pos_vel_lpf = fb->joint_vel_rad_s;
+    motion->pos_vel_lpf_init = true;
+    motion->hold_phase = 0U;
+    motion->hold_settle_s = 0.0f;
     motion->otg_initialized = true;
     return iq_out_a;
 }

@@ -6,12 +6,18 @@
 #include <stddef.h>
 #include <string.h>
 
+#if defined(__clang__)
+#define SAFETY_COLD __attribute__((minsize))
+#else
+#define SAFETY_COLD
+#endif
+
 static uint32_t lowest_set_bit(uint32_t mask)
 {
     return mask & (0U - mask);
 }
 
-void Safety_Init(SafetyGuard *guard, const SafetyLimits *limits)
+SAFETY_COLD void Safety_Init(SafetyGuard *guard, const SafetyLimits *limits)
 {
     if (guard == NULL || limits == NULL)
     {
@@ -93,24 +99,49 @@ uint32_t Safety_EvalFast(SafetyGuard *guard,
     return tripped;
 }
 
-uint32_t Safety_EvalSlow(SafetyGuard *guard,
-                         float iq_rms_a,
-                         float dt_s,
-                         float mosfet_temp_c,
-                         float motor_temp_c,
-                         bool motor_temp_valid,
-                         bool in_run_state,
-                         uint32_t now_ms,
-                         float *out_derate_ratio)
+static SAFETY_COLD float eval_temp_channel(float temp_c,
+                                           float warn_c,
+                                           float fault_c,
+                                           uint32_t fault_bit,
+                                           uint32_t *tripped,
+                                           uint32_t *warnings,
+                                           float derate)
+{
+    if (!isfinite(temp_c))
+    {
+        return derate;
+    }
+    if (temp_c >= fault_c)
+    {
+        *tripped |= fault_bit;
+    }
+    else if (temp_c >= warn_c)
+    {
+        *warnings |= fault_bit;
+        float span = fmaxf(fault_c - warn_c, 1.0f);
+        derate = fminf(derate, 1.0f - 0.5f * ((temp_c - warn_c) / span));
+    }
+    return derate;
+}
+
+SAFETY_COLD uint32_t Safety_EvalSlow(SafetyGuard *guard,
+                                     float i_rms_sq_a2,
+                                     float dt_s,
+                                     float mosfet_temp_c,
+                                     float motor_temp_c,
+                                     bool motor_temp_valid,
+                                     bool in_run_state,
+                                     uint32_t now_ms,
+                                     float *out_derate_ratio)
 {
     uint32_t tripped = FAULT_BIT_NONE;
     uint32_t warnings = FAULT_BIT_NONE;
     float derate = 1.0f;
 
-    /* 1. I^2*t 绕组热积算：允许短时峰值力矩，持续超额定电流按时间常数累积并触发保护 */
+    /* 1. I^2*t 绕组热积算（直收 id^2+iq^2，消除外环每拍 sqrtf 往返开销） */
     float rated = guard->limits.rated_current_a > 0.1f ? guard->limits.rated_current_a : 1.0f;
     float tau = guard->limits.thermal_tau_s > 0.5f ? guard->limits.thermal_tau_s : 20.0f;
-    float load_sq = (iq_rms_a * iq_rms_a) / (rated * rated);
+    float load_sq = fmaxf(i_rms_sq_a2, 0.0f) / (rated * rated);
     float delta_energy = (load_sq - 1.0f) * (dt_s / tau);
     guard->i2t_energy = MathFast_Clamp(guard->i2t_energy + delta_energy, 0.0f, 1.5f);
     if (guard->i2t_energy >= 1.0f)
@@ -123,36 +154,23 @@ uint32_t Safety_EvalSlow(SafetyGuard *guard,
         derate = fminf(derate, 1.0f - 2.0f * (guard->i2t_energy - 0.75f));
     }
 
-    /* 2. MOSFET 功率管温度保护与线性降额 */
-    if (isfinite(mosfet_temp_c))
+    /* 2. MOSFET 功率管与电机绕组双温保护及线性降额 */
+    derate = eval_temp_channel(mosfet_temp_c,
+                               guard->limits.mosfet_warn_c,
+                               guard->limits.mosfet_fault_c,
+                               FAULT_BIT_MOSFET_OVERTEMP,
+                               &tripped,
+                               &warnings,
+                               derate);
+    if (motor_temp_valid)
     {
-        if (mosfet_temp_c >= guard->limits.mosfet_fault_c)
-        {
-            tripped |= FAULT_BIT_MOSFET_OVERTEMP;
-        }
-        else if (mosfet_temp_c >= guard->limits.mosfet_warn_c)
-        {
-            warnings |= FAULT_BIT_MOSFET_OVERTEMP;
-            float span = fmaxf(guard->limits.mosfet_fault_c - guard->limits.mosfet_warn_c, 1.0f);
-            derate =
-                fminf(derate, 1.0f - 0.5f * ((mosfet_temp_c - guard->limits.mosfet_warn_c) / span));
-        }
-    }
-
-    /* 3. 电机绕组温度保护与线性降额 */
-    if (motor_temp_valid && isfinite(motor_temp_c))
-    {
-        if (motor_temp_c >= guard->limits.motor_fault_c)
-        {
-            tripped |= FAULT_BIT_MOTOR_OVERTEMP;
-        }
-        else if (motor_temp_c >= guard->limits.motor_warn_c)
-        {
-            warnings |= FAULT_BIT_MOTOR_OVERTEMP;
-            float span = fmaxf(guard->limits.motor_fault_c - guard->limits.motor_warn_c, 1.0f);
-            derate =
-                fminf(derate, 1.0f - 0.5f * ((motor_temp_c - guard->limits.motor_warn_c) / span));
-        }
+        derate = eval_temp_channel(motor_temp_c,
+                                   guard->limits.motor_warn_c,
+                                   guard->limits.motor_fault_c,
+                                   FAULT_BIT_MOTOR_OVERTEMP,
+                                   &tripped,
+                                   &warnings,
+                                   derate);
     }
 
     /* 4. 上位机通信看门狗（仅 RUN 态且配置超时 > 0 时生效） */
@@ -190,9 +208,9 @@ void Safety_FeedCommWatchdog(SafetyGuard *guard, uint32_t now_ms)
     }
 }
 
-void Safety_LatchAndFreeze(SafetyGuard *guard,
-                           uint32_t fault_bits,
-                           const FaultFreezeFrame *candidate)
+SAFETY_COLD void Safety_LatchAndFreeze(SafetyGuard *guard,
+                                       uint32_t fault_bits,
+                                       const FaultFreezeFrame *candidate)
 {
     if (guard == NULL || fault_bits == FAULT_BIT_NONE)
     {
@@ -215,7 +233,7 @@ void Safety_LatchAndFreeze(SafetyGuard *guard,
     Mcu_CriticalExit(mask);
 }
 
-FaultSeverity Safety_GetSeverity(uint32_t fault_bits)
+SAFETY_COLD FaultSeverity Safety_GetSeverity(uint32_t fault_bits)
 {
     if (fault_bits == FAULT_BIT_NONE)
     {
@@ -232,7 +250,7 @@ FaultSeverity Safety_GetSeverity(uint32_t fault_bits)
     return FAULT_SEV_SOFT_STOP;
 }
 
-bool Safety_ReadFreezeFrame(const SafetyGuard *guard, FaultFreezeFrame *out)
+SAFETY_COLD bool Safety_ReadFreezeFrame(const SafetyGuard *guard, FaultFreezeFrame *out)
 {
     if (guard == NULL || out == NULL)
     {
@@ -248,7 +266,7 @@ bool Safety_ReadFreezeFrame(const SafetyGuard *guard, FaultFreezeFrame *out)
     return valid;
 }
 
-bool Safety_TryClearFaults(SafetyGuard *guard, uint32_t active_conditions)
+SAFETY_COLD bool Safety_TryClearFaults(SafetyGuard *guard, uint32_t active_conditions)
 {
     if (guard == NULL || active_conditions != FAULT_BIT_NONE)
     {

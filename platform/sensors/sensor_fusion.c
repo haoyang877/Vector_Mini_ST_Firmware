@@ -105,7 +105,8 @@ SENSOR_COLD void SensorFusion_SetPllBandwidth(SensorFusionContext *ctx,
     float dt = fast_dt_s > 1e-6f ? fast_dt_s : 5e-5f;
     float omega = PLAT_TWO_PI * hz;
     ctx->speed_pll_hz = hz;
-    ctx->pll_kp_dt = 2.0f * omega * dt;
+    /* 巴特沃斯阻尼比 zeta=0.7071（对齐现役 v1.14.12 观测器阻尼），兼顾低相移与低噪声带宽 */
+    ctx->pll_kp_dt = (2.0f * 0.70710678f) * omega * dt;
     ctx->pll_ki_dt = omega * omega * dt;
 }
 
@@ -556,7 +557,7 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
             if (kp_dt <= 0.0f)
             {
                 float omega = PLAT_TWO_PI * ctx->speed_pll_hz;
-                kp_dt = 2.0f * omega * dt_s;
+                kp_dt = (2.0f * 0.70710678f) * omega * dt_s;
                 ki_dt = omega * omega * dt_s;
             }
             float err_rad = rotor_pos_rad - ctx->pll_pos_rad;
@@ -728,20 +729,20 @@ SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
     }
     else
     {
-        /* 运行期双编一致性连续监护：残差持续超过 75% 半圈定圈窗 (50 ms) 置位预警，防磁环松脱 */
+        /* 运行期双编一致性连续监护：按调用步长换算等效 4 kHz 拍数，持续超过 50 ms (200) 置位预警 */
+        uint16_t step = (dt_s >= 0.00075f) ? 4U : 1U;
         float dual_err = fabsf(MathFast_WrapPi(
             hall_angle_rad - MathFast_Wrap2Pi(inout_fb->joint_pos_rad + ctx->calib.joint_zero_rad)));
         float warn_thr_rad = 0.75f * PLAT_PI / fmaxf(ctx->gear_ratio, 1.0f);
         if (dual_err > warn_thr_rad)
         {
-            if (ctx->dual_mismatch_streak < 400U)
-            {
-                ctx->dual_mismatch_streak++;
-            }
+            uint32_t next = (uint32_t)ctx->dual_mismatch_streak + step;
+            ctx->dual_mismatch_streak = (uint16_t)(next < 400U ? next : 400U);
         }
         else if (ctx->dual_mismatch_streak > 0U)
         {
-            ctx->dual_mismatch_streak--;
+            ctx->dual_mismatch_streak =
+                (ctx->dual_mismatch_streak > step) ? (uint16_t)(ctx->dual_mismatch_streak - step) : 0U;
         }
         if (ctx->dual_mismatch_streak >= 200U)
         {

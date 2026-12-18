@@ -259,7 +259,7 @@ static bool svc_confirm_boot_image(void *ctx, uint32_t version, uint32_t crc32)
 
 /* ─────────────────────────── Cortex-M4F 实机中断向量桥接 ─────────────────────────── */
 
-void ADC1_2_IRQHandler(void)
+PLAT_FAST_FUNC void ADC1_2_IRQHandler(void)
 {
     if (McuAt32_AdcCompleteFast())
     {
@@ -272,12 +272,12 @@ void PendSV_Handler(void)
     Axis_ControlTickOuter(&g_axes[0]);
 }
 
-void TMR6_DAC_GLOBAL_IRQHandler(void)
+PLAT_FAST_FUNC void TMR6_DAC_GLOBAL_IRQHandler(void)
 {
     McuAt32_OnTmr6Irq();
 }
 
-void SysTick_Handler(void)
+PLAT_FAST_FUNC void SysTick_Handler(void)
 {
     McuAt32_OnSysTick();
 }

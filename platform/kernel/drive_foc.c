@@ -29,18 +29,18 @@ svm_modulate(float mod_alpha, float mod_beta, float min_duty, float max_duty, fl
     float v_min = fminf(va, fminf(vb, vc));
     float v_zero = -0.5f * (v_max + v_min);
 
-    out_duty[0] = MathFast_Clamp(0.5f + 0.5f * (va + v_zero), min_duty, max_duty);
-    out_duty[1] = MathFast_Clamp(0.5f + 0.5f * (vb + v_zero), min_duty, max_duty);
-    out_duty[2] = MathFast_Clamp(0.5f + 0.5f * (vc + v_zero), min_duty, max_duty);
+    out_duty[0] = MathFast_ClampFast(0.5f + 0.5f * (va + v_zero), min_duty, max_duty);
+    out_duty[1] = MathFast_ClampFast(0.5f + 0.5f * (vb + v_zero), min_duty, max_duty);
+    out_duty[2] = MathFast_ClampFast(0.5f + 0.5f * (vc + v_zero), min_duty, max_duty);
 }
 
-#if CFG_ENABLE_OBSERVER
 #if defined(__clang__)
 #define FOC_COLD __attribute__((noinline, minsize))
 #else
 #define FOC_COLD
 #endif
 
+#if CFG_ENABLE_OBSERVER
 static FOC_COLD void update_flux_observer(FocKernelState *foc,
                                           const MotorConfig *cfg,
                                           float i_alpha_a,
@@ -90,6 +90,51 @@ static FOC_COLD void update_flux_observer(FocKernelState *foc,
 }
 #endif
 
+#if CFG_ENABLE_FIELD_WEAKENING
+static FOC_COLD void step_field_weakening(FocKernelState *foc,
+                                          const MotorConfig *cfg,
+                                          float elec_vel_rad_s,
+                                          float i_lim_a,
+                                          float v_norm_v,
+                                          float v_fw_thr,
+                                          float dt_s)
+{
+    float abs_we = fabsf(elec_vel_rad_s);
+    float we_ld = abs_we * cfg->electrical.ld_h;
+    float rs = cfg->electrical.rs_ohm;
+    float denom = rs * rs + we_ld * we_ld;
+    float id_opt_max = (denom > 1e-6f) ? ((we_ld * abs_we * cfg->electrical.flux_wb) / denom) : 0.0f;
+    float fw_lim = fminf(fminf(cfg->tuning.fw_max_id_a, i_lim_a * 0.85f), id_opt_max);
+    float v_err = v_norm_v - v_fw_thr;
+    float fw_rate = 40.0f / fmaxf(cfg->tuning.id_kp, 0.2f);
+    foc->fw_id_ref_a = MathFast_Clamp(foc->fw_id_ref_a - fw_rate * v_err * dt_s, -fw_lim, 0.0f);
+}
+#endif
+
+static FOC_COLD void
+apply_two_phase_duty(float vd_v, float vbus_v, uint8_t phase_mask_abc, float out_duty[3])
+{
+    float half_norm = MathFast_Clamp(vd_v / (vbus_v > 1.0f ? vbus_v : 24.0f), -0.45f, 0.45f);
+    out_duty[0] = 0.5f;
+    out_duty[1] = 0.5f;
+    out_duty[2] = 0.5f;
+    if (phase_mask_abc == 0x3U) /* A-B */
+    {
+        out_duty[0] = 0.5f + 0.5f * half_norm;
+        out_duty[1] = 0.5f - 0.5f * half_norm;
+    }
+    else if (phase_mask_abc == 0x6U) /* B-C */
+    {
+        out_duty[1] = 0.5f + 0.5f * half_norm;
+        out_duty[2] = 0.5f - 0.5f * half_norm;
+    }
+    else if (phase_mask_abc == 0x5U) /* C-A */
+    {
+        out_duty[2] = 0.5f + 0.5f * half_norm;
+        out_duty[0] = 0.5f - 0.5f * half_norm;
+    }
+}
+
 void DriveFoc_Reset(FocKernelState *foc)
 {
     memset(foc, 0, sizeof(*foc));
@@ -98,7 +143,10 @@ void DriveFoc_Reset(FocKernelState *foc)
     foc->last_duty[2] = 0.5f;
 }
 
-void DriveFoc_StepFast(FocKernelState *foc,
+#if defined(__clang__)
+__attribute__((noinline))
+#endif
+PLAT_FAST_FUNC void DriveFoc_StepFast(FocKernelState *foc,
                        const MotorConfig *cfg,
                        const BoardSpec *board,
                        const FastCommandSnap *cmd,
@@ -179,7 +227,7 @@ void DriveFoc_StepFast(FocKernelState *foc,
     float vbus_v = foc->vbus_filtered_v > 1.0f ? foc->vbus_filtered_v : elec->vbus_v;
     float v_lin_v = vbus_v * 0.5773502692f * 0.96f; /* SVPWM 线性圆极限留 4% 余量 */
 #if CFG_ENABLE_FIELD_WEAKENING
-    float mod_ratio = MathFast_Clamp(cfg->tuning.overmod_max_ratio, 0.80f, 1.08f);
+    float mod_ratio = MathFast_ClampFast(cfg->tuning.overmod_max_ratio, 0.80f, 1.08f);
     float v_max_v = vbus_v * 0.5773502692f * mod_ratio;
 #else
     float v_max_v = v_lin_v;
@@ -195,9 +243,9 @@ void DriveFoc_StepFast(FocKernelState *foc,
     }
     else if (cmd->primitive == DRIVE_PRIM_CURRENT_DQ)
     {
-        float i_lim_a = MathFast_Clamp(cmd->current_limit_a, 0.0f, board->abs_max_phase_current_a);
-        float id_ref_a = MathFast_Clamp(cmd->d_ref, -i_lim_a, i_lim_a);
-        float iq_ref_a = MathFast_Clamp(cmd->q_ref, -i_lim_a, i_lim_a);
+        float i_lim_a = MathFast_ClampFast(cmd->current_limit_a, 0.0f, board->abs_max_phase_current_a);
+        float id_ref_a = MathFast_ClampFast(cmd->d_ref, -i_lim_a, i_lim_a);
+        float iq_ref_a = MathFast_ClampFast(cmd->q_ref, -i_lim_a, i_lim_a);
 
         if (!cmd->override_elec_angle)
         {
@@ -211,7 +259,7 @@ void DriveFoc_StepFast(FocKernelState *foc,
                 float iq_sq = iq_ref_a * iq_ref_a;
                 id_mtpa_a = (2.0f * dl * iq_sq) / (psi + sqrtf(psi * psi + 4.0f * dl * dl * iq_sq));
             }
-            id_ref_a = MathFast_Clamp(cmd->d_ref + id_mtpa_a + foc->fw_id_ref_a, -i_lim_a, i_lim_a);
+            id_ref_a = MathFast_ClampFast(cmd->d_ref + id_mtpa_a + foc->fw_id_ref_a, -i_lim_a, i_lim_a);
 #endif
             /* 无硬件泄放电阻时的软件主动母线泵升钳位（50 us 瞬时响应）：
              * Vbus 越过 (V_OVP - 3.5 V) 后两级介入：① 注入 +Id 定子铜耗泄放动能；② 削减再生 Iq */
@@ -220,7 +268,7 @@ void DriveFoc_StepFast(FocKernelState *foc,
             if (!board->has_brake_resistor && v_regen_start > board->abs_min_bus_voltage_v &&
                 vbus_prot_v > v_regen_start)
             {
-                float alpha = MathFast_Clamp((vbus_prot_v - v_regen_start) * 0.4f, 0.0f, 1.0f);
+                float alpha = MathFast_ClampFast((vbus_prot_v - v_regen_start) * 0.4f, 0.0f, 1.0f);
                 bool regen = (iq_ref_a * elec_vel_rad_s * cfg->electrical.flux_wb) < 0.0f;
                 if (regen || alpha > 0.30f)
                 {
@@ -235,7 +283,7 @@ void DriveFoc_StepFast(FocKernelState *foc,
             if (fabsf(id_ref_a) > 1e-3f)
             {
                 float iq_lim_a = sqrtf(fmaxf(i_lim_a * i_lim_a - id_ref_a * id_ref_a, 0.0f));
-                iq_ref_a = MathFast_Clamp(iq_ref_a, -iq_lim_a, iq_lim_a);
+                iq_ref_a = MathFast_ClampFast(iq_ref_a, -iq_lim_a, iq_lim_a);
             }
         }
 
@@ -252,32 +300,45 @@ void DriveFoc_StepFast(FocKernelState *foc,
         float raw_vd_v = cfg->tuning.id_kp * err_d_a + int_d_cand_v + ff_d_v;
         float raw_vq_v = cfg->tuning.iq_kp * err_q_a + int_q_cand_v + ff_q_v;
 
-        /* 电压圆限幅 + 无分支 Back-Calculation 防饱和（杜绝高反电势积分锁死） */
-        float v_norm_v = sqrtf(raw_vd_v * raw_vd_v + raw_vq_v * raw_vq_v);
-        float scale = (v_norm_v > v_max_v && v_norm_v > 1e-6f) ? (v_max_v / v_norm_v) : 1.0f;
-        vd_v = raw_vd_v * scale;
-        vq_v = raw_vq_v * scale;
+        /* 电压圆限幅 + 无分支 Back-Calculation 防饱和（未饱和且未触发弱磁时零 sqrtf/VDIV 开销） */
+        float v_sq = raw_vd_v * raw_vd_v + raw_vq_v * raw_vq_v;
+        float v_norm_v = 0.0f;
+        bool v_norm_ready = false;
+        if (v_sq > v_max_v * v_max_v && v_sq > 1e-12f)
+        {
+            v_norm_v = sqrtf(v_sq);
+            v_norm_ready = true;
+            float scale = v_max_v / v_norm_v;
+            vd_v = raw_vd_v * scale;
+            vq_v = raw_vq_v * scale;
+        }
+        else
+        {
+            vd_v = raw_vd_v;
+            vq_v = raw_vq_v;
+        }
         foc->id_integral_v =
-            MathFast_Clamp(int_d_cand_v + 0.5f * (vd_v - raw_vd_v), -v_max_v, v_max_v);
+            MathFast_ClampFast(int_d_cand_v + 0.5f * (vd_v - raw_vd_v), -v_max_v, v_max_v);
         foc->iq_integral_v =
-            MathFast_Clamp(int_q_cand_v + 0.5f * (vq_v - raw_vq_v), -v_max_v, v_max_v);
+            MathFast_ClampFast(int_q_cand_v + 0.5f * (vq_v - raw_vq_v), -v_max_v, v_max_v);
 
 #if CFG_ENABLE_FIELD_WEAKENING
-        /* 电压圆外环弱磁：受物理最优弱磁电流 id_opt(we)=we^2*Ld*psi/(Rs^2+we^2*Ld^2) 包络约束，
-         * 在低阻高速电机上可全额弱磁拓速，在高阻云台电机上杜绝铜损正反馈锁死且降速自动归零。 */
+        /* 电压圆外环弱磁：未接近线性圆上限且当前未弱磁时短路跳过 sqrtf 与冷弱磁函数。 */
         if (!cmd->override_elec_angle && cfg->tuning.fw_max_id_a > 0.01f)
         {
-            float abs_we = fabsf(elec_vel_rad_s);
-            float we_ld = abs_we * cfg->electrical.ld_h;
-            float rs = cfg->electrical.rs_ohm;
-            float denom = rs * rs + we_ld * we_ld;
-            float id_opt_max =
-                (denom > 1e-6f) ? ((we_ld * abs_we * cfg->electrical.flux_wb) / denom) : 0.0f;
-            float fw_lim = fminf(fminf(cfg->tuning.fw_max_id_a, i_lim_a * 0.85f), id_opt_max);
-            float v_err = v_norm_v - 0.94f * v_lin_v;
-            float fw_rate = 40.0f / fmaxf(cfg->tuning.id_kp, 0.2f);
-            foc->fw_id_ref_a =
-                MathFast_Clamp(foc->fw_id_ref_a - fw_rate * v_err * dt_s, -fw_lim, 0.0f);
+            float v_fw_thr = 0.94f * v_lin_v;
+            if (foc->fw_id_ref_a < -1e-4f || v_sq > v_fw_thr * v_fw_thr)
+            {
+                if (!v_norm_ready)
+                {
+                    v_norm_v = sqrtf(v_sq);
+                }
+                step_field_weakening(foc, cfg, elec_vel_rad_s, i_lim_a, v_norm_v, v_fw_thr, dt_s);
+            }
+            else
+            {
+                foc->fw_id_ref_a = 0.0f;
+            }
         }
         else
         {
@@ -328,17 +389,18 @@ void DriveFoc_StepFast(FocKernelState *foc,
                  out->duty);
 
 #if CFG_ENABLE_DEADTIME_COMP
-    /* 逆变器死区非线性电压补偿：按电流光滑符号补回下管续流造成的占空比损失 */
+    /* 逆变器死区非线性电压补偿：±0.25 A 分段线性光滑限幅（0 次 VDIV，替代三相除法） */
     if (cmd->primitive == DRIVE_PRIM_CURRENT_DQ && cfg->tuning.deadtime_comp_gain > 0.0f &&
         board->deadtime_ns > 0U && dt_s > 1e-6f)
     {
-        float dt_duty = ((float)board->deadtime_ns * 1e-9f / dt_s) * cfg->tuning.deadtime_comp_gain;
+        float inv_dt_s = (dt_s == 5e-5f) ? 20000.0f : (1.0f / dt_s);
+        float dt_duty = ((float)board->deadtime_ns * 1e-9f * inv_dt_s) * cfg->tuning.deadtime_comp_gain;
         const float i_abc[3] = {elec->ia_a, elec->ib_a, elec->ic_a};
         for (unsigned k = 0U; k < 3U; ++k)
         {
-            float sgn = i_abc[k] / (fabsf(i_abc[k]) + 0.15f);
+            float sgn = MathFast_ClampFast(i_abc[k] * 4.0f, -1.0f, 1.0f);
             out->duty[k] =
-                MathFast_Clamp(out->duty[k] + dt_duty * sgn, board->min_duty, board->max_duty);
+                MathFast_ClampFast(out->duty[k] + dt_duty * sgn, board->min_duty, board->max_duty);
         }
     }
 #endif
@@ -346,25 +408,7 @@ void DriveFoc_StepFast(FocKernelState *foc,
     /* 单相/两相选通测阻模式：未选通相保持 0.5 中点占位，选通两相加对称压差 */
     if (cmd->primitive == DRIVE_PRIM_OPEN_VOLTAGE && out->phase_mask_abc != 0x7U)
     {
-        float half_norm = MathFast_Clamp(vd_v / (vbus_v > 1.0f ? vbus_v : 24.0f), -0.45f, 0.45f);
-        out->duty[0] = 0.5f;
-        out->duty[1] = 0.5f;
-        out->duty[2] = 0.5f;
-        if (out->phase_mask_abc == 0x3U) /* A-B */
-        {
-            out->duty[0] = 0.5f + 0.5f * half_norm;
-            out->duty[1] = 0.5f - 0.5f * half_norm;
-        }
-        else if (out->phase_mask_abc == 0x6U) /* B-C */
-        {
-            out->duty[1] = 0.5f + 0.5f * half_norm;
-            out->duty[2] = 0.5f - 0.5f * half_norm;
-        }
-        else if (out->phase_mask_abc == 0x5U) /* C-A */
-        {
-            out->duty[2] = 0.5f + 0.5f * half_norm;
-            out->duty[0] = 0.5f - 0.5f * half_norm;
-        }
+        apply_two_phase_duty(vd_v, vbus_v, out->phase_mask_abc, out->duty);
     }
 
     out->vd_v = vd_v;

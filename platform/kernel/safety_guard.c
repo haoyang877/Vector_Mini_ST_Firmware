@@ -7,7 +7,7 @@
 #include <string.h>
 
 #if defined(__clang__)
-#define SAFETY_COLD __attribute__((minsize))
+#define SAFETY_COLD __attribute__((noinline, minsize))
 #else
 #define SAFETY_COLD
 #endif
@@ -27,7 +27,7 @@ SAFETY_COLD void Safety_Init(SafetyGuard *guard, const SafetyLimits *limits)
     guard->limits = *limits;
 }
 
-uint32_t Safety_EvalFast(SafetyGuard *guard,
+PLAT_FAST_FUNC uint32_t Safety_EvalFast(SafetyGuard *guard,
                          float ia_a,
                          float ib_a,
                          float ic_a,
@@ -45,7 +45,7 @@ uint32_t Safety_EvalFast(SafetyGuard *guard,
         tripped |= FAULT_BIT_HW_OVERCURRENT;
     }
 
-    if (!sample_valid || !isfinite(vbus_v) || !isfinite(ia_a) || !isfinite(ib_a) || !isfinite(ic_a))
+    if (!sample_valid || !isfinite(vbus_v) || !isfinite(ia_a + ib_a + ic_a))
     {
         tripped |= FAULT_BIT_SW_OVERCURRENT;
     }

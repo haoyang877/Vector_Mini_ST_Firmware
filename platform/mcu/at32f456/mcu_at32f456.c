@@ -44,10 +44,13 @@ static const uint8_t s_can_dlc_len[16] = {
 
 static volatile uint32_t s_time_ms = 0U;
 static volatile uint16_t s_motor_ntc_raw = 0U;
+static float s_pwm_period_f = (float)(AT32_CORE_HZ / (2U * 20000U));
 
 /* SPI2 + DMA2 重叠传输半字缓冲区（MSB 优先 16-bit 帧） */
 static volatile uint16_t s_spi_tx_hw[AT32_SPI_MAX_WORDS];
 static volatile uint16_t s_spi_rx_hw[AT32_SPI_MAX_WORDS];
+static const uint8_t *s_spi_cached_tx = NULL;
+static uint8_t s_spi_cached_len = 0U;
 static uint32_t s_spi_start_cycles = 0U;
 static uint8_t s_spi_active_words = 0U;
 
@@ -133,6 +136,7 @@ static AT32_COLD void pwm_init(uint32_t freq_hz, uint16_t deadtime_ns)
     gpio_init(GPIOB, &pins);
 
     uint32_t period = AT32_CORE_HZ / (2U * freq_hz);
+    s_pwm_period_f = (float)period;
     tmr_base_init(TMR1, period, 0U);
     tmr_cnt_dir_set(TMR1, TMR_COUNT_TWO_WAY_2);
     tmr_clock_source_div_set(TMR1, TMR_CLOCK_DIV1);
@@ -506,7 +510,7 @@ uint32_t Mcu_TimeMs(void)
     return s_time_ms;
 }
 
-uint32_t Mcu_CyclesNow(void)
+PLAT_FAST_FUNC uint32_t Mcu_CyclesNow(void)
 {
     return DWT->CYCCNT;
 }
@@ -516,19 +520,19 @@ uint32_t Mcu_CyclesPerUs(void)
     return AT32_CORE_HZ / 1000000U;
 }
 
-uint32_t Mcu_CriticalEnter(void)
+PLAT_FAST_FUNC uint32_t Mcu_CriticalEnter(void)
 {
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     return mask;
 }
 
-void Mcu_CriticalExit(uint32_t saved_mask)
+PLAT_FAST_FUNC void Mcu_CriticalExit(uint32_t saved_mask)
 {
     __set_PRIMASK(saved_mask);
 }
 
-void Mcu_MemoryBarrier(void)
+PLAT_FAST_FUNC void Mcu_MemoryBarrier(void)
 {
     __DMB();
 }
@@ -538,7 +542,7 @@ void Mcu_WatchdogKick(void)
     WDT->cmd = 0xAAAAU;
 }
 
-void Mcu_TriggerOuterIrq(uint8_t axis)
+PLAT_FAST_FUNC void Mcu_TriggerOuterIrq(uint8_t axis)
 {
     (void)axis;
     SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
@@ -593,6 +597,7 @@ AT32_COLD PlatformStatus Mcu_PwmConfigure(uint8_t axis, uint32_t freq_hz, uint16
     }
     Mcu_PwmDisable(0U);
     uint32_t period = AT32_CORE_HZ / (2U * freq_hz);
+    s_pwm_period_f = (float)period;
     TMR1->pr = period;
     TMR1->c1dt = (AT32_CORE_HZ * 9U) / (20U * freq_hz);
     TMR1->c2dt = period / 2U;
@@ -608,30 +613,30 @@ AT32_COLD PlatformStatus Mcu_PwmConfigure(uint8_t axis, uint32_t freq_hz, uint16
     return PLAT_OK;
 }
 
-void Mcu_PwmSetDuty(uint8_t axis, float duty_a, float duty_b, float duty_c)
+PLAT_FAST_FUNC void Mcu_PwmSetDuty(uint8_t axis, float duty_a, float duty_b, float duty_c)
 {
     (void)axis;
-    float period = (float)TMR1->pr;
+    float period = s_pwm_period_f;
     TMR1->c2dt = (uint16_t)(duty_a * period);
     TMR1->c3dt = (uint16_t)(duty_b * period);
     TMR1->c4dt = (uint16_t)(duty_c * period);
 }
 
-void Mcu_PwmEnable(uint8_t axis)
+PLAT_FAST_FUNC void Mcu_PwmEnable(uint8_t axis)
 {
     (void)axis;
     TMR1->cctrl |= AT32_PWM_ALL_PHASE_MASK;
     TMR1->brk |= AT32_PWM_MOE_MASK;
 }
 
-void Mcu_PwmDisable(uint8_t axis)
+PLAT_FAST_FUNC void Mcu_PwmDisable(uint8_t axis)
 {
     (void)axis;
     TMR1->brk &= ~AT32_PWM_MOE_MASK;
     TMR1->cctrl &= ~AT32_PWM_ALL_PHASE_MASK;
 }
 
-void Mcu_PwmBrakeLowside(uint8_t axis)
+AT32_COLD void Mcu_PwmBrakeLowside(uint8_t axis)
 {
     (void)axis;
     TMR1->c2dt = 0U;
@@ -641,7 +646,7 @@ void Mcu_PwmBrakeLowside(uint8_t axis)
     TMR1->brk |= AT32_PWM_MOE_MASK;
 }
 
-void Mcu_PwmSelectPhases(uint8_t axis, uint8_t phase_mask_abc)
+AT32_COLD void Mcu_PwmSelectPhases(uint8_t axis, uint8_t phase_mask_abc)
 {
     (void)axis;
     uint32_t ch = ((phase_mask_abc & 1U) != 0U ? AT32_PWM_PHASE_A_MASK : 0U) |
@@ -658,13 +663,13 @@ void Mcu_PwmSelectPhases(uint8_t axis, uint8_t phase_mask_abc)
     }
 }
 
-bool Mcu_PwmIsDisabled(uint8_t axis)
+PLAT_FAST_FUNC bool Mcu_PwmIsDisabled(uint8_t axis)
 {
     (void)axis;
     return (TMR1->cctrl & AT32_PWM_ALL_PHASE_MASK) == 0U || (TMR1->brk & AT32_PWM_MOE_MASK) == 0U;
 }
 
-bool Mcu_PwmHwFaultActive(uint8_t axis)
+PLAT_FAST_FUNC bool Mcu_PwmHwFaultActive(uint8_t axis)
 {
     (void)axis;
     return (TMR1->ists & TMR_BRK_FLAG) != 0U;
@@ -684,7 +689,7 @@ void Mcu_BrakeResistorSetDuty(uint8_t axis, float duty)
 
 /* ─────────────────────────── ADC 原始码采样 ─────────────────────────── */
 
-void Mcu_AdcReadFast(uint8_t axis, uint16_t raw_out[MCU_ADC_CH_COUNT])
+PLAT_FAST_FUNC void Mcu_AdcReadFast(uint8_t axis, uint16_t raw_out[MCU_ADC_CH_COUNT])
 {
     (void)axis;
     raw_out[MCU_ADC_IA] = (uint16_t)ADC1->pdt1;
@@ -710,27 +715,32 @@ uint16_t Mcu_AdcReadSlow(uint8_t axis, McuAdcChannel channel)
 
 /* ─────────────────────────── SPI2 + DMA2 重叠编码器采样 ─────────────────────────── */
 
-static void spi_cs_delay(void)
+static inline void spi_cs_delay(void)
 {
-    for (unsigned i = 0U; i < 16U; ++i)
-    {
-        __NOP();
-    }
+    __NOP();
+    __NOP();
+    __NOP();
+    __NOP();
 }
 
-void Mcu_SpiBeginXfer(uint8_t bus, const uint8_t *tx, uint8_t len)
+PLAT_FAST_FUNC void Mcu_SpiBeginXfer(uint8_t bus, const uint8_t *tx, uint8_t len)
 {
     if (bus != 0U || tx == NULL || len == 0U || len > (AT32_SPI_MAX_WORDS * 2U))
     {
         s_spi_active_words = 0U;
         return;
     }
-    uint8_t words = (uint8_t)((len + 1U) / 2U);
-    for (uint8_t i = 0U; i < words; ++i)
+    uint8_t words = (uint8_t)((len + 1U) >> 1U);
+    if (tx != s_spi_cached_tx || len != s_spi_cached_len)
     {
-        uint8_t hi = tx[i * 2U];
-        uint8_t lo = (uint8_t)((i * 2U + 1U) < len ? tx[i * 2U + 1U] : 0U);
-        s_spi_tx_hw[i] = (uint16_t)(((uint16_t)hi << 8U) | (uint16_t)lo);
+        for (uint8_t i = 0U; i < words; ++i)
+        {
+            uint8_t hi = tx[i * 2U];
+            uint8_t lo = (uint8_t)((i * 2U + 1U) < len ? tx[i * 2U + 1U] : 0U);
+            s_spi_tx_hw[i] = (uint16_t)(((uint16_t)hi << 8U) | (uint16_t)lo);
+        }
+        s_spi_cached_tx = tx;
+        s_spi_cached_len = len;
     }
     s_spi_active_words = words;
 
@@ -742,12 +752,22 @@ void Mcu_SpiBeginXfer(uint8_t bus, const uint8_t *tx, uint8_t len)
     __DMB();
     s_spi_start_cycles = DWT->CYCCNT;
     DMA2_CHANNEL1->ctrl |= 1U;
-    SPI2->ctrl2 |= 1U;
     DMA2_CHANNEL2->ctrl |= 1U;
-    SPI2->ctrl2 |= 2U;
+    SPI2->ctrl2 |= 3U;
 }
 
-bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
+static AT32_COLD void spi_recover_timeout(void)
+{
+    spi_enable(SPI2, FALSE);
+    (void)SPI2->dt;
+    (void)SPI2->sts;
+    spi_cs_delay();
+    GPIOB->scr = GPIO_PINS_12;
+    spi_enable(SPI2, TRUE);
+    s_spi_active_words = 0U;
+}
+
+PLAT_FAST_FUNC bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
 {
     if (bus != 0U || rx == NULL || s_spi_active_words == 0U)
     {
@@ -769,30 +789,38 @@ bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
     DMA2_CHANNEL1->ctrl &= ~1U;
     if (timed_out)
     {
-        spi_enable(SPI2, FALSE);
-        (void)SPI2->dt;
-        (void)SPI2->sts;
+        spi_recover_timeout();
+        return false;
     }
     spi_cs_delay();
     GPIOB->scr = GPIO_PINS_12;
-    if (timed_out)
-    {
-        spi_enable(SPI2, TRUE);
-        s_spi_active_words = 0U;
-        return false;
-    }
 
     __DMB();
-    for (uint8_t i = 0U; i < s_spi_active_words; ++i)
+    if (s_spi_active_words == 3U && len == 6U)
     {
-        uint16_t hw = s_spi_rx_hw[i];
-        if ((i * 2U) < len)
+        uint16_t w0 = s_spi_rx_hw[0];
+        uint16_t w1 = s_spi_rx_hw[1];
+        uint16_t w2 = s_spi_rx_hw[2];
+        rx[0] = (uint8_t)(w0 >> 8U);
+        rx[1] = (uint8_t)(w0 & 0xFFU);
+        rx[2] = (uint8_t)(w1 >> 8U);
+        rx[3] = (uint8_t)(w1 & 0xFFU);
+        rx[4] = (uint8_t)(w2 >> 8U);
+        rx[5] = (uint8_t)(w2 & 0xFFU);
+    }
+    else
+    {
+        for (uint8_t i = 0U; i < s_spi_active_words; ++i)
         {
-            rx[i * 2U] = (uint8_t)(hw >> 8U);
-        }
-        if ((i * 2U + 1U) < len)
-        {
-            rx[i * 2U + 1U] = (uint8_t)(hw & 0xFFU);
+            uint16_t hw = s_spi_rx_hw[i];
+            if ((i * 2U) < len)
+            {
+                rx[i * 2U] = (uint8_t)(hw >> 8U);
+            }
+            if ((i * 2U + 1U) < len)
+            {
+                rx[i * 2U + 1U] = (uint8_t)(hw & 0xFFU);
+            }
         }
     }
     s_spi_active_words = 0U;
@@ -1103,36 +1131,36 @@ void Mcu_StatusLedSet(uint8_t pattern_code)
     GPIOC->scr = (on << 16U) | ((uint32_t)(GPIO_PINS_13 | GPIO_PINS_14) & ~on);
 }
 
-bool McuAt32_AdcCompleteFast(void)
+PLAT_FAST_FUNC bool McuAt32_AdcCompleteFast(void)
 {
-    if (!adc_flag_get(ADC1, ADC_PCCE_FLAG))
+    if ((ADC1->sts & ADC_PCCE_FLAG) == 0U)
     {
         return false;
     }
-    if (!adc_flag_get(ADC2, ADC_PCCE_FLAG))
+    if ((ADC2->sts & ADC_PCCE_FLAG) == 0U)
     {
-        adc_flag_clear(ADC1, ADC_PCCE_FLAG);
+        ADC1->sts = ~ADC_PCCE_FLAG;
         return false;
     }
-    adc_flag_clear(ADC1, ADC_PCCE_FLAG);
-    adc_flag_clear(ADC2, ADC_PCCE_FLAG);
+    ADC1->sts = ~ADC_PCCE_FLAG;
+    ADC2->sts = ~ADC_PCCE_FLAG;
     return true;
 }
 
-void McuAt32_OnTmr6Irq(void)
+PLAT_FAST_FUNC void McuAt32_OnTmr6Irq(void)
 {
-    if (tmr_flag_get(TMR6, TMR_OVF_FLAG) != RESET)
+    if ((TMR6->ists & TMR_OVF_FLAG) != 0U)
     {
-        tmr_flag_clear(TMR6, TMR_OVF_FLAG);
-        if (adc_flag_get(ADC2, ADC_OCCE_FLAG) != RESET)
+        TMR6->ists = ~TMR_OVF_FLAG;
+        if ((ADC2->sts & ADC_OCCE_FLAG) != 0U)
         {
             s_motor_ntc_raw = (uint16_t)ADC2->odt;
-            adc_flag_clear(ADC2, ADC_OCCE_FLAG | ADC_OCCO_FLAG);
+            ADC2->sts = ~(ADC_OCCE_FLAG | ADC_OCCO_FLAG);
         }
     }
 }
 
-void McuAt32_OnSysTick(void)
+PLAT_FAST_FUNC void McuAt32_OnSysTick(void)
 {
     ++s_time_ms;
 }

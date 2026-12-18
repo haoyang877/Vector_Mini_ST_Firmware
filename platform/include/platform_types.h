@@ -15,6 +15,13 @@
 #define PLAT_Q15_TO_RAD (PLAT_TWO_PI / 65536.0f)
 #define PLAT_RAD_TO_Q15 (65536.0f / PLAT_TWO_PI)
 
+/* 20 kHz 快环热代码段标注（兼容 LTO 跨文件内联与 Keil 常规构建，由链接脚本放入 ER_FAST / ER_CCM） */
+#if defined(__clang__) && defined(__arm__)
+#define PLAT_FAST_FUNC __attribute__((section(".fast_code")))
+#else
+#define PLAT_FAST_FUNC
+#endif
+
 /* 统一返回状态码（跨 HAL / 功率板 / 参数 / 运行时 / 协议共享） */
 typedef enum
 {

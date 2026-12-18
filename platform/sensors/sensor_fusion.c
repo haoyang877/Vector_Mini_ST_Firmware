@@ -58,16 +58,16 @@ static const SpiAbsChipProfile s_tle5012_spi_profile = {
     .sample_latency_s = 4.5e-6f,
 };
 
-static uint8_t mt6835_crc8_frame(uint32_t frame)
+static inline uint8_t mt6835_crc8_frame(uint32_t frame)
 {
     static const uint8_t s_crc_nibble[16] = {
         0U, 7U, 14U, 9U, 28U, 27U, 18U, 21U, 56U, 63U, 54U, 49U, 36U, 35U, 42U, 45U};
-    uint8_t crc = 0U;
-    for (int shift = 28; shift >= 8; shift -= 4)
-    {
-        crc =
-            (uint8_t)((crc << 4U) ^ s_crc_nibble[(crc >> 4U) ^ ((frame >> (unsigned)shift) & 15U)]);
-    }
+    uint8_t crc = s_crc_nibble[(frame >> 28U) & 15U];
+    crc = (uint8_t)((crc << 4U) ^ s_crc_nibble[(crc >> 4U) ^ ((frame >> 24U) & 15U)]);
+    crc = (uint8_t)((crc << 4U) ^ s_crc_nibble[(crc >> 4U) ^ ((frame >> 20U) & 15U)]);
+    crc = (uint8_t)((crc << 4U) ^ s_crc_nibble[(crc >> 4U) ^ ((frame >> 16U) & 15U)]);
+    crc = (uint8_t)((crc << 4U) ^ s_crc_nibble[(crc >> 4U) ^ ((frame >> 12U) & 15U)]);
+    crc = (uint8_t)((crc << 4U) ^ s_crc_nibble[(crc >> 4U) ^ ((frame >> 8U) & 15U)]);
     return crc;
 }
 
@@ -246,7 +246,7 @@ uint16_t SensorFusion_LinearizeQ15(const SensorCalibView *calib, uint16_t direct
     return (uint16_t)((int32_t)directed_q15 - corr);
 }
 
-float SensorFusion_EvalCoggingCurrentA(const SensorCalibView *calib,
+PLAT_FAST_FUNC float SensorFusion_EvalCoggingCurrentA(const SensorCalibView *calib,
                                        uint16_t rotor_mech_q15,
                                        float comp_gain)
 {
@@ -298,7 +298,10 @@ SENSOR_COLD void SensorFusion_Init(SensorFusionContext *ctx,
     }
 }
 
-void SensorFusion_BeginFast(SensorFusionContext *ctx, uint8_t axis, bool prefetched)
+#if defined(__clang__)
+__attribute__((noinline))
+#endif
+PLAT_FAST_FUNC void SensorFusion_BeginFast(SensorFusionContext *ctx, uint8_t axis, bool prefetched)
 {
 #if CFG_ENABLE_SENSOR_SPI_ABS
     if (ctx->mode != FUSION_MODE_SENSORLESS && ctx->rotor_kind == SENSOR_KIND_SPI_ABS &&
@@ -315,7 +318,10 @@ void SensorFusion_BeginFast(SensorFusionContext *ctx, uint8_t axis, bool prefetc
 #endif
 }
 
-void SensorFusion_StepFast(SensorFusionContext *ctx,
+#if defined(__clang__)
+__attribute__((noinline))
+#endif
+PLAT_FAST_FUNC void SensorFusion_StepFast(SensorFusionContext *ctx,
                            uint8_t axis,
                            float dt_s,
                            const uint16_t raw_adc[],
@@ -501,7 +507,7 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
         }
     }
 
-    float inv_pp = ctx->inv_pole_pairs > 0.0f ? ctx->inv_pole_pairs : (1.0f / (float)ctx->pole_pairs);
+    float inv_pp = ctx->inv_pole_pairs;
 
     /* 主传感连续追踪、XIP LUT 线性化与二阶 PLL 测速 */
     if (ctx->mode != FUSION_MODE_SENSORLESS && rotor_raw.valid &&
@@ -603,9 +609,7 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
     }
 
     /* 统一映射到关节空间（直驱 gear_ratio==1 与减速关节走完全相同的公式，零 20 kHz 浮点除法） */
-    float dir_inv_g =
-        (float)ctx->calib.output_direction *
-        (ctx->inv_gear_ratio > 0.0f ? ctx->inv_gear_ratio : (1.0f / ctx->gear_ratio));
+    float dir_inv_g = (float)ctx->calib.output_direction * ctx->inv_gear_ratio;
     if (ctx->multiturn_locked && out_fb->active_source != SENSOR_KIND_FLUX_OBSERVER &&
         ctx->rotor_kind != SENSOR_KIND_HALL_SWITCH)
     {
@@ -636,7 +640,7 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
     out_fb->health_flags = health;
 }
 
-SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
+SENSOR_COLD SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
                             uint8_t axis,
                             float dt_s,
                             AxisFeedback *inout_fb)

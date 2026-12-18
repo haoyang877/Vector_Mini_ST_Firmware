@@ -73,7 +73,7 @@ void Board_ClearGateDriverFault(uint8_t axis)
 }
 
 #if defined(__clang__)
-#define BOARD_COLD __attribute__((minsize))
+#define BOARD_COLD __attribute__((noinline, minsize))
 #else
 #define BOARD_COLD
 #endif
@@ -122,7 +122,7 @@ Board_AccumulateOffsets(uint8_t axis, const uint16_t raw_adc[], BoardOffsetState
 
 #define MINI_G431_A_PER_LSB (3.3f / (4095.0f * 0.006f * 10.0f))
 
-void Board_ConvertElectrical(uint8_t axis,
+PLAT_FAST_FUNC void Board_ConvertElectrical(uint8_t axis,
                              const uint16_t raw_adc[],
                              const float last_duty[3],
                              const BoardOffsetState *offsets,

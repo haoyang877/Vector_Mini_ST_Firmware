@@ -3,6 +3,11 @@
 
 #include "platform_types.h"
 
+static inline float MathFast_ClampFast(float value, float lower, float upper)
+{
+    return (value < lower) ? lower : ((value > upper) ? upper : value);
+}
+
 float MathFast_Clamp(float value, float lower, float upper);
 float MathFast_Wrap2Pi(float angle_rad);
 float MathFast_WrapPi(float angle_rad);

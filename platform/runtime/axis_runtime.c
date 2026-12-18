@@ -556,20 +556,29 @@ AXIS_COLD PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt
     return PLAT_OK;
 }
 
-void Axis_FastTick20kHz(AxisRuntime *axis)
+static AXIS_COLD void arm_spi_cold(AxisRuntime *axis)
+{
+    SensorFusion_BeginFast(&axis->fusion, axis->axis_index, false);
+}
+
+PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
 {
     uint32_t start_cycles = Mcu_CyclesNow();
 
     /* 上拍末尾已异步预触发 SPI+DMA 时直接零等待收割；仅首拍冷启动或停线恢复时同步触发一次 */
     if (!axis->fusion.spi_pipeline_armed)
     {
-        SensorFusion_BeginFast(&axis->fusion, axis->axis_index, false);
+        arm_spi_cold(axis);
     }
 
     uint16_t raw_adc[MCU_ADC_CH_COUNT];
     Mcu_AdcReadFast(axis->axis_index, raw_adc);
 
-    bool pwm_off = Mcu_PwmIsDisabled(axis->axis_index);
+    const FastCommandSnap *cmd_src = &axis->fast_cmd_buf[axis->fast_cmd_idx];
+    FastCommandSnap cmd = *cmd_src;
+    bool need_pre_pwm_chk =
+        (!axis->offsets.ready || axis->state == AXIS_STATE_OFF || cmd.clear_hw_fault);
+    bool pwm_off = need_pre_pwm_chk ? Mcu_PwmIsDisabled(axis->axis_index) : false;
     if (pwm_off)
     {
         if (!axis->offsets.ready)
@@ -586,7 +595,10 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     BoardElectricalSample elec;
     Board_ConvertElectrical(axis->axis_index, raw_adc, axis->foc.last_duty, &axis->offsets, &elec);
 
-    AxisFeedback fb;
+    /* 直接写入双缓冲后台槽，省去每拍 48 B AxisFeedback 栈拷贝 */
+    uint8_t next_s = axis->fast_status_idx ^ 1U;
+    FastStatusSnap *snap = &axis->fast_status_buf[next_s];
+    AxisFeedback *fb = &snap->feedback;
     SensorFusion_StepFast(&axis->fusion,
                           axis->axis_index,
                           axis->fast_dt_s,
@@ -594,12 +606,11 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
                           axis->foc.observer_valid,
                           axis->foc.observer_elec_rad,
                           axis->foc.observer_elec_vel_rad_s,
-                          &fb);
+                          fb);
     uint32_t sensor_elapsed = Mcu_CyclesNow() - start_cycles;
     axis->fast_sensor_cycles_last =
         (sensor_elapsed > 65535U) ? 65535U : (uint16_t)sensor_elapsed;
 
-    FastCommandSnap cmd = axis->fast_cmd_buf[axis->fast_cmd_idx];
     if (cmd.clear_hw_fault && pwm_off)
     {
         Mcu_PwmHwFaultClear(axis->axis_index);
@@ -610,13 +621,15 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     if (axis->state == AXIS_STATE_CALIBRATE && axis->commissioning.active_task != COMM_TASK_NONE &&
         axis->offsets.ready)
     {
-        comm_fault = step_commissioning_fast(axis, &elec, &fb, &cmd);
+        FastCommandSnap comm_cmd = cmd;
+        comm_fault = step_commissioning_fast(axis, &elec, fb, &comm_cmd);
+        cmd = comm_cmd;
     }
 #endif
 
     bool hw_bkin = Mcu_PwmHwFaultActive(axis->axis_index);
     bool need_rotor_sensor = (cmd.primitive == DRIVE_PRIM_CURRENT_DQ && !cmd.override_elec_angle);
-    bool sensor_ok = (fb.health_flags & SENSOR_HEALTH_ROTOR_ONLINE) != 0U;
+    bool sensor_ok = (fb->health_flags & SENSOR_HEALTH_ROTOR_ONLINE) != 0U;
     uint32_t fast_faults = Safety_EvalFast(&axis->safety,
                                            axis->offsets.ready ? elec.ia_a : 0.0f,
                                            axis->offsets.ready ? elec.ib_a : 0.0f,
@@ -631,24 +644,24 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
 
     float iq_cog_ff_a = 0.0f;
     if (axis->state == AXIS_STATE_RUN && cmd.primitive == DRIVE_PRIM_CURRENT_DQ &&
-        !cmd.override_elec_angle && fb.active_source != SENSOR_KIND_FLUX_OBSERVER &&
-        (fb.health_flags & SENSOR_HEALTH_ROTOR_ONLINE) != 0U)
+        !cmd.override_elec_angle && fb->active_source != SENSOR_KIND_FLUX_OBSERVER &&
+        (fb->health_flags & SENSOR_HEALTH_ROTOR_ONLINE) != 0U)
     {
         float cog_gain = axis->active_cfg.tuning.cogging_comp_gain;
         if (cog_gain > 0.0f)
         {
-            float abs_w = fabsf(fb.rotor_vel_rad_s);
+            float abs_w = fabsf(fb->rotor_vel_rad_s);
             /* 低中速全补偿，高速按电流环带宽自适应平滑渐出，避免高齿频相移叠加 */
             float taper = (abs_w <= axis->cog_taper_start_rad_s)
                               ? 1.0f
-                              : MathFast_Clamp(1.0f - (abs_w - axis->cog_taper_start_rad_s) *
-                                                          axis->cog_taper_inv_span,
-                                               0.0f,
-                                               1.0f);
+                              : MathFast_ClampFast(1.0f - (abs_w - axis->cog_taper_start_rad_s) *
+                                                              axis->cog_taper_inv_span,
+                                                   0.0f,
+                                                   1.0f);
             if (taper > 0.0f)
             {
-                int32_t lead_q15 = (int32_t)(fb.rotor_vel_rad_s * axis->cog_lead_q15_per_rad_s);
-                uint16_t cog_q15 = (uint16_t)((int32_t)fb.rotor_mech_q15 + lead_q15);
+                int32_t lead_q15 = (int32_t)(fb->rotor_vel_rad_s * axis->cog_lead_q15_per_rad_s);
+                uint16_t cog_q15 = (uint16_t)((int32_t)fb->rotor_mech_q15 + lead_q15);
                 iq_cog_ff_a =
                     SensorFusion_EvalCoggingCurrentA(&axis->fusion.calib, cog_q15, cog_gain * taper);
                 cmd.q_ref += iq_cog_ff_a;
@@ -676,15 +689,16 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
                       axis->board,
                       &cmd,
                       &elec,
-                      fb.elec_angle_q15,
-                      cmd.override_elec_angle ? 0.0f : fb.elec_vel_rad_s,
-                      cmd.override_elec_angle ? 0.0f : fb.sensor_latency_s,
+                      fb->elec_angle_q15,
+                      cmd.override_elec_angle ? 0.0f : fb->elec_vel_rad_s,
+                      cmd.override_elec_angle ? 0.0f : fb->sensor_latency_s,
                       axis->fast_dt_s,
                       &foc_out);
 
+    bool pwm_active_now = false;
     if (fast_faults != FAULT_BIT_NONE)
     {
-        latch_fast_fault(axis, fast_faults, &elec, &fb, &foc_out, hw_bkin);
+        latch_fast_fault(axis, fast_faults, &elec, fb, &foc_out, hw_bkin);
     }
     else if (foc_out.brake_lowside)
     {
@@ -701,6 +715,7 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
             Mcu_PwmEnable(axis->axis_index);
         }
         Mcu_PwmSetDuty(axis->axis_index, foc_out.duty[0], foc_out.duty[1], foc_out.duty[2]);
+        pwm_active_now = true;
     }
     else
     {
@@ -715,8 +730,6 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     /* 尾端异步预触发下一拍 SPI+DMA（此时距上拍拉高 CS 已 >5 us，远超 MT6835/TLE5012 t_CSH 要求） */
     SensorFusion_BeginFast(&axis->fusion, axis->axis_index, true);
 
-    uint8_t next_s = axis->fast_status_idx ^ 1U;
-    FastStatusSnap *snap = &axis->fast_status_buf[next_s];
     snap->seq = axis->fast_status_buf[axis->fast_status_idx].seq + 1U;
     snap->ia_a = elec.ia_a;
     snap->ib_a = elec.ib_a;
@@ -731,15 +744,14 @@ void Axis_FastTick20kHz(AxisRuntime *axis)
     snap->duty[0] = foc_out.duty[0];
     snap->duty[1] = foc_out.duty[1];
     snap->duty[2] = foc_out.duty[2];
-    snap->feedback = fb;
     snap->fast_fault_bits = fast_faults;
-    snap->pwm_actually_off = Mcu_PwmIsDisabled(axis->axis_index);
+    snap->pwm_actually_off = pwm_active_now ? false : Mcu_PwmIsDisabled(axis->axis_index);
     snap->offsets_ready = axis->offsets.ready;
     if (axis->scope_trig_mode != (uint8_t)SCOPE_TRIG_ON_FAULT &&
         (axis->scope_state == SCOPE_STATE_ARMED || axis->scope_state == SCOPE_STATE_CAPTURING))
     {
         float scope_iq_ref = (cmd.primitive == DRIVE_PRIM_CURRENT_DQ) ? cmd.q_ref : 0.0f;
-        step_scope_fast(axis, scope_iq_ref, foc_out.id_a, foc_out.iq_a, iq_cog_ff_a, &fb);
+        step_scope_fast(axis, scope_iq_ref, foc_out.id_a, foc_out.iq_a, iq_cog_ff_a, fb);
     }
 
     snap->isr_cycles = record_cycle_stat(Mcu_CyclesNow() - start_cycles,
@@ -2214,8 +2226,8 @@ AXIS_COLD uint16_t Axis_CyclicControl(AxisRuntime *axis,
             else
             {
                 float origin = axis->motion.otg_initialized ? axis->motion.otg_pos : tel.joint_pos_rad;
-                double scaled = (double)origin * 1.0e6;
-                if (!isfinite(origin) || scaled < -2147483648.0 || scaled > 2147483647.0)
+                float scaled = origin * 1.0e6f;
+                if (!isfinite(origin) || fabsf(origin) > 2147.4835f)
                 {
                     code = 11U; /* OUT_OF_RANGE */
                 }
@@ -2237,7 +2249,8 @@ AXIS_COLD uint16_t Axis_CyclicControl(AxisRuntime *axis,
                     }
                     else
                     {
-                        int32_t captured_urad = (int32_t)llround(scaled);
+                        int32_t captured_urad =
+                            (int32_t)(scaled >= 0.0f ? (scaled + 0.5f) : (scaled - 0.5f));
                         float keep_lpf = cs->out_vel_lpf_rad_s;
                         float out_dir = (tel.output_direction < 0) ? -1.0f : 1.0f;
                         float iq_now = isfinite(axis->last_iq_ref_a) ? axis->last_iq_ref_a : 0.0f;
@@ -2261,7 +2274,9 @@ AXIS_COLD uint16_t Axis_CyclicControl(AxisRuntime *axis,
                                 (float)gains->terminal_ki_unm_per_rad_s * 1.0e-6f * cs->iq_per_nm;
                             cs->integral_limit_a =
                                 (float)gains->terminal_limit_unm * 1.0e-6f * fabsf(cs->iq_per_nm);
-                            cs->captured_iq_ma = (int32_t)lroundf(iq_now * out_dir * 1000.0f);
+                            float iq_ma_f = iq_now * out_dir * 1000.0f;
+                            cs->captured_iq_ma =
+                                (int32_t)(iq_ma_f >= 0.0f ? (iq_ma_f + 0.5f) : (iq_ma_f - 0.5f));
                         }
                     }
                 }

@@ -123,6 +123,7 @@ def compile_c(
     strict_warnings: bool,
     force_include: str | None = None,
     opt_flag: str = "-Oz",
+    use_lto: bool = False,
 ) -> None:
     """使用 ARMClang (Cortex-M4F hard-float + MicroLIB) 编译单个 C 文件。"""
     cmd = [
@@ -140,6 +141,8 @@ def compile_c(
         "-D__MICROLIB",
         *defines,
     ]
+    if use_lto:
+        cmd.append("-flto")
     if strict_warnings:
         cmd.extend(["-Wall", "-Wextra", "-Werror"])
     else:
@@ -221,6 +224,7 @@ def build_target(
             str(ARMLINK),
             "--cpu=Cortex-M4.fp.sp",
             "--library_type=microlib",
+            "--lto",
             "--strict",
             "--scatter",
             str(scatter_file),
@@ -311,6 +315,7 @@ def build_all(out_root: pathlib.Path | None = None) -> dict[str, Any]:
     for rel in strict_sources:
         src = ROOT / rel
         obj = obj_dir / (src.stem + ".o")
+        is_hot = src.stem in HOT_O2_STEMS
         compile_c(
             src,
             obj,
@@ -318,7 +323,8 @@ def build_all(out_root: pathlib.Path | None = None) -> dict[str, Any]:
             common_defs,
             strict_warnings=True,
             force_include="generated_product_config.h",
-            opt_flag="-O2" if src.stem in HOT_O2_STEMS else "-Oz",
+            opt_flag="-O2" if is_hot else "-Oz",
+            use_lto=is_hot,
         )
         common_objs.append(obj)
 

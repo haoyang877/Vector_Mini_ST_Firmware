@@ -85,7 +85,13 @@ void Board_ClearGateDriverFault(uint8_t axis)
     (void)axis;
 }
 
-void Board_ResetOffsets(BoardOffsetState *offsets)
+#if defined(__clang__)
+#define BOARD_COLD __attribute__((noinline, minsize))
+#else
+#define BOARD_COLD
+#endif
+
+BOARD_COLD void Board_ResetOffsets(BoardOffsetState *offsets)
 {
     if (offsets == NULL)
     {
@@ -99,7 +105,8 @@ void Board_ResetOffsets(BoardOffsetState *offsets)
     offsets->ready = false;
 }
 
-bool Board_AccumulateOffsets(uint8_t axis, const uint16_t raw_adc[], BoardOffsetState *offsets)
+BOARD_COLD bool
+Board_AccumulateOffsets(uint8_t axis, const uint16_t raw_adc[], BoardOffsetState *offsets)
 {
     (void)axis;
     if (offsets == NULL || raw_adc == NULL || offsets->ready)
@@ -133,7 +140,7 @@ bool Board_AccumulateOffsets(uint8_t axis, const uint16_t raw_adc[], BoardOffset
 
 #define YG_V1_A_PER_LSB (3.3f / ((float)YG_V1_ADC_OS4_MAX * 0.004f * 20.0f))
 
-void Board_ConvertElectrical(uint8_t axis,
+PLAT_FAST_FUNC void Board_ConvertElectrical(uint8_t axis,
                              const uint16_t raw_adc[],
                              const float last_duty[3],
                              const BoardOffsetState *offsets,

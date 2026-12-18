@@ -67,7 +67,9 @@ AT32F456_CONFIG = ArmTargetConfig(
         "shared/checksum/crc32.c",
     ),
     product_sources=(
-        "platform/mcu/at32f456/mcu_at32f456.c",
+        "platform/mcu/at32f456/mcu_at32f456_power.c",
+        "platform/mcu/at32f456/mcu_at32f456_can.c",
+        "platform/mcu/at32f456/mcu_at32f456_flash.c",
         "products/common/drive_service_bind.c",
         "products/yg_robot_v1_at32/joint_presets.c",
         "products/yg_robot_v1_at32/main_at32f456.c",
@@ -83,7 +85,7 @@ AT32F456_CONFIG = ArmTargetConfig(
             "safety_guard",
             "board_yg_esc_v1",
             "math_fast",
-            "mcu_at32f456",
+            "mcu_at32f456_power",
         }
     ),
     hot_opt_flag="-O2",

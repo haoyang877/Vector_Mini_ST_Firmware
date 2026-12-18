@@ -5,7 +5,7 @@
 
 /*
  * [Compat / 历史兼容隔离接口] 5 号机现役 Route A 协议适配器 (Type 101~162)：
- * - 仅在产品勾选 legacy_host_compat=true 时编译 proto_yg_legacy.c；
+ * - 仅在产品勾选 legacy_host_compat=true 时编译 proto_yg_legacy.c 与 proto_yg_legacy_param_job.c；
  * - 未勾选时由本头文件提供零字节 static inline 空桩，核心 proto_yg_ext.c 零 #if 侵入。
  */
 

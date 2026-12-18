@@ -54,7 +54,9 @@ STM32G431_CONFIG = ArmTargetConfig(
         "shared/checksum/crc32.c",
     ),
     product_sources=(
-        "platform/mcu/stm32g431/mcu_stm32g431.c",
+        "platform/mcu/stm32g431/mcu_stm32g431_power.c",
+        "platform/mcu/stm32g431/mcu_stm32g431_can.c",
+        "platform/mcu/stm32g431/mcu_stm32g431_flash.c",
         "products/common/drive_service_bind.c",
         "products/vector_mini_g431/motor_presets.c",
         "products/vector_mini_g431/main_stm32g431.c",
@@ -70,7 +72,7 @@ STM32G431_CONFIG = ArmTargetConfig(
             "safety_guard",
             "sensor_fusion",
             "board_mini_g431_v1",
-            "mcu_stm32g431",
+            "mcu_stm32g431_power",
         }
     ),
     hot_opt_flag="-Os",

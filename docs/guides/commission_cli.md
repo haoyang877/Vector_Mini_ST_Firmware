@@ -10,7 +10,7 @@
 | [armclang_build.py](../../tools/armclang_build.py) | Keil AC6 公共交叉编译、链接、`.map/.htm` 解析与官方 Loader OTA 离线打包校验引擎 | 否 |
 | [build_at32f456.py](../../tools/build_at32f456.py) | 声明式 AT32F456 双目标构建入口（复用 `armclang_build.py`） | 否 |
 | [build_stm32g431.py](../../tools/build_stm32g431.py) | 声明式 STM32G431 双目标构建入口（复用 `armclang_build.py`） | 否 |
-| [verify.py](../../tools/verify.py) | 执行 9 项离线门禁（63 文件 5 层 DAG、24 头严苛警告、`.uvprojx`/契约同步、UBSan 仿真、声明式预算双 MCU 构建 + OTA、25 单测、Ruff、文档卫生） | 否 |
+| [verify.py](../../tools/verify.py) | 执行 9 项离线门禁（76 文件 5 层 DAG、24 头严苛警告、`.uvprojx`/契约同步、UBSan 仿真、声明式预算双 MCU 构建 + OTA、25 单测、Ruff、文档卫生） | 否 |
 | [release.py](../../tools/release.py) | 干净工作树发布流水线：自动核验 9/9 门禁、双 MCU `.bin`/OTA 包 SHA-256 及相对基线的体积/SRAM/栈深增量并输出 `release_manifest.json` | 否 |
 | [esc_sdk](../../tools/esc_sdk/__init__.py) | 公共 Python 上位机 SDK（拆分 `params` / `protocol` / `client` / `analysis` / `motion` / `mock_transport`，供 CLI 与 Servo Studio 共用） | 否（按注入总线而定） |
 | [commission_cli.py](../../tools/commission_cli.py) | 5D 产线一键巡检、参数管理、标定编排、齿槽闭环对比验收与 CAN-FD OTA 升级（复用 `esc_sdk`） | 仅显式传入 `--dll` 的实机子命令 |

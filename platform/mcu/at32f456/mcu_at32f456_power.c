@@ -1,46 +1,23 @@
-#include "at32f456_pins.h"
-#include "mcu_hal.h"
-
-#include "at32f456_can_timing.h"
-#include "at32f45x.h"
-#include "image_format.h"
-#include "image_mailbox.h"
+#include "mcu_at32f456_internal.h"
 
 #include <stddef.h>
 #include <string.h>
 
 /*
- * [维2] AT32F456CCU7 实机芯片原语驱动层：
- * - 零物理单位换算：仅输出/写入原始 ADC/SPI/PWM/CAN/Flash 码。
- * - 20 kHz 热路径全直写寄存器（TMR1 / ADC1 / ADC2 / SPI2+DMA2 / DWT），由链接脚本置入 ER_FAST SRAM。
- * - 冷路径（时钟/外设初始化、Flash 擦写、CAN 位时序、OTA 邮箱）标记 noinline 留在 Flash。
+ * [维2] AT32F456CCU7 核心实时外设驱动（时钟 / TIM1 PWM / ADC1-2 / SPI2+DMA2 / DWT）：
+ * - 零物理单位换算：仅输出/写入原始 ADC/SPI/PWM 寄存器码。
+ * - 20 kHz 热路径全直写寄存器并放入 ER_FAST SRAM；冷路径初始化标记 PLAT_COLD_FUNC 留在 Flash。
  */
 
 #define AT32_COLD PLAT_COLD_FUNC
-
 #define AT32_SPI_MAX_WORDS 3U
-#define AT32_CAN_RX_RING_SIZE 16U
-#define AT32_FLASH_WAIT_POLLS 1000000U
-#define AT32_FLASH_ERR_FLAGS (FLASH_PRGMERR_FLAG | FLASH_EPPERR_FLAG)
 
 extern const uint32_t __Vectors;
-
-static const McuFlashLayout s_flash_layout = {
-    .page_size_bytes = AT32_FLASH_SECTOR_BYTES,
-    .write_align_bytes = 4U,
-    .factory_page_addr = AT32_FLASH_FACTORY_ADDR,
-    .factory_page_bytes = AT32_FLASH_FACTORY_BYTES,
-    .user_page_a_addr = AT32_FLASH_USER_A_ADDR,
-    .user_page_b_addr = AT32_FLASH_USER_B_ADDR,
-    .user_page_bytes = AT32_FLASH_USER_BYTES,
-};
-
-static const uint8_t s_can_dlc_len[16] = {
-    0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 12U, 16U, 20U, 24U, 32U, 48U, 64U};
 
 static volatile uint32_t s_time_ms = 0U;
 static volatile uint16_t s_motor_ntc_raw = 0U;
 static float s_pwm_period_f = (float)(AT32_CORE_HZ / (2U * 20000U));
+static bool s_loader_present = false;
 
 /* SPI2 + DMA2 重叠传输半字缓冲区（MSB 优先 16-bit 帧） */
 static volatile uint16_t s_spi_tx_hw[AT32_SPI_MAX_WORDS];
@@ -49,14 +26,6 @@ static const uint8_t *s_spi_cached_tx = NULL;
 static uint8_t s_spi_cached_len = 0U;
 static uint32_t s_spi_start_cycles = 0U;
 static uint8_t s_spi_active_words = 0U;
-
-/* CAN1 接收无锁单生产/单消费环形队列（CAN1_RX_IRQ 写，主循环 Protocol_Poll 读） */
-static CanFrame s_can_rx_ring[AT32_CAN_RX_RING_SIZE];
-static volatile uint8_t s_can_rx_head = 0U;
-static volatile uint8_t s_can_rx_tail = 0U;
-static bool s_can_started = false;
-static bool s_flash_blocked = false;
-static bool s_loader_present = false;
 
 /* ─────────────────────────── 内部硬件初始化（冷路径） ─────────────────────────── */
 
@@ -290,7 +259,7 @@ static AT32_COLD void adc_init(void)
     NVIC_EnableIRQ(ADC1_2_IRQn);
 }
 
-static AT32_COLD void adc_start_triggers(void)
+AT32_COLD void McuAt32_AdcStartTriggers(void)
 {
     adc_flag_clear(ADC1, ADC_PCCE_FLAG | ADC_TCF_FLAG | ADC_OCCO_FLAG | ADC_OCCE_FLAG);
     adc_flag_clear(ADC2, ADC_PCCE_FLAG | ADC_TCF_FLAG | ADC_OCCO_FLAG | ADC_OCCE_FLAG);
@@ -303,7 +272,7 @@ static AT32_COLD void adc_start_triggers(void)
         ADC2, ADC_PREEMPT_TRIG_TMR1TRGOUT, ADC_PREEMPT_TRIG_EDGE_RISING);
 }
 
-static AT32_COLD void adc_stop_triggers(void)
+AT32_COLD void McuAt32_AdcStopTriggers(void)
 {
     adc_preempt_conversion_trigger_set(
         ADC1, ADC_PREEMPT_TRIG_TMR1TRGOUT, ADC_PREEMPT_TRIG_EDGE_NONE);
@@ -381,75 +350,12 @@ static AT32_COLD void spi_encoder_init(void)
     dmamux_init(DMA2MUX_CHANNEL2, DMAMUX_DMAREQ_ID_SPI2_TX);
 }
 
-static AT32_COLD void can_apply_profile(uint8_t profile)
-{
-    At32CanTiming bits = At32Can_BitTiming(profile);
-    can_bittime_type timing;
-    can_bittime_default_para_init(&timing);
-    timing.bittime_div = bits.divider;
-    timing.ac_bts1_size = bits.nominal_seg1;
-    timing.ac_bts2_size = bits.nominal_seg2;
-    timing.ac_rsaw_size = bits.nominal_seg2;
-    timing.fd_bts1_size = bits.data_seg1;
-    timing.fd_bts2_size = bits.data_seg2;
-    timing.fd_rsaw_size = bits.data_seg2;
-    timing.fd_ssp_offset = bits.ssp_offset;
-    can_bittime_set(CAN1, &timing);
-}
-
-static AT32_COLD void can_init(void)
-{
-    crm_periph_clock_enable(CRM_CAN1_PERIPH_CLOCK, TRUE);
-    crm_periph_clock_enable(CRM_GPIOB_PERIPH_CLOCK, TRUE);
-    crm_can_clock_select(CRM_CAN1, CRM_CAN_CLOCK_SOURCE_PCLK);
-    can_reset(CAN1);
-    can_software_reset(CAN1, TRUE);
-
-    gpio_init_type pins;
-    gpio_default_para_init(&pins);
-    pins.gpio_mode = GPIO_MODE_MUX;
-    pins.gpio_out_type = GPIO_OUTPUT_PUSH_PULL;
-    pins.gpio_pull = GPIO_PULL_NONE;
-    pins.gpio_drive_strength = GPIO_DRIVE_STRENGTH_MODERATE;
-    pins.gpio_pins = GPIO_PINS_8 | GPIO_PINS_9;
-    gpio_pin_mux_config(GPIOB, GPIO_PINS_SOURCE8, GPIO_MUX_9);
-    gpio_pin_mux_config(GPIOB, GPIO_PINS_SOURCE9, GPIO_MUX_9);
-    gpio_init(GPIOB, &pins);
-
-    can_apply_profile(CAN_BITRATE_DEFAULT_PROFILE);
-    can_fd_iso_mode_enable(CAN1, TRUE);
-    can_mode_set(CAN1, CAN_MODE_COMMUNICATE);
-    can_receive_all_enable(CAN1, FALSE);
-    can_rxbuf_overflow_mode_set(CAN1, CAN_RXBUF_OVERFLOW_BE_LOSE);
-
-    /* 接收所有标准帧与扩展帧数据帧（AT32 掩码位 1=忽略、0=比较），由协议适配器按节点过滤 */
-    can_filter_config_type filter;
-    can_filter_default_para_init(&filter);
-    filter.code_para.id_type = CAN_ID_STANDARD;
-    filter.mask_para.id_type = TRUE;
-    filter.code_para.frame_type = CAN_FRAME_DATA;
-    filter.mask_para.frame_type = FALSE;
-    filter.mask_para.id = 0x1FFFFFFFU;
-    filter.mask_para.data_length = 0xFU;
-    filter.mask_para.fd_format = TRUE;
-    filter.mask_para.fd_rate_switch = TRUE;
-    filter.mask_para.fd_error_state = TRUE;
-    for (uint32_t i = 0U; i < 16U; ++i)
-    {
-        can_filter_enable(CAN1, (can_filter_type)i, FALSE);
-    }
-    can_filter_set(CAN1, CAN_FILTER_NUM_0, &filter);
-    can_filter_enable(CAN1, CAN_FILTER_NUM_0, TRUE);
-
-    can_interrupt_enable(CAN1, CAN_ALL_INT, FALSE);
-    can_flag_clear(CAN1, CAN_TPIF_FLAG | CAN_AIF_FLAG | CAN_EIF_FLAG | CAN_EPIF_FLAG);
-    NVIC_SetPriority(CAN1_RX_IRQn, AT32_IRQ_PRIO_CAN);
-    NVIC_ClearPendingIRQ(CAN1_RX_IRQn);
-    NVIC_EnableIRQ(CAN1_RX_IRQn);
-    s_can_started = false;
-}
-
 /* ─────────────────────────── 系统生命周期与时基 ─────────────────────────── */
+
+bool McuAt32_IsLoaderPresent(void)
+{
+    return s_loader_present;
+}
 
 AT32_COLD PlatformStatus Mcu_Init(void)
 {
@@ -474,7 +380,7 @@ AT32_COLD PlatformStatus Mcu_Init(void)
     slow_timer_init();
     adc_init();
     spi_encoder_init();
-    can_init();
+    McuAt32_CanInit();
     return PLAT_OK;
 }
 
@@ -489,14 +395,8 @@ AT32_COLD void Mcu_StartIrqs(void)
     NVIC_SetPriority(TMR6_DAC_GLOBAL_IRQn, AT32_IRQ_PRIO_TMR6);
     NVIC_EnableIRQ(TMR6_DAC_GLOBAL_IRQn);
 
-    /* 启动 CAN1 收发与 RX 中断 */
-    CAN1->ctrlstat_bit.reset = FALSE;
-    CAN1->lbtcfg = (CAN1->lbtcfg & ~0x77000000U) | ((uint32_t)CAN_RE_TRANS_TIMES_1 << 28U) |
-                   ((uint32_t)CAN_RE_ARBI_TIMES_UNLIMIT << 24U);
-    CAN1->inten |= CAN_RIE_INT;
-    s_can_started = true;
-
-    adc_start_triggers();
+    McuAt32_CanStart();
+    McuAt32_AdcStartTriggers();
     tmr_counter_enable(TMR1, TRUE);
     tmr_counter_enable(TMR6, TRUE);
 }
@@ -542,38 +442,6 @@ PLAT_FAST_FUNC void Mcu_TriggerOuterIrq(uint8_t axis)
 {
     (void)axis;
     SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
-}
-
-AT32_COLD void Mcu_RequestBootloader(uint32_t magic, uint32_t arg)
-{
-    (void)magic;
-    Mcu_PwmDisable(0U);
-    if (!s_loader_present || !Mcu_PwmIsDisabled(0U))
-    {
-        return;
-    }
-    /* 等待 Type 56 READY 回复帧物理发送完毕再复位进 Loader，避免主机丢 ACK */
-    uint32_t tx_wait_start = s_time_ms;
-    while (CAN1->ctrlstat_bit.tpe && (uint32_t)(s_time_ms - tx_wait_start) < 20U)
-    {
-    }
-    BootMailboxMessage msg = {.command = YG_BOOT_ENTER, .node = (arg & 0xFFU)};
-    uint8_t raw[YGIM_BYTES];
-    if (!BootMailbox_Encode(&msg, raw))
-    {
-        return;
-    }
-    volatile uint8_t *mailbox = (volatile uint8_t *)(uintptr_t)AT32_BOOT_MAILBOX_ADDR;
-    *(volatile uint32_t *)mailbox = 0U;
-    __DMB();
-    for (uint32_t i = 4U; i < YGIM_BYTES; ++i)
-    {
-        mailbox[i] = raw[i];
-    }
-    __DMB();
-    *(volatile uint32_t *)mailbox = YGIM_MAGIC;
-    __DSB();
-    NVIC_SystemReset();
 }
 
 AT32_COLD void Mcu_SystemReset(void)
@@ -846,276 +714,6 @@ uint8_t Mcu_HallReadState(uint8_t axis, uint32_t *edge_cycles)
     return 0U;
 }
 
-/* ─────────────────────────── CAN-FD 总线收发与恢复 ─────────────────────────── */
-
-AT32_COLD PlatformStatus Mcu_CanConfigure(uint8_t bus, uint32_t nominal_bps, uint32_t data_bps)
-{
-    if (bus != 0U)
-    {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    uint32_t key = ((nominal_bps / 1000U) << 16U) | (data_bps / 1000U);
-    uint8_t profile = CanBitrate_Profile(key);
-    if (profile >= CAN_BITRATE_PROFILE_COUNT)
-    {
-        profile = CAN_BITRATE_DEFAULT_PROFILE;
-    }
-    bool was_running = s_can_started;
-    CAN1->ctrlstat_bit.reset = TRUE;
-    can_apply_profile(profile);
-    if (was_running)
-    {
-        CAN1->ctrlstat_bit.reset = FALSE;
-        CAN1->lbtcfg = (CAN1->lbtcfg & ~0x77000000U) | ((uint32_t)CAN_RE_TRANS_TIMES_1 << 28U) |
-                       ((uint32_t)CAN_RE_ARBI_TIMES_UNLIMIT << 24U);
-        CAN1->inten |= CAN_RIE_INT;
-    }
-    return PLAT_OK;
-}
-
-bool Mcu_CanPopRx(uint8_t bus, CanFrame *out_frame)
-{
-    if (bus != 0U || out_frame == NULL || s_can_rx_head == s_can_rx_tail)
-    {
-        return false;
-    }
-    *out_frame = s_can_rx_ring[s_can_rx_tail];
-    __DMB();
-    s_can_rx_tail = (uint8_t)((s_can_rx_tail + 1U) % AT32_CAN_RX_RING_SIZE);
-    return true;
-}
-
-bool Mcu_CanPushTx(uint8_t bus, const CanFrame *frame)
-{
-    if (bus != 0U || frame == NULL || CAN1->ctrlstat_bit.tpe || CAN1->ctrlstat_bit.tpa)
-    {
-        return false;
-    }
-    uint8_t dlc = 0U;
-    while (dlc < 15U && s_can_dlc_len[dlc] < frame->dlc)
-    {
-        ++dlc;
-    }
-    bool is_ext = (frame->flags & CAN_FRAME_FLAG_EXT_ID) != 0U;
-    bool is_fdf = (frame->flags & CAN_FRAME_FLAG_FDF) != 0U || frame->dlc > 8U;
-    bool is_brs = (frame->flags & CAN_FRAME_FLAG_BRS) != 0U;
-
-    volatile uint8_t *ctrl = (volatile uint8_t *)&CAN1->ctrlstat;
-    ctrl[1] &= 0x60U;
-    CAN1->tbid = is_ext ? (frame->id & 0x1FFFFFFFU) : ((frame->id & 0x7FFU) << 18U);
-    CAN1->tbfmt = 0U;
-    CAN1->tbfmt_bit.ide = is_ext;
-    CAN1->tbfmt_bit.rmf = FALSE;
-    CAN1->tbfmt_bit.dlc = dlc;
-    CAN1->tbfmt_bit.fdf = is_fdf;
-    CAN1->tbfmt_bit.brs = is_brs;
-
-    volatile uint32_t *tbdat = CAN1->tbdat;
-    for (uint8_t off = 0U; off < frame->dlc; off += 4U)
-    {
-        uint32_t word = 0U;
-        uint8_t cnt = (uint8_t)(frame->dlc - off);
-        if (cnt > 4U)
-        {
-            cnt = 4U;
-        }
-        memcpy(&word, frame->data + off, cnt);
-        tbdat[off / 4U] = word;
-    }
-    CAN1->tbtyp = 0U;
-    CAN1->reserved8 = 0U;
-    CAN1->sts = CAN_TPIF_FLAG | CAN_AIF_FLAG;
-    ctrl[1] = (ctrl[1] & 0xE0U) | CAN_TRANSMIT_PTB;
-    return true;
-}
-
-AT32_COLD void Mcu_CanPollRecovery(uint8_t bus)
-{
-    if (bus != 0U || !s_can_started)
-    {
-        return;
-    }
-    if (CAN1->ctrlstat_bit.busoff)
-    {
-        CAN1->ctrlstat_bit.reset = TRUE;
-        CAN1->ctrlstat_bit.reset = FALSE;
-        CAN1->inten |= CAN_RIE_INT;
-    }
-}
-
-/* ─────────────────────────── Flash 5D 分仓擦写与 XIP ─────────────────────────── */
-
-static AT32_COLD bool flash_wait_ready(bool require_odf)
-{
-    if (s_flash_blocked)
-    {
-        return false;
-    }
-    uint32_t polls = AT32_FLASH_WAIT_POLLS;
-    while (flash_flag_get(FLASH_OBF_FLAG) != RESET)
-    {
-        if (--polls == 0U)
-        {
-            s_flash_blocked = true;
-            return false;
-        }
-    }
-    bool ok = flash_flag_get(AT32_FLASH_ERR_FLAGS) == RESET &&
-              (!require_odf || flash_flag_get(FLASH_ODF_FLAG) != RESET);
-    flash_flag_clear(FLASH_ODF_FLAG | AT32_FLASH_ERR_FLAGS);
-    return ok;
-}
-
-const McuFlashLayout *Mcu_FlashGetLayout(void)
-{
-    return &s_flash_layout;
-}
-
-const void *Mcu_FlashXipPtr(uint32_t addr)
-{
-    if (addr < AT32_FLASH_FACTORY_ADDR || addr >= AT32_FLASH_END_ADDR)
-    {
-        return NULL;
-    }
-    return (const void *)(uintptr_t)addr;
-}
-
-AT32_COLD PlatformStatus Mcu_FlashErasePage(uint32_t page_addr)
-{
-    uint32_t erase_bytes = 0U;
-    if (page_addr == AT32_FLASH_FACTORY_ADDR)
-    {
-        erase_bytes = AT32_FLASH_FACTORY_BYTES;
-    }
-    else if (page_addr == AT32_FLASH_USER_A_ADDR || page_addr == AT32_FLASH_USER_B_ADDR)
-    {
-        erase_bytes = AT32_FLASH_USER_BYTES;
-    }
-    else
-    {
-        return PLAT_ERR_OUT_OF_RANGE;
-    }
-
-    if (__get_IPSR() != 0U)
-    {
-        return PLAT_ERR_DENIED_STATE;
-    }
-    if (s_flash_blocked)
-    {
-        return PLAT_ERR_IO;
-    }
-
-    uint32_t key = Mcu_CriticalEnter();
-    if (!Mcu_PwmIsDisabled(0U))
-    {
-        Mcu_CriticalExit(key);
-        return PLAT_ERR_DENIED_STATE;
-    }
-
-    bool ok = flash_wait_ready(false);
-    if (ok)
-    {
-        flash_unlock();
-        ok = !FLASH->ctrl_bit.oplk;
-    }
-    if (ok)
-    {
-        adc_stop_triggers();
-        for (uint32_t off = 0U; ok && off < erase_bytes; off += AT32_FLASH_SECTOR_BYTES)
-        {
-            FLASH->ctrl_bit.secers = TRUE;
-            FLASH->addr = page_addr + off;
-            FLASH->ctrl_bit.erstr = TRUE;
-            ok = flash_wait_ready(true);
-            if (!s_flash_blocked)
-            {
-                FLASH->ctrl_bit.secers = FALSE;
-            }
-        }
-        if (!s_flash_blocked)
-        {
-            flash_lock();
-            adc_start_triggers();
-        }
-    }
-    if (!ok)
-    {
-        Mcu_PwmDisable(0U);
-    }
-    Mcu_CriticalExit(key);
-    return ok ? PLAT_OK : PLAT_ERR_IO;
-}
-
-AT32_COLD PlatformStatus Mcu_FlashWrite(uint32_t addr, const void *data, size_t len)
-{
-    if (data == NULL || len == 0U || (addr & 3U) != 0U || addr < AT32_FLASH_FACTORY_ADDR ||
-        addr >= AT32_FLASH_END_ADDR || len > (size_t)(AT32_FLASH_END_ADDR - addr))
-    {
-        return PLAT_ERR_OUT_OF_RANGE;
-    }
-    uintptr_t src = (uintptr_t)data;
-    if (src >= AT32_FLASH_FACTORY_ADDR && src < AT32_FLASH_END_ADDR)
-    {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    if (__get_IPSR() != 0U)
-    {
-        return PLAT_ERR_DENIED_STATE;
-    }
-    if (s_flash_blocked)
-    {
-        return PLAT_ERR_IO;
-    }
-
-    uint32_t key = Mcu_CriticalEnter();
-    if (!Mcu_PwmIsDisabled(0U))
-    {
-        Mcu_CriticalExit(key);
-        return PLAT_ERR_DENIED_STATE;
-    }
-
-    bool ok = flash_wait_ready(false);
-    if (ok)
-    {
-        flash_unlock();
-        ok = !FLASH->ctrl_bit.oplk;
-    }
-    if (ok)
-    {
-        adc_stop_triggers();
-        const uint8_t *bytes = (const uint8_t *)data;
-        for (size_t off = 0U; ok && off < len; off += 4U)
-        {
-            uint32_t word = UINT32_MAX;
-            size_t cnt = len - off;
-            if (cnt > 4U)
-            {
-                cnt = 4U;
-            }
-            memcpy(&word, bytes + off, cnt);
-            FLASH->ctrl_bit.fprgm = TRUE;
-            *(volatile uint32_t *)(uintptr_t)(addr + (uint32_t)off) = word;
-            ok = flash_wait_ready(true);
-            if (!s_flash_blocked)
-            {
-                FLASH->ctrl_bit.fprgm = FALSE;
-            }
-        }
-        if (!s_flash_blocked)
-        {
-            flash_lock();
-            ok = ok && (memcmp((const void *)(uintptr_t)addr, data, len) == 0);
-            adc_start_triggers();
-        }
-    }
-    if (!ok)
-    {
-        Mcu_PwmDisable(0U);
-    }
-    Mcu_CriticalExit(key);
-    return ok ? PLAT_OK : PLAT_ERR_IO;
-}
-
 /* ─────────────────────────── 状态灯与 ISR 片上钩子 ─────────────────────────── */
 
 void Mcu_StatusLedSet(uint8_t pattern_code)
@@ -1161,47 +759,6 @@ PLAT_FAST_FUNC void McuAt32_OnSysTick(void)
     ++s_time_ms;
 }
 
-void McuAt32_OnCanRxIrq(void)
-{
-    CAN1->sts = CAN_RIF_FLAG;
-    while (CAN1->ctrlstat_bit.rstat != CAN_RXBUF_STATUS_EMPTY)
-    {
-        uint8_t next = (uint8_t)((s_can_rx_head + 1U) % AT32_CAN_RX_RING_SIZE);
-        CanFrame frame;
-        memset(&frame, 0, sizeof(frame));
-        bool is_ext = CAN1->rbfmt_bit.ide != 0U;
-        bool is_fdf = CAN1->rbfmt_bit.fdf != 0U;
-        bool is_brs = CAN1->rbfmt_bit.brs != 0U;
-        bool is_rmf = CAN1->rbfmt_bit.rmf != 0U;
-        uint8_t dlc = CAN1->rbfmt_bit.dlc;
-        frame.id = is_ext ? (CAN1->rbid & 0x1FFFFFFFU) : ((CAN1->rbid >> 18U) & 0x7FFU);
-        frame.dlc = is_fdf ? s_can_dlc_len[dlc] : (dlc > 8U ? 8U : dlc);
-        frame.flags =
-            (uint8_t)((is_ext ? CAN_FRAME_FLAG_EXT_ID : 0U) | (is_fdf ? CAN_FRAME_FLAG_FDF : 0U) |
-                      (is_brs ? CAN_FRAME_FLAG_BRS : 0U));
-        volatile uint32_t *rbdat = CAN1->rbdat;
-        for (uint8_t off = 0U; !is_rmf && off < frame.dlc; off += 4U)
-        {
-            uint32_t word = rbdat[off / 4U];
-            uint8_t cnt = (uint8_t)(frame.dlc - off);
-            if (cnt > 4U)
-            {
-                cnt = 4U;
-            }
-            memcpy(frame.data + off, &word, cnt);
-        }
-        volatile uint8_t *ctrl = (volatile uint8_t *)&CAN1->ctrlstat;
-        ctrl[3] |= 0x10U;
-
-        if (!is_rmf && next != s_can_rx_tail)
-        {
-            s_can_rx_ring[s_can_rx_head] = frame;
-            __DMB();
-            s_can_rx_head = next;
-        }
-    }
-}
-
 AT32_COLD void McuAt32_EmergencyHalt(void)
 {
     __disable_irq();
@@ -1211,122 +768,4 @@ AT32_COLD void McuAt32_EmergencyHalt(void)
     {
         __WFI();
     }
-}
-
-static uint32_t read_be32_flash(const volatile uint8_t *p)
-{
-    return ((uint32_t)p[0] << 24U) | ((uint32_t)p[1] << 16U) | ((uint32_t)p[2] << 8U) |
-           (uint32_t)p[3];
-}
-
-static bool descriptor_marker_valid(uint32_t offset, uint32_t magic)
-{
-    const volatile uint8_t *p =
-        (const volatile uint8_t *)(uintptr_t)(AT32_LOADER_APP_BASE + 0x200U + offset);
-    return read_be32_flash(p) == magic && read_be32_flash(p + 4U) == ~magic;
-}
-
-AT32_COLD void McuAt32_ReadUid(uint8_t uid[12])
-{
-    if (uid == NULL)
-    {
-        return;
-    }
-    const volatile uint32_t *words = (const volatile uint32_t *)0x1FFFF7E8U;
-    for (uint32_t w = 0U; w < 3U; ++w)
-    {
-        uint32_t val = words[w];
-        for (uint32_t b = 0U; b < 4U; ++b)
-        {
-            uid[w * 4U + b] = (uint8_t)(val >> (b * 8U));
-        }
-    }
-}
-
-AT32_COLD uint32_t McuAt32_ReadImageCrc32(void)
-{
-    if (!s_loader_present)
-    {
-        return 0U;
-    }
-    const volatile uint8_t *p =
-        (const volatile uint8_t *)(uintptr_t)(AT32_LOADER_APP_BASE + 0x200U +
-                                              YGI_DESCRIPTOR_CRC_OFFSET);
-    return read_be32_flash(p);
-}
-
-AT32_COLD uint8_t McuAt32_GetBootState(void)
-{
-    if (!s_loader_present)
-    {
-        return 0U; /* Standalone */
-    }
-    bool confirmed = descriptor_marker_valid(YGI_ACTIVATION_OFFSET, YGI_ACTIVATION_MAGIC) &&
-                     descriptor_marker_valid(YGI_ATTEMPT_OFFSET, YGI_ATTEMPT_MAGIC) &&
-                     descriptor_marker_valid(YGI_CONFIRM_OFFSET, YGI_CONFIRM_MAGIC);
-    return confirmed ? 1U : 2U; /* 1=ConfirmedApp, 2=TrialApp */
-}
-
-AT32_COLD bool McuAt32_ConfirmAppImage(uint32_t version, uint32_t crc32)
-{
-    if (!s_loader_present || !Mcu_PwmIsDisabled(0U))
-    {
-        return false;
-    }
-    const volatile uint8_t *desc =
-        (const volatile uint8_t *)(uintptr_t)(AT32_LOADER_APP_BASE + 0x200U);
-    if (read_be32_flash(desc + 28U) != version ||
-        read_be32_flash(desc + YGI_DESCRIPTOR_CRC_OFFSET) != crc32 ||
-        !descriptor_marker_valid(YGI_ACTIVATION_OFFSET, YGI_ACTIVATION_MAGIC) ||
-        !descriptor_marker_valid(YGI_ATTEMPT_OFFSET, YGI_ATTEMPT_MAGIC))
-    {
-        return false;
-    }
-    if (McuAt32_GetBootState() == 1U)
-    {
-        return true;
-    }
-    uint32_t addr = AT32_LOADER_APP_BASE + 0x200U + YGI_CONFIRM_OFFSET;
-    if (read_be32_flash((const volatile uint8_t *)(uintptr_t)addr) != UINT32_MAX ||
-        read_be32_flash((const volatile uint8_t *)(uintptr_t)(addr + 4U)) != UINT32_MAX)
-    {
-        return false;
-    }
-    uint8_t raw[8];
-    for (uint32_t i = 0U; i < 4U; ++i)
-    {
-        raw[i] = (uint8_t)(YGI_CONFIRM_MAGIC >> (24U - i * 8U));
-        raw[i + 4U] = (uint8_t)(~YGI_CONFIRM_MAGIC >> (24U - i * 8U));
-    }
-    uint32_t words[2];
-    memcpy(words, raw, sizeof(words));
-
-    uint32_t key = Mcu_CriticalEnter();
-    bool ok = Mcu_PwmIsDisabled(0U) && flash_wait_ready(false);
-    if (ok)
-    {
-        flash_unlock();
-        ok = !FLASH->ctrl_bit.oplk;
-    }
-    if (ok)
-    {
-        adc_stop_triggers();
-        for (uint32_t i = 0U; ok && i < 2U; ++i)
-        {
-            FLASH->ctrl_bit.fprgm = TRUE;
-            *(volatile uint32_t *)(uintptr_t)(addr + i * 4U) = words[i];
-            ok = flash_wait_ready(true);
-            if (!s_flash_blocked)
-            {
-                FLASH->ctrl_bit.fprgm = FALSE;
-            }
-        }
-        if (!s_flash_blocked)
-        {
-            flash_lock();
-            adc_start_triggers();
-        }
-    }
-    Mcu_CriticalExit(key);
-    return ok && McuAt32_GetBootState() == 1U;
 }

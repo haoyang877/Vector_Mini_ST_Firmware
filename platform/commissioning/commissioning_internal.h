@@ -5,7 +5,7 @@
 #include "math_fast.h"
 
 /*
- * [Layer 2 / 标定与辨识内部契约] 供 commissioning_runner.c / ident_plant.c / calib_angle.c 共享：
+ * [Layer 2 / 标定与辨识内部契约] 供 commissioning_runner.c / ident_plant.c / calib_{rotor,dual_output,cogging,hw_check}.c 共享：
  * - 微型数值辅助为 static inline（避免跨 TU 膨胀代码体积，保住 G431 48 KiB 预算）；
  * - 共享驱动原语与任务分派入口保持 PLAT_COLD_FUNC / -Oz 编译。
  */
@@ -65,7 +65,7 @@ CommissioningStepStatus Comm_StepIdentifyLoad(CommissioningRunner *runner,
                                               CommissioningDriveRequest *out_drive,
                                               uint32_t *out_fault_bit);
 
-/* calib_angle.c：电零位、无感转子 LUT、双编输出 LUT、齿槽 LUT 与首板硬件自检 */
+/* calib_rotor.c：电零位与无感闭环转子 LUT 标定 */
 CommissioningStepStatus Comm_StepCalibElecZero(CommissioningRunner *runner,
                                                const CommFastInput *in,
                                                CommissioningDriveRequest *out_drive,
@@ -76,6 +76,7 @@ CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *runner,
                                                CommissioningDriveRequest *out_drive,
                                                uint32_t *out_fault_bit);
 
+/* calib_dual_output.c：双编输出轴霍尔双向联标（仅启用线性霍尔产品编入） */
 #if CFG_ENABLE_SENSOR_LINEAR_HALL
 CommissioningStepStatus Comm_StepCalibDualOutput(CommissioningRunner *runner,
                                                  const CommFastInput *in,
@@ -85,11 +86,13 @@ CommissioningStepStatus Comm_StepCalibDualOutput(CommissioningRunner *runner,
 bool Comm_FinalizeDualOutput(CommissioningRunner *runner);
 #endif
 
+/* calib_cogging.c：正反转闭环齿槽转矩前馈表标定 */
 CommissioningStepStatus Comm_StepCalibCogging(CommissioningRunner *runner,
                                               const CommFastInput *in,
                                               CommissioningDriveRequest *out_drive,
                                               uint32_t *out_fault_bit);
 
+/* calib_hw_check.c：首板安全自检（无 Flash 写操作） */
 CommissioningStepStatus Comm_StepFactoryHwCheck(CommissioningRunner *runner,
                                                 const CommFastInput *in,
                                                 CommissioningDriveRequest *out_drive,

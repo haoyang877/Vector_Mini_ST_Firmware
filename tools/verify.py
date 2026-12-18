@@ -67,6 +67,7 @@ INCLUDE_DIRS = [
     "platform/runtime",
     "platform/commissioning",
     "platform/protocol",
+    "compat/yg_legacy",
     "shared/protocol",
 ]
 
@@ -204,6 +205,11 @@ def gate_architecture_boundaries() -> None:
             if re.search(r"#\s*if.*\b(?:MCU_|BOARD_|AT32|STM32)", text):
                 raise AssertionError(f"MCU/BOARD #if leaked into core: {path}")
 
+    for path in (ROOT / "platform/kernel").rglob("*.[ch]"):
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"\bCFG_ENABLE_LEGACY_", text):
+            raise AssertionError(f"Legacy feature macro leaked into platform/kernel: {path}")
+
     forbidden = re.compile(r'#\s*include\s*"(?:mcu_hal|board_spec|drive_foc|axis_runtime)\.h"')
     for path in (ROOT / "platform/protocol").rglob("*.[ch]"):
         text = path.read_text(encoding="utf-8")
@@ -229,6 +235,10 @@ def gate_architecture_boundaries() -> None:
         "platform/commissioning/commissioning_port.h",
         "platform/runtime/axis_runtime.h",
         "platform/protocol/protocol_port.h",
+        "platform/protocol/proto_yg_cyclic.h",
+        "compat/yg_legacy/legacy_schema14_layout.h",
+        "compat/yg_legacy/legacy_schema14_xip.h",
+        "compat/yg_legacy/proto_yg_legacy.h",
     ]
     out_dir = ROOT / "outputs/v4_check/hdrs"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -674,7 +684,7 @@ def gate_docs_and_hygiene() -> None:
         raise AssertionError("Broken local Markdown links:\n  " + "\n  ".join(broken))
 
     hygiene_errors: list[str] = []
-    for folder in ("tools", "tests", "platform", "products", "sim"):
+    for folder in ("tools", "tests", "platform", "compat", "products", "sim"):
         for path in (ROOT / folder).rglob("*"):
             if not path.is_file() or path.suffix.lower() not in (
                 ".py",

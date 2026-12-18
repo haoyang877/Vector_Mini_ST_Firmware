@@ -8,32 +8,39 @@
 
 /*
  * [Layer 0 / 基础原语] 零拷贝小端序字节流读写游标与编解码器：
- * - 显式处理未对齐访存（memcpy 由编译器优化为单条 LDR/STR）与边界长度校验；
+ * - 显式处理未对齐访存与边界长度校验；
+ * - 强制内联确保常量偏移/容量在 -Oz 下完全常量折叠为零额外指令开销；
  * - 统一供协议层与存储兼容层使用，消除手写 "+20U / +36U" 魔数偏移。
  */
 
-static inline uint16_t ByteCodec_ReadU16Le(const uint8_t *p)
+#if defined(__clang__) || defined(__GNUC__)
+#define BYTE_CODEC_INLINE static inline __attribute__((always_inline))
+#else
+#define BYTE_CODEC_INLINE static inline
+#endif
+
+BYTE_CODEC_INLINE uint16_t ByteCodec_ReadU16Le(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8U));
 }
 
-static inline int16_t ByteCodec_ReadI16Le(const uint8_t *p)
+BYTE_CODEC_INLINE int16_t ByteCodec_ReadI16Le(const uint8_t *p)
 {
     return (int16_t)ByteCodec_ReadU16Le(p);
 }
 
-static inline uint32_t ByteCodec_ReadU32Le(const uint8_t *p)
+BYTE_CODEC_INLINE uint32_t ByteCodec_ReadU32Le(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8U) | ((uint32_t)p[2] << 16U) |
            ((uint32_t)p[3] << 24U);
 }
 
-static inline int32_t ByteCodec_ReadI32Le(const uint8_t *p)
+BYTE_CODEC_INLINE int32_t ByteCodec_ReadI32Le(const uint8_t *p)
 {
     return (int32_t)ByteCodec_ReadU32Le(p);
 }
 
-static inline float ByteCodec_ReadF32Le(const uint8_t *p)
+BYTE_CODEC_INLINE float ByteCodec_ReadF32Le(const uint8_t *p)
 {
     uint32_t bits = ByteCodec_ReadU32Le(p);
     float value = 0.0f;
@@ -41,18 +48,18 @@ static inline float ByteCodec_ReadF32Le(const uint8_t *p)
     return value;
 }
 
-static inline void ByteCodec_WriteU16Le(uint8_t *p, uint16_t v)
+BYTE_CODEC_INLINE void ByteCodec_WriteU16Le(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)(v & 0xFFU);
     p[1] = (uint8_t)((v >> 8U) & 0xFFU);
 }
 
-static inline void ByteCodec_WriteI16Le(uint8_t *p, int16_t v)
+BYTE_CODEC_INLINE void ByteCodec_WriteI16Le(uint8_t *p, int16_t v)
 {
     ByteCodec_WriteU16Le(p, (uint16_t)v);
 }
 
-static inline void ByteCodec_WriteU32Le(uint8_t *p, uint32_t v)
+BYTE_CODEC_INLINE void ByteCodec_WriteU32Le(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xFFU);
     p[1] = (uint8_t)((v >> 8U) & 0xFFU);
@@ -60,12 +67,12 @@ static inline void ByteCodec_WriteU32Le(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24U) & 0xFFU);
 }
 
-static inline void ByteCodec_WriteI32Le(uint8_t *p, int32_t v)
+BYTE_CODEC_INLINE void ByteCodec_WriteI32Le(uint8_t *p, int32_t v)
 {
     ByteCodec_WriteU32Le(p, (uint32_t)v);
 }
 
-static inline void ByteCodec_WriteF32Le(uint8_t *p, float v)
+BYTE_CODEC_INLINE void ByteCodec_WriteF32Le(uint8_t *p, float v)
 {
     uint32_t bits = 0U;
     memcpy(&bits, &v, sizeof(bits));
@@ -88,19 +95,19 @@ typedef struct
     bool underflow;
 } ByteReader;
 
-static inline ByteWriter ByteWriter_Init(uint8_t *buf, size_t cap)
+BYTE_CODEC_INLINE ByteWriter ByteWriter_Init(uint8_t *buf, size_t cap)
 {
     ByteWriter w = {buf, cap, 0U, false};
     return w;
 }
 
-static inline ByteReader ByteReader_Init(const uint8_t *buf, size_t len)
+BYTE_CODEC_INLINE ByteReader ByteReader_Init(const uint8_t *buf, size_t len)
 {
     ByteReader r = {buf, len, 0U, false};
     return r;
 }
 
-static inline void ByteWriter_PutU8(ByteWriter *w, uint8_t v)
+BYTE_CODEC_INLINE void ByteWriter_PutU8(ByteWriter *w, uint8_t v)
 {
     if (w->pos + 1U > w->cap)
     {
@@ -110,7 +117,7 @@ static inline void ByteWriter_PutU8(ByteWriter *w, uint8_t v)
     w->buf[w->pos++] = v;
 }
 
-static inline void ByteWriter_PutU16(ByteWriter *w, uint16_t v)
+BYTE_CODEC_INLINE void ByteWriter_PutU16(ByteWriter *w, uint16_t v)
 {
     if (w->pos + 2U > w->cap)
     {
@@ -121,12 +128,12 @@ static inline void ByteWriter_PutU16(ByteWriter *w, uint16_t v)
     w->pos += 2U;
 }
 
-static inline void ByteWriter_PutI16(ByteWriter *w, int16_t v)
+BYTE_CODEC_INLINE void ByteWriter_PutI16(ByteWriter *w, int16_t v)
 {
     ByteWriter_PutU16(w, (uint16_t)v);
 }
 
-static inline void ByteWriter_PutU32(ByteWriter *w, uint32_t v)
+BYTE_CODEC_INLINE void ByteWriter_PutU32(ByteWriter *w, uint32_t v)
 {
     if (w->pos + 4U > w->cap)
     {
@@ -137,12 +144,12 @@ static inline void ByteWriter_PutU32(ByteWriter *w, uint32_t v)
     w->pos += 4U;
 }
 
-static inline void ByteWriter_PutI32(ByteWriter *w, int32_t v)
+BYTE_CODEC_INLINE void ByteWriter_PutI32(ByteWriter *w, int32_t v)
 {
     ByteWriter_PutU32(w, (uint32_t)v);
 }
 
-static inline void ByteWriter_PutF32(ByteWriter *w, float v)
+BYTE_CODEC_INLINE void ByteWriter_PutF32(ByteWriter *w, float v)
 {
     if (w->pos + 4U > w->cap)
     {
@@ -153,7 +160,7 @@ static inline void ByteWriter_PutF32(ByteWriter *w, float v)
     w->pos += 4U;
 }
 
-static inline void ByteWriter_PutBytes(ByteWriter *w, const void *src, size_t n)
+BYTE_CODEC_INLINE void ByteWriter_PutBytes(ByteWriter *w, const void *src, size_t n)
 {
     if (w->pos + n > w->cap)
     {
@@ -167,7 +174,7 @@ static inline void ByteWriter_PutBytes(ByteWriter *w, const void *src, size_t n)
     }
 }
 
-static inline uint8_t ByteReader_GetU8(ByteReader *r)
+BYTE_CODEC_INLINE uint8_t ByteReader_GetU8(ByteReader *r)
 {
     if (r->pos + 1U > r->len)
     {
@@ -177,7 +184,7 @@ static inline uint8_t ByteReader_GetU8(ByteReader *r)
     return r->buf[r->pos++];
 }
 
-static inline uint16_t ByteReader_GetU16(ByteReader *r)
+BYTE_CODEC_INLINE uint16_t ByteReader_GetU16(ByteReader *r)
 {
     if (r->pos + 2U > r->len)
     {
@@ -189,12 +196,12 @@ static inline uint16_t ByteReader_GetU16(ByteReader *r)
     return v;
 }
 
-static inline int16_t ByteReader_GetI16(ByteReader *r)
+BYTE_CODEC_INLINE int16_t ByteReader_GetI16(ByteReader *r)
 {
     return (int16_t)ByteReader_GetU16(r);
 }
 
-static inline uint32_t ByteReader_GetU32(ByteReader *r)
+BYTE_CODEC_INLINE uint32_t ByteReader_GetU32(ByteReader *r)
 {
     if (r->pos + 4U > r->len)
     {
@@ -206,12 +213,12 @@ static inline uint32_t ByteReader_GetU32(ByteReader *r)
     return v;
 }
 
-static inline int32_t ByteReader_GetI32(ByteReader *r)
+BYTE_CODEC_INLINE int32_t ByteReader_GetI32(ByteReader *r)
 {
     return (int32_t)ByteReader_GetU32(r);
 }
 
-static inline float ByteReader_GetF32(ByteReader *r)
+BYTE_CODEC_INLINE float ByteReader_GetF32(ByteReader *r)
 {
     if (r->pos + 4U > r->len)
     {

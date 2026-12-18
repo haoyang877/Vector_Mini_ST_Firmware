@@ -57,6 +57,7 @@ PLATFORM_INCLUDE_DIRS = [
     "platform/runtime",
     "platform/commissioning",
     "platform/protocol",
+    "compat/yg_legacy",
     "products/yg_robot_v1_at32",
 ]
 

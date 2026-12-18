@@ -59,6 +59,7 @@ PLATFORM_INCLUDE_DIRS = [
     "platform/runtime",
     "platform/commissioning",
     "platform/protocol",
+    "compat/yg_legacy",
     "products/vector_mini_g431",
 ]
 

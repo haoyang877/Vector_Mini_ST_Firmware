@@ -1,6 +1,7 @@
 #include "axis_runtime.h"
 #include "drive_foc.h"
 #include "joint_presets.h"
+#include "legacy_schema14_layout.h"
 #include "protocol_port.h"
 #include "math_fast.h"
 #include "mcu_hal.h"
@@ -756,8 +757,8 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
 {
     SimMcu_ResetAll();
     const BoardSpec *board = Board_GetSpec();
-    /* 按现役 4372 B MotorAxisRecord 精确字节偏移构造 schema14 + OEN3 产线标定块 */
-    static uint8_t s14_blob[4372];
+    /* 按现役 4372 B MotorAxisRecord 单一真相源偏移构造 schema14 + OEN3 产线标定块 */
+    static uint8_t s14_blob[LEGACY_OEN3_TOTAL_BYTES];
     memset(s14_blob, 0, sizeof(s14_blob));
 
     float node = 6.0f; /* 0x06 Pitch 40:1 */
@@ -767,26 +768,26 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     float lq = 0.0001425f;
     float flux = 0.00381429f;
     uint16_t ezero = 4321U;
-    uint32_t schema = 14U;
-    uint32_t magic = 0x454E4332U;
-    uint32_t can_br_rec = 0x43420109U; /* 档位 9 = 1M / 3M */
+    uint32_t schema = LEGACY_S14_VERSION;
+    uint32_t magic = LEGACY_S14_MAGIC;
+    uint32_t can_br_rec = LEGACY_CAN_BITRATE_V1 | 9U; /* 档位 9 = 1M / 3M */
     float h_sin_off = 2048.0f;
     float h_cos_off = 2048.0f;
     float h_sin_amp = 1200.0f;
     float h_cos_amp = 1200.0f;
-    uint32_t h_sts = 0x48410180U; /* Hall v1 + OK */
+    uint32_t h_sts = LEGACY_HALL_V1_TAG | LEGACY_HALL_OK_BIT; /* Hall v1 + OK */
 
-    memcpy(s14_blob + 0U, &node, 4U);
-    memcpy(s14_blob + 16U, &pp, 4U);
-    memcpy(s14_blob + 20U, &rs, 4U);
-    memcpy(s14_blob + 24U, &ld, 4U);
-    memcpy(s14_blob + 28U, &lq, 4U);
-    memcpy(s14_blob + 32U, &flux, 4U);
-    memcpy(s14_blob + 36U, &ezero, 2U);
-    s14_blob[40] = 0x03U; /* ENC_CALIB_LINEARIZED | ENC_CALIB_ELECTRICAL_ZERO */
-    s14_blob[41] = 1U;    /* encoder_reverse = 1 -> direction = -1 */
-    int16_t *rotor_lut = (int16_t *)(s14_blob + 44U);
-    for (int i = 0; i < 1024; ++i)
+    memcpy(s14_blob + LEGACY_S14_OFF_NODE, &node, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_PP, &pp, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_RS, &rs, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_LD, &ld, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_LQ, &lq, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_FLUX, &flux, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_ELEC_ZERO, &ezero, 2U);
+    s14_blob[LEGACY_S14_OFF_CALIB_FLAG] = 0x03U; /* ENC_CALIB_LINEARIZED | ENC_CALIB_ELECTRICAL_ZERO */
+    s14_blob[LEGACY_S14_OFF_REVERSE] = 1U;       /* encoder_reverse = 1 -> direction = -1 */
+    int16_t *rotor_lut = (int16_t *)(s14_blob + LEGACY_S14_OFF_ROTOR_LUT);
+    for (int i = 0; i < (int)LEGACY_S14_ROTOR_LUT_LEN; ++i)
     {
         rotor_lut[i] = (int16_t)(i - 256);
     }
@@ -794,32 +795,32 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     float s_ki = 0.50f;
     float p_acc = 83.776f; /* 5号机 Pitch/Yaw 定制电机轴加速度 (83.776/40 = 2.0944 rad/s^2) */
     float p_spd = 251.3274f;
-    float c_lim = 3.0f;    /* 5号机 Pitch/Yaw 定制 3.0 A 限流 */
+    float c_lim = 3.0f; /* 5号机 Pitch/Yaw 定制 3.0 A 限流 */
     float p_kp = 2.5f;
     float p_kd = 0.1f;
-    memcpy(s14_blob + 2116U, &s_kp, 4U);
-    memcpy(s14_blob + 2120U, &s_ki, 4U);
-    memcpy(s14_blob + 2124U, &p_acc, 4U);
-    memcpy(s14_blob + 2128U, &p_acc, 4U);
-    memcpy(s14_blob + 2132U, &p_spd, 4U);
-    memcpy(s14_blob + 2148U, &c_lim, 4U);
-    memcpy(s14_blob + 2152U, &p_spd, 4U);
-    memcpy(s14_blob + 2160U, &schema, 4U);
-    memcpy(s14_blob + 2164U, &magic, 4U);
-    memcpy(s14_blob + 2168U, &can_br_rec, 4U);
-    memcpy(s14_blob + 2180U, &p_kp, 4U);
-    memcpy(s14_blob + 2184U, &p_kd, 4U);
-    memcpy(s14_blob + 2188U, &h_sin_off, 4U);
-    memcpy(s14_blob + 2192U, &h_cos_off, 4U);
-    memcpy(s14_blob + 2196U, &h_sin_amp, 4U);
-    memcpy(s14_blob + 2200U, &h_cos_amp, 4U);
-    memcpy(s14_blob + 2204U, &h_sts, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_SPEED_KP, &s_kp, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_SPEED_KI, &s_ki, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_POS_ACCEL, &p_acc, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_POS_DECEL, &p_acc, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_POS_MAX_SPD, &p_spd, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_CUR_LIMIT, &c_lim, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_SPD_LIMIT, &p_spd, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_SCHEMA, &schema, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_MAGIC, &magic, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_CAN_BITRATE, &can_br_rec, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_POS_KP, &p_kp, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_POS_KD, &p_kd, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_HALL_SIN_OFF, &h_sin_off, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_HALL_COS_OFF, &h_cos_off, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_HALL_SIN_AMP, &h_sin_amp, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_HALL_COS_AMP, &h_cos_amp, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_HALL_STATUS, &h_sts, 4U);
 
-    /* 计算现役 schema14 跳过 offset 2140 的整条 CRC32 */
+    /* 计算现役 schema14 跳过 CRC32 字段的整条 CRC32 */
     uint32_t crc = 0xFFFFFFFFU;
-    for (size_t i = 0U; i < 2288U; ++i)
+    for (size_t i = 0U; i < LEGACY_S14_BASE_BYTES; ++i)
     {
-        if (i >= 2140U && i < 2144U)
+        if (i >= LEGACY_S14_OFF_CRC32 && i < LEGACY_S14_OFF_CRC32 + 4U)
         {
             continue;
         }
@@ -830,11 +831,11 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
         }
     }
     uint32_t motor_crc = ~crc;
-    memcpy(s14_blob + 2140U, &motor_crc, 4U);
+    memcpy(s14_blob + LEGACY_S14_OFF_CRC32, &motor_crc, 4U);
 
     /* 追加 2084 B OEN3 输出轴标定扩展（40:1 减速 + 1024 点线性霍尔 LUT） */
-    uint8_t *oen = s14_blob + 2288U;
-    uint32_t oen_magic = 0x334E454FU;
+    uint8_t *oen = s14_blob + LEGACY_OEN_OFF_BASE;
+    uint32_t oen_magic = LEGACY_OEN3_MAGIC;
     float gear = 40.0f;
     float phase = 0.25f;
     float zero = 0.50f;
@@ -842,20 +843,20 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     uint32_t oen_sts = 0x180U; /* CAL_OK | ZERO_SET */
     uint32_t lut_sts = 0x80U;
     memcpy(oen + 0U, &oen_magic, 4U);
-    memcpy(oen + 4U, &motor_crc, 4U);
-    memcpy(oen + 8U, &gear, 4U);
-    memcpy(oen + 12U, &phase, 4U);
-    memcpy(oen + 16U, &zero, 4U);
-    memcpy(oen + 20U, &dir, 4U);
-    memcpy(oen + 24U, &oen_sts, 4U);
-    memcpy(oen + 28U, &lut_sts, 4U);
-    int16_t *hall_lut = (int16_t *)(oen + 32U);
+    memcpy(oen + LEGACY_OEN_OFF_MOTOR_CRC, &motor_crc, 4U);
+    memcpy(oen + LEGACY_OEN_OFF_GEAR, &gear, 4U);
+    memcpy(oen + LEGACY_OEN_OFF_PHASE, &phase, 4U);
+    memcpy(oen + LEGACY_OEN_OFF_ZERO, &zero, 4U);
+    memcpy(oen + LEGACY_OEN_OFF_DIR, &dir, 4U);
+    memcpy(oen + LEGACY_OEN_OFF_STATUS, &oen_sts, 4U);
+    memcpy(oen + LEGACY_OEN_OFF_LUT_STATUS, &lut_sts, 4U);
+    int16_t *hall_lut = (int16_t *)(oen + LEGACY_OEN_OFF_LUT_DATA);
     for (int i = 0; i < 1024; ++i)
     {
         hall_lut[i] = (int16_t)((i & 31) - 16);
     }
-    uint32_t oen_crc = MathFast_Crc32(oen, 2080U);
-    memcpy(oen + 2080U, &oen_crc, 4U);
+    uint32_t oen_crc = MathFast_Crc32(oen, LEGACY_OEN3_CRC_OFF);
+    memcpy(oen + LEGACY_OEN3_CRC_OFF, &oen_crc, 4U);
 
     const McuFlashLayout *layout = Mcu_FlashGetLayout();
     assert(Mcu_FlashErasePage(layout->factory_page_addr) == PLAT_OK);

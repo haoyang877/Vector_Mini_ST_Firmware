@@ -335,7 +335,7 @@
               <MiscControls>-std=c11 -include generated_product_config.h -Oz -fno-math-errno -fno-trapping-math -Wall -Wextra</MiscControls>
               <Define>STM32G431xx,HSE_VALUE=8000000UL</Define>
               <Undefine />
-              <IncludePath>.;..\..\platform\base;..\..\platform\mcu;..\..\platform\mcu\stm32g431;..\..\platform\boards;..\..\platform\sensors;..\..\platform\motors;..\..\platform\load;..\..\platform\kernel;..\..\platform\runtime;..\..\platform\commissioning;..\..\platform\protocol;..\..\vendor\stm32g4\cmsis\include;..\..\vendor\stm32g4\cmsis\device;..\..\shared\targets\vector_mini_st_g431;..\..\shared\targets;..\..\shared\protocol;..\..\shared\boot;..\..\shared\image;..\..\shared\checksum</IncludePath>
+              <IncludePath>.;..\..\platform\base;..\..\platform\mcu;..\..\platform\mcu\stm32g431;..\..\platform\boards;..\..\platform\sensors;..\..\platform\motors;..\..\platform\load;..\..\platform\kernel;..\..\platform\runtime;..\..\platform\commissioning;..\..\platform\protocol;..\..\compat\yg_legacy;..\..\vendor\stm32g4\cmsis\include;..\..\vendor\stm32g4\cmsis\device;..\..\shared\targets\vector_mini_st_g431;..\..\shared\targets;..\..\shared\protocol;..\..\shared\boot;..\..\shared\image;..\..\shared\checksum</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -710,7 +710,7 @@
               <MiscControls>-std=c11 -include generated_product_config.h -Oz -fno-math-errno -fno-trapping-math -Wall -Wextra</MiscControls>
               <Define>STM32G431xx,HSE_VALUE=8000000UL,YG_APP_LOADER_IMAGE=1,YG_APP_IMAGE_VERSION=TARGET_APP_VERSION,YG_APP_IMAGE_ROLE=1U</Define>
               <Undefine />
-              <IncludePath>.;..\..\platform\base;..\..\platform\mcu;..\..\platform\mcu\stm32g431;..\..\platform\boards;..\..\platform\sensors;..\..\platform\motors;..\..\platform\load;..\..\platform\kernel;..\..\platform\runtime;..\..\platform\commissioning;..\..\platform\protocol;..\..\vendor\stm32g4\cmsis\include;..\..\vendor\stm32g4\cmsis\device;..\..\shared\targets\vector_mini_st_g431;..\..\shared\targets;..\..\shared\protocol;..\..\shared\boot;..\..\shared\image;..\..\shared\checksum</IncludePath>
+              <IncludePath>.;..\..\platform\base;..\..\platform\mcu;..\..\platform\mcu\stm32g431;..\..\platform\boards;..\..\platform\sensors;..\..\platform\motors;..\..\platform\load;..\..\platform\kernel;..\..\platform\runtime;..\..\platform\commissioning;..\..\platform\protocol;..\..\compat\yg_legacy;..\..\vendor\stm32g4\cmsis\include;..\..\vendor\stm32g4\cmsis\device;..\..\shared\targets\vector_mini_st_g431;..\..\shared\targets;..\..\shared\protocol;..\..\shared\boot;..\..\shared\image;..\..\shared\checksum</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>

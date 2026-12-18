@@ -59,7 +59,11 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
                            float dt_s,
                            float effective_current_limit_a); /* [CTRL_ISR] 返回电机轴 iq_ref_a */
 
-#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+#ifndef CFG_ENABLE_CYCLIC_STREAM
+#define CFG_ENABLE_CYCLIC_STREAM 0
+#endif
+
+#if CFG_ENABLE_CYCLIC_STREAM
 void MotionCtrl_BeginOtgBrake(MotionKernelState *motion,
                               float pos_rad,
                               float vel_rad_s,

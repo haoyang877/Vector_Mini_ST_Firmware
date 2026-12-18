@@ -137,8 +137,14 @@ def parse_params_def(def_path: pathlib.Path) -> list[dict[str, Any]]:
 def resolve_sources(manifest: dict[str, Any]) -> list[str]:
     """根据 product.yaml 精确裁剪出参与编译的 C 源文件（未勾选积木 0 B Flash）。"""
     board = manifest["board"]
+    sensors = manifest["sensors"]
     features = manifest["features"]
     protocol = manifest["protocol"]
+    all_sensors = bool(features.get("all_sensors", False))
+    en_lin_hall = all_sensors or sensors["output"] == "linear_hall"
+    legacy_host_compat = bool(features.get("legacy_host_compat", False))
+    en_cyclic_stream = bool(features.get("cyclic_stream", legacy_host_compat))
+    en_legacy_s14 = bool(features.get("legacy_s14", legacy_host_compat or en_lin_hall))
 
     sources = [
         f"platform/boards/{board}/board_{board}.c",
@@ -152,6 +158,8 @@ def resolve_sources(manifest: dict[str, Any]) -> list[str]:
         "platform/runtime/param_store.c",
         "platform/runtime/axis_runtime.c",
     ]
+    if en_legacy_s14:
+        sources.append("compat/yg_legacy/legacy_schema14_xip.c")
     if features.get("load_notch", False):
         sources.append("platform/load/biquad_filter.c")
     if features.get("load_dob", False):
@@ -169,6 +177,10 @@ def resolve_sources(manifest: dict[str, Any]) -> list[str]:
                 "shared/protocol/yg_protocol_frame_codec.c",
             ]
         )
+        if en_cyclic_stream:
+            sources.append("platform/protocol/proto_yg_cyclic.c")
+        if legacy_host_compat:
+            sources.append("compat/yg_legacy/proto_yg_legacy.c")
     elif protocol == "mit_can":
         sources.append("platform/protocol/proto_mit_can.c")
     else:
@@ -190,6 +202,12 @@ def render_header(manifest: dict[str, Any]) -> str:
     en_abz = 1 if (all_sensors or sensors["rotor"] == "abz") else 0
     en_hall_sw = 1 if (all_sensors or sensors["rotor"] == "hall_switch") else 0
     en_lin_hall = 1 if (all_sensors or sensors["output"] == "linear_hall") else 0
+    legacy_host_compat = bool(features.get("legacy_host_compat", False))
+    en_direct_drive_hold = 1 if bool(features.get("direct_drive_hold", legacy_host_compat)) else 0
+    en_cyclic_stream = 1 if bool(features.get("cyclic_stream", legacy_host_compat)) else 0
+    en_legacy_s14 = (
+        1 if bool(features.get("legacy_s14", legacy_host_compat or bool(en_lin_hall))) else 0
+    )
 
     lines = [
         "/* 自动生成文件，禁止手工修改。来源：products/<name>/product.yaml */",
@@ -216,7 +234,10 @@ def render_header(manifest: dict[str, Any]) -> str:
         f"#define CFG_ENABLE_LOAD_DOB {1 if features.get('load_dob') else 0}",
         f"#define CFG_ENABLE_COMMISSIONING {1 if features.get('commissioning') else 0}",
         f"#define CFG_ENABLE_FACTORY_TEST {1 if features.get('factory_test_in_app') else 0}",
-        f"#define CFG_ENABLE_LEGACY_HOST_COMPAT {1 if features.get('legacy_host_compat') else 0}",
+        f"#define CFG_ENABLE_DIRECT_DRIVE_HOLD {en_direct_drive_hold}",
+        f"#define CFG_ENABLE_CYCLIC_STREAM {en_cyclic_stream}",
+        f"#define CFG_ENABLE_LEGACY_S14 {en_legacy_s14}",
+        f"#define CFG_ENABLE_LEGACY_HOST_COMPAT {1 if legacy_host_compat else 0}",
         "",
         "#endif /* GENERATED_PRODUCT_CONFIG_H */",
         "",

@@ -95,7 +95,11 @@ static void step_position_otg(MotionKernelState *motion,
     motion->otg_target = target_pos;
 }
 
-#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+#ifndef CFG_ENABLE_DIRECT_DRIVE_HOLD
+#define CFG_ENABLE_DIRECT_DRIVE_HOLD 0
+#endif
+
+#if CFG_ENABLE_DIRECT_DRIVE_HOLD
 static float filter_pos_vel_if_direct_drive(MotionKernelState *motion,
                                             const MotorConfig *cfg,
                                             const LoadModel *load,
@@ -156,6 +160,30 @@ static bool update_direct_drive_hold(
     {
         motion->hold_settle_s = 0.0f;
     }
+    return false;
+}
+#else
+static inline float filter_pos_vel_if_direct_drive(MotionKernelState *motion,
+                                                   const MotorConfig *cfg,
+                                                   const LoadModel *load,
+                                                   float raw_vel,
+                                                   float dt_s)
+{
+    (void)motion;
+    (void)cfg;
+    (void)load;
+    (void)dt_s;
+    return raw_vel;
+}
+
+static inline bool update_direct_drive_hold(
+    MotionKernelState *motion, bool otg_finished, float pos_err, float vel_fb, float dt_s)
+{
+    (void)motion;
+    (void)otg_finished;
+    (void)pos_err;
+    (void)vel_fb;
+    (void)dt_s;
     return false;
 }
 #endif
@@ -300,17 +328,12 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
             motion, pos_target, max_spd, cfg->limits.max_accel, cfg->limits.max_jerk, dt_s);
 
         float pos_err = motion->otg_pos - fb->joint_pos_rad;
-#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
         float vel_fb = filter_pos_vel_if_direct_drive(motion, cfg, load, fb->joint_vel_rad_s, dt_s);
         bool otg_finished =
             (motion->otg_pos == pos_target && motion->otg_vel == 0.0f && motion->otg_acc == 0.0f);
         bool freeze_int =
             (load->transmission.trans_ratio_rad_per_unit < 2.0f && cfg->tuning.pos_kd > 0.0f) &&
             update_direct_drive_hold(motion, otg_finished, pos_err, vel_fb, dt_s);
-#else
-        float vel_fb = fb->joint_vel_rad_s;
-        bool freeze_int = false;
-#endif
         /* 对齐现役 position_control：otg_vel + Kp*pos_err - Kd*vel_fb，避免 (1+Kd)*otg_vel 过冲 */
         float speed_cmd = MathFast_Clamp(motion->otg_vel + cfg->tuning.pos_kp * pos_err -
                                              cfg->tuning.pos_kd * vel_fb,
@@ -404,8 +427,8 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
     return MathFast_Clamp(iq_raw_a, -i_lim_a, i_lim_a);
 }
 
-#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
-/* 对齐现役 v1.14.12 MIT 4 kHz 末端积分、换向制动加速与直驱静稳退流常量 */
+#if CFG_ENABLE_CYCLIC_STREAM
+/* 周期 MIT 4 kHz 末端积分、换向制动加速与直驱静稳退流常量 */
 #define MIT_BRAKE_REVERSAL_S 0.040f
 #define MIT_INTEGRAL_RELEASE_S 0.060f
 #define MIT_INTEGRAL_ERROR_CAP_RAD 0.034906585f /* 输出轴 2° */

@@ -108,3 +108,21 @@ uint32_t MathFast_Crc32(const void *data, size_t length)
 {
     return ~MathFast_Crc32Update(0xFFFFFFFFU, data, length);
 }
+
+PLAT_COLD_FUNC int16_t MathFast_SatI16(float value)
+{
+    if (!isfinite(value))
+    {
+        return 0;
+    }
+    return (int16_t)MathFast_ClampFast(value, -32768.0f, 32767.0f);
+}
+
+PLAT_COLD_FUNC uint16_t MathFast_SatU16(float value)
+{
+    if (!isfinite(value))
+    {
+        return 0U;
+    }
+    return (uint16_t)MathFast_ClampFast(value, 0.0f, 65535.0f);
+}

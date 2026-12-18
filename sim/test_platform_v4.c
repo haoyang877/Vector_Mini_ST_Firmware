@@ -1922,8 +1922,8 @@ static void test_18_bus_pumping_idle_offset_and_fault_blackbox(void)
         .spi_profile = SensorFusion_GetMt6835Profile(),
     };
     assert(Axis_Init(&axis, &opt) == PLAT_OK);
-    assert(axis.scope_trig_mode == (uint8_t)SCOPE_TRIG_ON_FAULT &&
-           axis.scope_state == SCOPE_STATE_ARMED);
+    assert(axis.scope.trig_mode == (uint8_t)SCOPE_TRIG_ON_FAULT &&
+           axis.scope.state == SCOPE_STATE_ARMED);
     run_sim_ticks(&axis, 1U, 100U); /* 完成冷态零偏采集 */
     assert(axis.offsets.ready);
 
@@ -1943,12 +1943,12 @@ static void test_18_bus_pumping_idle_offset_and_fault_blackbox(void)
     run_cmd.payload.speed.speed_rad_s = 8.0f;
     assert(Axis_PostCommand(&axis, &run_cmd));
     run_sim_ticks(&axis, 1U, 1200U); /* 60 ms -> 300 samples -> ring wrapped */
-    assert(axis.scope_ring_wrapped == 1U && axis.scope_state == SCOPE_STATE_ARMED);
+    assert(axis.scope.ring_wrapped == 1U && axis.scope.state == SCOPE_STATE_ARMED);
 
     SimMcu_GetPlant(0U)->vbus_v = 45.0f; /* 注入突发过压故障，检验黑匣子自动冻结 */
     run_sim_ticks(&axis, 1U, 20U);
     assert(axis.state == AXIS_STATE_FAULT);
-    assert(axis.scope_state == SCOPE_STATE_DONE);
+    assert(axis.scope.state == SCOPE_STATE_DONE);
 
     ScopeSample bb[8];
     uint8_t got = 0U;

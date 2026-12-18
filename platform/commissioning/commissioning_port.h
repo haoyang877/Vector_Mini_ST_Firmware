@@ -247,39 +247,34 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
                                    const MotorConfig *cfg,
                                    const LoadModel *load); /* [CTRL_ISR] */
 
+/* 快环标定/辨识单拍输入快照（替代 16 参数列表，实现 4 寄存器零栈传递） */
+typedef struct
+{
+    float dt_s;
+    float ia_a;
+    float ib_a;
+    float ic_a;
+    float id_a;
+    float iq_a;
+    float vd_v;
+    float vq_v;
+    float vbus_v;
+    const SensorRaw *rotor_raw;
+    const SensorRaw *output_raw;
+    const AxisFeedback *fb;
+    const CommissioningObserverView *obs;
+} CommissioningFastInput;
+
 /**
- * @brief 20 kHz 快环推进标定激励与原始数据采集（保持 O(1) 有界耗时）。
+ * @brief 在 20 kHz Fast 域推进当前标定/辨识单拍并输出 3 原语驱动请求。
  * @param runner 任务运行器实例。
- * @param dt_s 快环周期（秒）。
- * @param ia_a A 相电流（A）。
- * @param ib_a B 相电流（A）。
- * @param ic_a C 相电流（A）。
- * @param id_a d 轴电流（A）。
- * @param iq_a q 轴电流（A）。
- * @param vd_v d 轴施加电压（V）。
- * @param vq_v q 轴施加电压（V）。
- * @param vbus_v 母线电压（V）。
- * @param rotor_raw 转子传感器原码。
- * @param output_raw 输出传感器原码。
- * @param fb 当前融合反馈。
+ * @param in 本拍电流/电压/传感器与观测器快照。
  * @param out_drive 输出 3 原语驱动请求。
  * @param out_fault_bit 失败时输出故障位。
  * @return 单拍执行状态。
  */
 CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
-                                               float dt_s,
-                                               float ia_a,
-                                               float ib_a,
-                                               float ic_a,
-                                               float id_a,
-                                               float iq_a,
-                                               float vd_v,
-                                               float vq_v,
-                                               float vbus_v,
-                                               const SensorRaw *rotor_raw,
-                                               const SensorRaw *output_raw,
-                                               const AxisFeedback *fb,
-                                               const CommissioningObserverView *obs,
+                                               const CommissioningFastInput *in,
                                                CommissioningDriveRequest *out_drive,
                                                uint32_t *out_fault_bit); /* [FAST_ISR] */
 

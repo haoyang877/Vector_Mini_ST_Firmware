@@ -15,5 +15,7 @@ void MathFast_SinCosQ15(uint16_t angle_q15, float *out_sin, float *out_cos);
 float MathFast_Atan2(float y, float x);
 uint32_t MathFast_Crc32Update(uint32_t crc_state, const void *data, size_t length);
 uint32_t MathFast_Crc32(const void *data, size_t length);
+int16_t MathFast_SatI16(float value);
+uint16_t MathFast_SatU16(float value);
 
 #endif /* MATH_FAST_H */

@@ -11,6 +11,8 @@
 #include "safety_guard.h"
 #include "commissioning_port.h"
 #include "param_store.h"
+#include "diag_scope.h"
+#include "cyclic_stream.h"
 
 /*
  * [维6/运行时] 五维正交单写者三域运行时契约：
@@ -19,9 +21,6 @@
  *   Notch/LPF 滤波链与慢保护（I^2*t / 温度 / 通信看门狗 / 无传感碰撞 / 堵转）；
  * - Service 域 (主循环)：协议、分仓参数、标定与辨识落盘、OTA 交接。
  */
-
-#define CYCLIC_STREAM_CAPACITY 8U
-#define CYCLIC_STREAM_TICKS_PER_MS 4U
 
 typedef struct
 {
@@ -38,62 +37,6 @@ typedef struct
     bool offsets_ready;
     uint16_t isr_cycles;
 } FastStatusSnap;
-
-typedef struct
-{
-    float pos_rad;
-    float vel_rad_s;
-    float acc_rad_s2;
-    float ff_nm;
-    uint32_t tick;
-    uint32_t master_ms;
-    bool settled;
-} CyclicStreamPoint;
-
-typedef struct
-{
-    uint32_t tick;
-    uint32_t master_ms;
-    float pos_rad;
-    float vel_rad_s;
-} CyclicFeedbackSnap;
-
-typedef struct
-{
-    CyclicStreamPoint points[CYCLIC_STREAM_CAPACITY];
-    CyclicStreamPoint previous;
-    CyclicMitCtrl mit;
-    float ref_acc_rad_s2;
-    uint32_t session;
-    uint32_t epoch;
-    uint32_t master_ms;
-    uint32_t local_tick;
-    uint32_t last_ms;
-    uint32_t applied_ms;
-    uint32_t sync_observed_ms;
-    uint32_t received;
-    uint32_t applied;
-    uint32_t rejected;
-    uint32_t missing;
-    uint32_t max_late_us;
-    uint16_t sequence;
-    uint8_t mode;
-    uint8_t head;
-    uint8_t count;
-    uint8_t period_ms;
-    bool synchronized;
-    bool braking;
-    bool brake_started;
-    bool disarming;
-    bool terminal_handback;
-    int8_t sync_error_ticks;
-    float origin_out_rad;
-    int32_t captured_output_urad;
-    int32_t captured_iq_ma;
-    CyclicFeedbackSnap feedback[2];
-    uint8_t feedback_head;
-    uint8_t feedback_count;
-} CyclicStreamState;
 
 typedef struct AxisRuntime
 {
@@ -145,9 +88,6 @@ typedef struct AxisRuntime
     uint32_t last_output_update_ms;
     uint32_t comm_epoch;
     float last_iq_ref_a;
-#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
-    float cyclic_vel_lpf_alpha;
-#endif
     bool output_seen;
     bool host_pos_unlimited;
     uint8_t last_comm_result;
@@ -188,18 +128,10 @@ typedef struct AxisRuntime
     HwSelfTestReport last_hw_check;
 
     /* 零额外缓冲区片上高速录波控制块（复用 scratch.scope_ws，与标定严格互斥） */
-    volatile uint8_t scope_state;
-    uint8_t scope_trig_mode;
-    uint8_t scope_ring_wrapped;
-    uint16_t scope_decim;
-    uint16_t scope_decim_cnt;
-    uint16_t scope_target_count;
-    volatile uint16_t scope_write_idx;
-    int16_t scope_trig_ma;
-    float scope_pos_anchor_rad;
+    DiagScopeState scope;
 
-#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
-    /* 现役 5 轴向日葵周期位置 / 4 kHz MIT 实时点队列（仅声明式启用时占 RAM） */
+#if CFG_ENABLE_CYCLIC_STREAM
+    /* 4 kHz 周期位置 / MIT 实时点队列（仅声明式启用时占 RAM） */
     CyclicStreamState cyclic;
 #endif
 } AxisRuntime;
@@ -262,16 +194,5 @@ void Axis_ReadParamStatus(const AxisRuntime *axis,
 bool Axis_ReadCoordinateCrc(const AxisRuntime *axis,
                             bool saved_only,
                             uint32_t *out_crc); /* [SERVICE] */
-
-#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
-uint16_t Axis_CyclicControl(AxisRuntime *axis,
-                            uint8_t operation,
-                            uint32_t session,
-                            const CyclicMitGains *gains,
-                            CyclicStatusSnap *out_status); /* [SERVICE] */
-void Axis_CyclicSync(AxisRuntime *axis, uint32_t session, uint32_t master_ms); /* [SERVICE] */
-void Axis_CyclicPoint(AxisRuntime *axis, const CyclicBroadcastPoint *point);   /* [SERVICE] */
-bool Axis_CyclicPopFeedback(AxisRuntime *axis, CyclicMitFeedbackFrame *out_fb); /* [SERVICE] */
-#endif
 
 #endif /* AXIS_RUNTIME_H */

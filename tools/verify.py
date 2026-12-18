@@ -205,10 +205,10 @@ def gate_architecture_boundaries() -> None:
             if re.search(r"#\s*if.*\b(?:MCU_|BOARD_|AT32|STM32)", text):
                 raise AssertionError(f"MCU/BOARD #if leaked into core: {path}")
 
-    for path in (ROOT / "platform/kernel").rglob("*.[ch]"):
+    for path in (ROOT / "platform").rglob("*.[ch]"):
         text = path.read_text(encoding="utf-8")
         if re.search(r"\bCFG_ENABLE_LEGACY_", text):
-            raise AssertionError(f"Legacy feature macro leaked into platform/kernel: {path}")
+            raise AssertionError(f"Legacy feature macro leaked into platform/: {path}")
 
     forbidden = re.compile(r'#\s*include\s*"(?:mcu_hal|board_spec|drive_foc|axis_runtime)\.h"')
     for path in (ROOT / "platform/protocol").rglob("*.[ch]"):
@@ -232,7 +232,10 @@ def gate_architecture_boundaries() -> None:
         "platform/kernel/drive_foc.h",
         "platform/kernel/motion_ctrl.h",
         "platform/runtime/param_store.h",
+        "platform/runtime/diag_scope.h",
+        "platform/runtime/cyclic_stream.h",
         "platform/commissioning/commissioning_port.h",
+        "platform/commissioning/commissioning_internal.h",
         "platform/runtime/axis_runtime.h",
         "platform/protocol/protocol_port.h",
         "platform/protocol/proto_yg_cyclic.h",

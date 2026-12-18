@@ -156,8 +156,11 @@ def resolve_sources(manifest: dict[str, Any]) -> list[str]:
         "platform/kernel/motion_ctrl.c",
         "platform/kernel/safety_guard.c",
         "platform/runtime/param_store.c",
+        "platform/runtime/diag_scope.c",
         "platform/runtime/axis_runtime.c",
     ]
+    if en_cyclic_stream:
+        sources.append("platform/runtime/cyclic_stream.c")
     if en_legacy_s14:
         sources.append("compat/yg_legacy/legacy_schema14_xip.c")
     if features.get("load_notch", False):
@@ -165,7 +168,13 @@ def resolve_sources(manifest: dict[str, Any]) -> list[str]:
     if features.get("load_dob", False):
         sources.append("platform/load/load_dob.c")
     if features.get("commissioning", False):
-        sources.append("platform/commissioning/commissioning_runner.c")
+        sources.extend(
+            [
+                "platform/commissioning/commissioning_runner.c",
+                "platform/commissioning/ident_plant.c",
+                "platform/commissioning/calib_angle.c",
+            ]
+        )
     if protocol == "yg_v2":
         sources.append("platform/protocol/proto_yg_v2.c")
     elif protocol == "yg_ext":

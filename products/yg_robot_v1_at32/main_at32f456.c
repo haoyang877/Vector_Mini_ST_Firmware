@@ -151,7 +151,7 @@ static bool svc_read_coord_crc(void *ctx, uint8_t axis, bool saved_only, uint32_
     return axis < PRODUCT_AXIS_COUNT && Axis_ReadCoordinateCrc(&axes[axis], saved_only, out_crc);
 }
 
-#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+#if CFG_ENABLE_CYCLIC_STREAM
 static uint16_t svc_cyclic_control(void *ctx,
                                    uint8_t axis,
                                    uint8_t operation,
@@ -377,7 +377,7 @@ int main(void)
         .read_saved_param = svc_read_saved_param,
         .read_param_status = svc_read_param_status,
         .read_coord_crc = svc_read_coord_crc,
-#if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
+#if CFG_ENABLE_CYCLIC_STREAM
         .cyclic_control = svc_cyclic_control,
         .cyclic_sync = svc_cyclic_sync,
         .cyclic_point = svc_cyclic_point,

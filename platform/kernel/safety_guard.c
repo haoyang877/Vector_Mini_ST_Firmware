@@ -1,16 +1,12 @@
 #include "safety_guard.h"
+#include "critical_section.h"
 #include "math_fast.h"
-#include "mcu_hal.h"
 
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
 
-#if defined(__clang__)
-#define SAFETY_COLD __attribute__((noinline, minsize))
-#else
-#define SAFETY_COLD
-#endif
+#define SAFETY_COLD PLAT_COLD_FUNC
 
 static uint32_t lowest_set_bit(uint32_t mask)
 {

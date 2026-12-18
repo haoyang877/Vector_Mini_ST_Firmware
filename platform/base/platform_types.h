@@ -15,12 +15,33 @@
 #define PLAT_Q15_TO_RAD (PLAT_TWO_PI / 65536.0f)
 #define PLAT_RAD_TO_Q15 (65536.0f / PLAT_TWO_PI)
 
-/* 20 kHz 快环热代码段标注（兼容 LTO 跨文件内联与 Keil 常规构建，由链接脚本放入 ER_FAST / ER_CCM） */
+/* 20 kHz 快环热代码段与冷代码段统一属性宏（收敛编译器方言，消除各模块重复 #if defined(__clang__)） */
 #if defined(__clang__) && defined(__arm__)
 #define PLAT_FAST_FUNC __attribute__((section(".fast_code")))
+#define PLAT_FAST_NOINLINE __attribute__((section(".fast_code"), noinline))
 #else
 #define PLAT_FAST_FUNC
+#define PLAT_FAST_NOINLINE
 #endif
+
+#if defined(__clang__)
+#define PLAT_NOINLINE __attribute__((noinline))
+#define PLAT_COLD_FUNC __attribute__((noinline, minsize))
+#define PLAT_MINSIZE_FUNC __attribute__((minsize))
+#else
+#define PLAT_NOINLINE
+#define PLAT_COLD_FUNC
+#define PLAT_MINSIZE_FUNC
+#endif
+
+/* 底层 3 原语功率执行指令（供 FOC 内核、离线标定与运行时共享，打破跨层反向依赖） */
+typedef enum
+{
+    DRIVE_PRIM_FREEWHEEL = 0,
+    DRIVE_PRIM_BRAKE_LOWSIDE = 1,
+    DRIVE_PRIM_OPEN_VOLTAGE = 2,
+    DRIVE_PRIM_CURRENT_DQ = 3,
+} DrivePrimitiveKind;
 
 /* 统一返回状态码（跨 HAL / 功率板 / 参数 / 运行时 / 协议共享） */
 typedef enum

@@ -145,7 +145,7 @@ def resolve_sources(manifest: dict[str, Any]) -> list[str]:
         "platform/motors/motor_model.c",
         "platform/load/load_model.c",
         "platform/sensors/sensor_fusion.c",
-        "platform/kernel/math_fast.c",
+        "platform/base/math_fast.c",
         "platform/kernel/drive_foc.c",
         "platform/kernel/motion_ctrl.c",
         "platform/kernel/safety_guard.c",

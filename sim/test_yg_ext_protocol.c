@@ -877,7 +877,7 @@ int main(void)
             AxisTelemetry tnow;
             Axis_ReadTelemetry(&axis, &tnow);
             if (fabsf(axis.motion.otg_pos - tnow.joint_pos_rad) <= 0.0010f &&
-                fabsf(axis.cyclic.out_vel_lpf_rad_s) <= 0.005f)
+                fabsf(axis.cyclic.mit.out_vel_lpf_rad_s) <= 0.005f)
             {
                 break;
             }
@@ -996,7 +996,7 @@ int main(void)
             AxisTelemetry tnow2;
             Axis_ReadTelemetry(&axis, &tnow2);
             if (fabsf(axis.motion.otg_pos - tnow2.joint_pos_rad) <= 0.0010f &&
-                fabsf(axis.cyclic.out_vel_lpf_rad_s) <= 0.005f)
+                fabsf(axis.cyclic.mit.out_vel_lpf_rad_s) <= 0.005f)
             {
                 break;
             }

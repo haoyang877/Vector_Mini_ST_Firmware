@@ -85,11 +85,7 @@ void Board_ClearGateDriverFault(uint8_t axis)
     (void)axis;
 }
 
-#if defined(__clang__)
-#define BOARD_COLD __attribute__((noinline, minsize))
-#else
-#define BOARD_COLD
-#endif
+#define BOARD_COLD PLAT_COLD_FUNC
 
 BOARD_COLD void Board_ResetOffsets(BoardOffsetState *offsets)
 {

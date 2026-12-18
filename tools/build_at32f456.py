@@ -46,7 +46,7 @@ ARMLINK = ARM_BIN / "armlink.exe"
 FROMELF = ARM_BIN / "fromelf.exe"
 
 PLATFORM_INCLUDE_DIRS = [
-    "platform/include",
+    "platform/base",
     "platform/mcu",
     "platform/mcu/at32f456",
     "platform/boards",

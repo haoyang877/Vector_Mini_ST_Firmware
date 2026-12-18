@@ -4,13 +4,8 @@
 
 #define MATH_INV_TWO_PI 0.1591549431f
 
-#if defined(__clang__)
-#define MATH_NOINLINE __attribute__((noinline))
-#define MATH_COLD __attribute__((noinline, minsize))
-#else
-#define MATH_NOINLINE
-#define MATH_COLD
-#endif
+#define MATH_NOINLINE PLAT_NOINLINE
+#define MATH_COLD PLAT_COLD_FUNC
 
 MATH_COLD float MathFast_Clamp(float value, float lower, float upper)
 {
@@ -93,10 +88,7 @@ MATH_COLD float MathFast_Atan2(float y, float x)
     return (y < 0.0f) ? -r : r;
 }
 
-#if defined(__clang__)
-__attribute__((minsize, noinline))
-#endif
-uint32_t
+PLAT_COLD_FUNC uint32_t
 MathFast_Crc32Update(uint32_t crc_state, const void *data, size_t length)
 {
     const uint8_t *bytes = (const uint8_t *)data;

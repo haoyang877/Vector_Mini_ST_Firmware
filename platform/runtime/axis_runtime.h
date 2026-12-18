@@ -6,6 +6,8 @@
 #include "sensor_port.h"
 #include "motor_model.h"
 #include "load_model.h"
+#include "drive_foc.h"
+#include "motion_ctrl.h"
 #include "safety_guard.h"
 #include "commissioning_port.h"
 #include "param_store.h"
@@ -18,28 +20,8 @@
  * - Service 域 (主循环)：协议、分仓参数、标定与辨识落盘、OTA 交接。
  */
 
-typedef enum
-{
-    DRIVE_PRIM_FREEWHEEL = 0,
-    DRIVE_PRIM_BRAKE_LOWSIDE = 1,
-    DRIVE_PRIM_OPEN_VOLTAGE = 2,
-    DRIVE_PRIM_CURRENT_DQ = 3,
-} DrivePrimitiveKind;
-
-typedef struct
-{
-    uint32_t seq;
-    DrivePrimitiveKind primitive;
-    uint8_t phase_mask_abc;
-    bool override_elec_angle;
-    uint16_t elec_angle_q15;
-    float d_ref;
-    float q_ref;
-    float current_limit_a;
-    bool reset_integrators;
-    bool clear_hw_fault;
-    bool run_observer;
-} FastCommandSnap;
+#define CYCLIC_STREAM_CAPACITY 8U
+#define CYCLIC_STREAM_TICKS_PER_MS 4U
 
 typedef struct
 {
@@ -56,56 +38,6 @@ typedef struct
     bool offsets_ready;
     uint16_t isr_cycles;
 } FastStatusSnap;
-
-typedef struct
-{
-    float sum_px;
-    float sum_py;
-    float sum_px2;
-    float sum_pxy;
-    float sum_py2;
-    uint32_t sample_cnt;
-    int32_t start_turns;
-    uint16_t valid_blocks;
-    uint16_t settle_wait_ticks;
-    float cx;
-    float cy;
-    float w_xx;
-    float w_xy;
-    float w_yy;
-    float center_norm; /* |c|/R 残余偏心占比，用于判定内部偏置已收敛 */
-    bool valid;
-} FluxGeomState;
-
-typedef struct
-{
-    float id_integral_v;
-    float iq_integral_v;
-    float fw_id_ref_a;
-    float id_filtered_a;
-    float iq_filtered_a;
-    float vbus_filtered_v;
-    float last_duty[3];
-    float prev_v_alpha_v;
-    float prev_v_beta_v;
-    bool prev_v_valid;
-    float observer_psi_alpha_wb;
-    float observer_psi_beta_wb;
-    float observer_bias_alpha_v;
-    float observer_bias_beta_v;
-    float observer_elec_rad;
-    float observer_corr_elec_rad;
-    float observer_corr_delta_rad;
-    float observer_elec_vel_rad_s;
-    int32_t observer_elec_turns;
-    uint32_t observer_epoch;
-    FluxGeomState observer_geom;
-    bool observer_valid;
-    bool observer_bias_freeze;
-} FocKernelState;
-
-#define CYCLIC_STREAM_CAPACITY 8U
-#define CYCLIC_STREAM_TICKS_PER_MS 4U
 
 typedef struct
 {
@@ -130,10 +62,8 @@ typedef struct
 {
     CyclicStreamPoint points[CYCLIC_STREAM_CAPACITY];
     CyclicStreamPoint previous;
-    float ref_pos_rad;
-    float ref_vel_rad_s;
+    CyclicMitCtrl mit;
     float ref_acc_rad_s2;
-    float ref_ff_nm;
     uint32_t session;
     uint32_t epoch;
     uint32_t master_ms;
@@ -154,42 +84,16 @@ typedef struct
     bool synchronized;
     bool braking;
     bool brake_started;
-    bool settled;
     bool disarming;
+    bool terminal_handback;
     int8_t sync_error_ticks;
     float origin_out_rad;
     int32_t captured_output_urad;
     int32_t captured_iq_ma;
-    float kp_nm_per_rad;
-    float kd_nm_per_rad_s;
-    float iq_per_nm;
-    float slew_a_per_tick;
-    bool terminal_integral;
-    bool terminal_handback;
-    float ki_a_per_out_rad_s;
-    float integral_limit_a;
-    float integral_a;
-    float out_vel_lpf_rad_s;
     CyclicFeedbackSnap feedback[2];
     uint8_t feedback_head;
     uint8_t feedback_count;
 } CyclicStreamState;
-
-typedef struct
-{
-    float speed_integral_effort; /* 输出端广义出力积分器（N·m 或 N） */
-    float speed_ramped;
-    float prev_speed_ref;
-    float otg_pos;
-    float otg_vel;
-    float otg_acc;
-    float otg_target;
-    float pos_vel_lpf;   /* 位置环高阻尼直驱轴 35 Hz 测速低通状态 */
-    float hold_settle_s; /* 位置环端点到位保持累计时间 (s) */
-    uint8_t hold_phase;  /* 0=MOVE 1=SETTLE 2=HOLD（静稳冻结防静差积风） */
-    bool pos_vel_lpf_init;
-    bool otg_initialized;
-} MotionKernelState;
 
 typedef struct AxisRuntime
 {

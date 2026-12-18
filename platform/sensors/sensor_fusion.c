@@ -6,11 +6,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#if defined(__clang__)
-#define SENSOR_COLD __attribute__((noinline, minsize))
-#else
-#define SENSOR_COLD
-#endif
+#define SENSOR_COLD PLAT_COLD_FUNC
 
 #ifndef CFG_ENABLE_SENSOR_SPI_ABS
 #define CFG_ENABLE_SENSOR_SPI_ABS 1
@@ -298,10 +294,7 @@ SENSOR_COLD void SensorFusion_Init(SensorFusionContext *ctx,
     }
 }
 
-#if defined(__clang__)
-__attribute__((noinline))
-#endif
-PLAT_FAST_FUNC void SensorFusion_BeginFast(SensorFusionContext *ctx, uint8_t axis, bool prefetched)
+PLAT_FAST_NOINLINE void SensorFusion_BeginFast(SensorFusionContext *ctx, uint8_t axis, bool prefetched)
 {
 #if CFG_ENABLE_SENSOR_SPI_ABS
     if (ctx->mode != FUSION_MODE_SENSORLESS && ctx->rotor_kind == SENSOR_KIND_SPI_ABS &&
@@ -318,10 +311,7 @@ PLAT_FAST_FUNC void SensorFusion_BeginFast(SensorFusionContext *ctx, uint8_t axi
 #endif
 }
 
-#if defined(__clang__)
-__attribute__((noinline))
-#endif
-PLAT_FAST_FUNC void SensorFusion_StepFast(SensorFusionContext *ctx,
+PLAT_FAST_NOINLINE void SensorFusion_StepFast(SensorFusionContext *ctx,
                            uint8_t axis,
                            float dt_s,
                            const uint16_t raw_adc[],

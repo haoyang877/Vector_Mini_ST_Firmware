@@ -1,5 +1,4 @@
 #include "commissioning_port.h"
-#include "axis_runtime.h"
 #include "math_fast.h"
 
 #include <math.h>
@@ -10,11 +9,7 @@
 #define CFG_ENABLE_SENSOR_LINEAR_HALL 1
 #endif
 
-#if defined(__clang__)
-#define COMM_COLD __attribute__((noinline, minsize))
-#else
-#define COMM_COLD
-#endif
+#define COMM_COLD PLAT_COLD_FUNC
 
 PlatformStatus Commissioning_Start(CommissioningRunner *runner,
                                    CommissioningTaskId task_id,

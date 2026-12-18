@@ -16,11 +16,7 @@
  * - Flash 编程严格执行 8 字节双字写入、关/复位/恢复数据缓存与关相硬拦截，绝不触碰 0x0801F800。
  */
 
-#if defined(__clang__)
-#define G431_COLD __attribute__((noinline, minsize))
-#else
-#define G431_COLD __attribute__((noinline))
-#endif
+#define G431_COLD PLAT_COLD_FUNC
 
 #define G431_CAN_RX_RING_SIZE 16U
 #define G431_FLASH_WAIT_POLLS 1000000U

@@ -516,7 +516,7 @@ float MotionCtrl_StepCyclicCascade(MotionKernelState *motion,
     return MathFast_Clamp(iq_raw_a, -i_lim_a, i_lim_a);
 }
 
-static float mit_terminal_current(CyclicStreamState *stream,
+static float mit_terminal_current(CyclicMitCtrl *mit,
                                   float base_a,
                                   float err_out_rad,
                                   float out_vel_rad_s,
@@ -529,17 +529,17 @@ static float mit_terminal_current(CyclicStreamState *stream,
                                   float dt_s)
 {
     const float limit_a =
-        stream->integral_limit_a < current_limit_a ? stream->integral_limit_a : current_limit_a;
+        mit->integral_limit_a < current_limit_a ? mit->integral_limit_a : current_limit_a;
     const float max_release_a = limit_a * (dt_s / MIT_INTEGRAL_RELEASE_S);
     const float release_a = slew_a < max_release_a ? slew_a : max_release_a;
-    float integral_a = MathFast_Clamp(stream->integral_a, -limit_a, limit_a);
+    float integral_a = MathFast_Clamp(mit->integral_a, -limit_a, limit_a);
     float weight = 0.0f;
     float clamp_a = limit_a;
     const float err_motor_sign = err_out_rad * out_dir_sign;
 
-    if (!stream->settled)
+    if (!mit->settled)
     {
-        const float ref_out = fabsf(stream->ref_vel_rad_s);
+        const float ref_out = fabsf(mit->ref_vel_rad_s);
         const float v_full = geared ? MIT_MOTION_SPEED_FULL_RAD_S : MIT_ROLL_MOTION_FULL_RAD_S;
         const float v_zero = geared ? MIT_MOTION_SPEED_ZERO_RAD_S : MIT_ROLL_MOTION_ZERO_RAD_S;
         float motion_lim =
@@ -569,7 +569,7 @@ static float mit_terminal_current(CyclicStreamState *stream,
             if (err_out_rad != 0.0f && integral_a * err_motor_sign >= 0.0f)
             {
                 const float dir = err_out_rad > 0.0f ? 1.0f : -1.0f;
-                const float rel_close = dir * (out_vel_lpf_rad_s - stream->ref_vel_rad_s);
+                const float rel_close = dir * (out_vel_lpf_rad_s - mit->ref_vel_rad_s);
                 if (rel_close > MIT_MOTION_CLOSING_FREEZE_RAD_S)
                 {
                     weight = 0.0f;
@@ -620,12 +620,12 @@ static float mit_terminal_current(CyclicStreamState *stream,
 
     if (weight > 0.0f)
     {
-        if ((!stream->settled || geared) && integral_a * err_motor_sign < 0.0f)
+        if ((!mit->settled || geared) && integral_a * err_motor_sign < 0.0f)
         {
             weight *= 4.0f;
         }
         const float step_a =
-            weight * stream->ki_a_per_out_rad_s * dt_s *
+            weight * mit->ki_a_per_out_rad_s * dt_s *
             MathFast_Clamp(err_out_rad, -MIT_INTEGRAL_ERROR_CAP_RAD, MIT_INTEGRAL_ERROR_CAP_RAD);
         if (step_a != 0.0f)
         {
@@ -640,11 +640,11 @@ static float mit_terminal_current(CyclicStreamState *stream,
             }
         }
     }
-    stream->integral_a = integral_a;
+    mit->integral_a = integral_a;
     return integral_a;
 }
 
-float MotionCtrl_StepCyclicMit(CyclicStreamState *stream,
+float MotionCtrl_StepCyclicMit(CyclicMitCtrl *mit,
                                MotionKernelState *motion,
                                const MotorConfig *cfg,
                                const LoadModel *load,
@@ -660,14 +660,14 @@ float MotionCtrl_StepCyclicMit(CyclicStreamState *stream,
                            : 1.0f;
     const float out_dir = (load->transmission.output_direction < 0) ? -1.0f : 1.0f;
     const bool geared = gear >= 2.0f;
-    const float damping_vel = geared ? fb->joint_vel_rad_s : stream->out_vel_lpf_rad_s;
-    const float err_out_rad = stream->ref_pos_rad - fb->joint_pos_rad;
-    const float base_a = (stream->kp_nm_per_rad * err_out_rad +
-                          stream->kd_nm_per_rad_s * (stream->ref_vel_rad_s - damping_vel) +
-                          stream->ref_ff_nm) *
-                         stream->iq_per_nm;
-    float requested_a = base_a + (stream->terminal_integral ? stream->integral_a : 0.0f);
-    float slew_a = stream->slew_a_per_tick;
+    const float damping_vel = geared ? fb->joint_vel_rad_s : mit->out_vel_lpf_rad_s;
+    const float err_out_rad = mit->ref_pos_rad - fb->joint_pos_rad;
+    const float base_a = (mit->kp_nm_per_rad * err_out_rad +
+                          mit->kd_nm_per_rad_s * (mit->ref_vel_rad_s - damping_vel) +
+                          mit->ref_ff_nm) *
+                         mit->iq_per_nm;
+    float requested_a = base_a + (mit->terminal_integral ? mit->integral_a : 0.0f);
+    float slew_a = mit->slew_a_per_tick;
 
     /* 制动/换向期自动放宽斜率至 40 ms 全程反转，防止旧驱动力矩在换向瞬间继续加速 */
     if (fabsf(fb->joint_vel_rad_s) > MIT_SETTLED_CREEP_MIN_RAD_S &&
@@ -675,13 +675,13 @@ float MotionCtrl_StepCyclicMit(CyclicStreamState *stream,
     {
         slew_a = fmaxf(slew_a, current_limit_a * (2.0f * dt_s / MIT_BRAKE_REVERSAL_S));
     }
-    if (stream->terminal_integral)
+    if (mit->terminal_integral)
     {
-        requested_a = base_a + mit_terminal_current(stream,
+        requested_a = base_a + mit_terminal_current(mit,
                                                     base_a,
                                                     err_out_rad,
                                                     fb->joint_vel_rad_s,
-                                                    stream->out_vel_lpf_rad_s,
+                                                    mit->out_vel_lpf_rad_s,
                                                     prev_iq_a,
                                                     slew_a,
                                                     current_limit_a,
@@ -699,12 +699,12 @@ float MotionCtrl_StepCyclicMit(CyclicStreamState *stream,
     float kt = cfg->electrical.torque_constant_nm_per_a;
     float tracked_effort = iq_out_a * kt * gear * out_dir * load->transmission.drive_efficiency;
     motion->speed_integral_effort = tracked_effort;
-    motion->speed_ramped = stream->ref_vel_rad_s;
-    motion->prev_speed_ref = stream->ref_vel_rad_s;
-    motion->otg_pos = stream->ref_pos_rad;
-    motion->otg_vel = stream->ref_vel_rad_s;
+    motion->speed_ramped = mit->ref_vel_rad_s;
+    motion->prev_speed_ref = mit->ref_vel_rad_s;
+    motion->otg_pos = mit->ref_pos_rad;
+    motion->otg_vel = mit->ref_vel_rad_s;
     motion->otg_acc = 0.0f;
-    motion->otg_target = stream->ref_pos_rad;
+    motion->otg_target = mit->ref_pos_rad;
     motion->pos_vel_lpf = fb->joint_vel_rad_s;
     motion->pos_vel_lpf_init = true;
     motion->hold_phase = 0U;

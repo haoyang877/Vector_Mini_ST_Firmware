@@ -25,13 +25,8 @@
 #define CFG_ENABLE_SENSOR_LINEAR_HALL 1
 #endif
 
-#if defined(__clang__)
-#define AXIS_COLD __attribute__((noinline, minsize))
-#define AXIS_MINSIZE __attribute__((minsize))
-#else
-#define AXIS_COLD
-#define AXIS_MINSIZE
-#endif
+#define AXIS_COLD PLAT_COLD_FUNC
+#define AXIS_MINSIZE PLAT_MINSIZE_FUNC
 
 static uint16_t record_cycle_stat(uint32_t elapsed, uint16_t *last, uint32_t *avg_q4, uint16_t *max_cyc)
 {
@@ -1194,8 +1189,8 @@ AXIS_MINSIZE void Axis_ControlTickOuter(AxisRuntime *axis)
         }
     }
 #if defined(CFG_ENABLE_LEGACY_HOST_COMPAT) && CFG_ENABLE_LEGACY_HOST_COMPAT
-    axis->cyclic.out_vel_lpf_rad_s +=
-        axis->cyclic_vel_lpf_alpha * (fb.joint_vel_rad_s - axis->cyclic.out_vel_lpf_rad_s);
+    axis->cyclic.mit.out_vel_lpf_rad_s +=
+        axis->cyclic_vel_lpf_alpha * (fb.joint_vel_rad_s - axis->cyclic.mit.out_vel_lpf_rad_s);
 #endif
 
     /* 3. 低速温度采集降频至 125 Hz (8 ms，首拍立采) 与智能栅驱故障 */
@@ -1326,7 +1321,7 @@ AXIS_MINSIZE void Axis_ControlTickOuter(AxisRuntime *axis)
                     cs->count = 0U;
                     if (!cs->braking)
                     {
-                        cs->terminal_handback = cs->terminal_integral;
+                        cs->terminal_handback = cs->mit.terminal_integral;
                     }
                     cs->braking = true;
                     cs->disarming = true;
@@ -1344,18 +1339,18 @@ AXIS_MINSIZE void Axis_ControlTickOuter(AxisRuntime *axis)
                             {
                                 float frac = (float)(axis->outer_tick_count - cs->previous.tick) /
                                              (float)(pt->tick - cs->previous.tick);
-                                cs->ref_pos_rad =
+                                cs->mit.ref_pos_rad =
                                     cs->previous.pos_rad + frac * (pt->pos_rad - cs->previous.pos_rad);
-                                cs->ref_vel_rad_s =
+                                cs->mit.ref_vel_rad_s =
                                     cs->previous.vel_rad_s +
                                     frac * (pt->vel_rad_s - cs->previous.vel_rad_s);
                                 cs->ref_acc_rad_s2 =
                                     cs->previous.acc_rad_s2 +
                                     frac * (pt->acc_rad_s2 - cs->previous.acc_rad_s2);
-                                cs->ref_ff_nm =
+                                cs->mit.ref_ff_nm =
                                     cs->previous.ff_nm + frac * (pt->ff_nm - cs->previous.ff_nm);
-                                cs->settled = cs->previous.settled && pt->settled &&
-                                              cs->previous.pos_rad == pt->pos_rad;
+                                cs->mit.settled = cs->previous.settled && pt->settled &&
+                                                  cs->previous.pos_rad == pt->pos_rad;
                             }
                             interpolated = true;
                             break;
@@ -1365,11 +1360,11 @@ AXIS_MINSIZE void Axis_ControlTickOuter(AxisRuntime *axis)
                         {
                             cs->max_late_us = late_us;
                         }
-                        cs->ref_pos_rad = pt->pos_rad;
-                        cs->ref_vel_rad_s = pt->vel_rad_s;
+                        cs->mit.ref_pos_rad = pt->pos_rad;
+                        cs->mit.ref_vel_rad_s = pt->vel_rad_s;
                         cs->ref_acc_rad_s2 = pt->acc_rad_s2;
-                        cs->ref_ff_nm = pt->ff_nm;
-                        cs->settled = pt->settled;
+                        cs->mit.ref_ff_nm = pt->ff_nm;
+                        cs->mit.settled = pt->settled;
                         cs->previous = *pt;
                         cs->head = (uint8_t)((cs->head + 1U) % CYCLIC_STREAM_CAPACITY);
                         --cs->count;
@@ -1383,7 +1378,8 @@ AXIS_MINSIZE void Axis_ControlTickOuter(AxisRuntime *axis)
                         {
                             uint32_t elapsed = axis->outer_tick_count - cs->previous.tick;
                             float dt_ext = (float)(elapsed < 8U ? elapsed : 8U) * 0.00025f;
-                            cs->ref_pos_rad = cs->previous.pos_rad + cs->previous.vel_rad_s * dt_ext;
+                            cs->mit.ref_pos_rad =
+                                cs->previous.pos_rad + cs->previous.vel_rad_s * dt_ext;
                         }
                         else
                         {
@@ -1437,7 +1433,7 @@ AXIS_MINSIZE void Axis_ControlTickOuter(AxisRuntime *axis)
             if (cyc_running && cs->mode == CYCLIC_OP_ARM_MIT && !cs->braking)
             {
                 float prev_iq = isfinite(axis->last_iq_ref_a) ? axis->last_iq_ref_a : 0.0f;
-                iq_ref_a = MotionCtrl_StepCyclicMit(cs,
+                iq_ref_a = MotionCtrl_StepCyclicMit(&cs->mit,
                                                     &axis->motion,
                                                     &axis->active_cfg,
                                                     &axis->active_load,
@@ -1451,8 +1447,8 @@ AXIS_MINSIZE void Axis_ControlTickOuter(AxisRuntime *axis)
                 if (cs->braking && !cs->brake_started)
                 {
                     MotionCtrl_BeginOtgBrake(&axis->motion,
-                                             cs->ref_pos_rad,
-                                             cs->ref_vel_rad_s,
+                                             cs->mit.ref_pos_rad,
+                                             cs->mit.ref_vel_rad_s,
                                              cs->ref_acc_rad_s2,
                                              axis->active_cfg.limits.max_accel,
                                              axis->active_cfg.limits.max_jerk);
@@ -1465,31 +1461,32 @@ AXIS_MINSIZE void Axis_ControlTickOuter(AxisRuntime *axis)
                                                         axis->active_cfg.limits.max_accel,
                                                         axis->active_cfg.limits.max_jerk,
                                                         axis->outer_dt_s);
-                    cs->ref_pos_rad = axis->motion.otg_pos;
-                    cs->ref_vel_rad_s = axis->motion.otg_vel;
+                    cs->mit.ref_pos_rad = axis->motion.otg_pos;
+                    cs->mit.ref_vel_rad_s = axis->motion.otg_vel;
                     cs->ref_acc_rad_s2 = axis->motion.otg_acc;
-                    cs->settled = done;
+                    cs->mit.settled = done;
                 }
                 iq_ref_a = MotionCtrl_StepCyclicCascade(&axis->motion,
                                                         &axis->load_filters,
                                                         &axis->active_cfg,
                                                         &axis->active_load,
-                                                        cs->ref_pos_rad,
-                                                        cs->ref_vel_rad_s,
+                                                        cs->mit.ref_pos_rad,
+                                                        cs->mit.ref_vel_rad_s,
                                                         cs->ref_acc_rad_s2,
                                                         &fb,
                                                         dob_comp_effort,
                                                         axis->outer_dt_s,
                                                         eff_limit_a);
-                if (cs->disarming && cs->brake_started && cs->settled)
+                if (cs->disarming && cs->brake_started && cs->mit.settled)
                 {
                     float win = cs->terminal_handback ? 0.0174532925f : 0.0017453293f;
-                    float v_chk = cs->terminal_handback ? fb.joint_vel_rad_s : cs->out_vel_lpf_rad_s;
-                    if (fabsf(cs->ref_pos_rad - fb.joint_pos_rad) <= win &&
+                    float v_chk =
+                        cs->terminal_handback ? fb.joint_vel_rad_s : cs->mit.out_vel_lpf_rad_s;
+                    if (fabsf(cs->mit.ref_pos_rad - fb.joint_pos_rad) <= win &&
                         fabsf(v_chk) <= 0.010f)
                     {
-                        axis->active_target.payload.position.pos_rad = cs->ref_pos_rad;
-                        axis->motion.otg_target = cs->ref_pos_rad;
+                        axis->active_target.payload.position.pos_rad = cs->mit.ref_pos_rad;
+                        axis->motion.otg_target = cs->mit.ref_pos_rad;
                         cs->mode = 0U;
                         cs->count = 0U;
                     }
@@ -2160,8 +2157,8 @@ static void fill_cyclic_status(const CyclicStreamState *cs, CyclicStatusSnap *ou
     out->mode = cs->mode;
     out->flags = (uint8_t)((cs->synchronized ? CYCLIC_FLAG_SYNCED : 0U) |
                            (cs->applied != 0U ? CYCLIC_FLAG_APPLIED : 0U) |
-                           ((cs->mode != 0U && cs->terminal_integral) ? CYCLIC_FLAG_MIT_TERMINAL
-                                                                      : 0U));
+                           ((cs->mode != 0U && cs->mit.terminal_integral) ? CYCLIC_FLAG_MIT_TERMINAL
+                                                                          : 0U));
     out->last_sequence = (cs->applied == 0U)
                              ? 0U
                              : (uint16_t)(cs->sequence - (uint16_t)(cs->last_ms - cs->applied_ms));
@@ -2210,7 +2207,7 @@ AXIS_COLD uint16_t Axis_CyclicControl(AxisRuntime *axis,
         if (cs->mode != 0U)
         {
             if (cs->session != session || cs->mode != operation || cs->disarming || cs->braking ||
-                cs->terminal_integral != req_terminal)
+                cs->mit.terminal_integral != req_terminal)
             {
                 code = 6U; /* BUSY */
             }
@@ -2237,9 +2234,9 @@ AXIS_COLD uint16_t Axis_CyclicControl(AxisRuntime *axis,
             }
             else
             {
-                float keep_lpf = cs->out_vel_lpf_rad_s;
+                float keep_lpf = cs->mit.out_vel_lpf_rad_s;
                 memset(cs, 0, sizeof(*cs));
-                cs->out_vel_lpf_rad_s = keep_lpf;
+                cs->mit.out_vel_lpf_rad_s = keep_lpf;
                 cs->session = session;
                 cs->mode = operation;
                 cs->epoch = axis->session_epoch;
@@ -2273,7 +2270,7 @@ AXIS_COLD uint16_t Axis_CyclicControl(AxisRuntime *axis,
                         fabsf(axis->motion.otg_acc) <= 1e-2f;
                     bool settled = otg_done &&
                                    fabsf(origin - tel.joint_pos_rad) <= 0.0017453293f &&
-                                   fabsf(cs->out_vel_lpf_rad_s) <= 0.010f;
+                                   fabsf(cs->mit.out_vel_lpf_rad_s) <= 0.010f;
                     if (!settled)
                     {
                         out_status->detail = CYCLIC_DETAIL_WAIT_SETTLED;
@@ -2283,11 +2280,11 @@ AXIS_COLD uint16_t Axis_CyclicControl(AxisRuntime *axis,
                     {
                         int32_t captured_urad =
                             (int32_t)(scaled >= 0.0f ? (scaled + 0.5f) : (scaled - 0.5f));
-                        float keep_lpf = cs->out_vel_lpf_rad_s;
+                        float keep_lpf = cs->mit.out_vel_lpf_rad_s;
                         float out_dir = (tel.output_direction < 0) ? -1.0f : 1.0f;
                         float iq_now = isfinite(axis->last_iq_ref_a) ? axis->last_iq_ref_a : 0.0f;
                         memset(cs, 0, sizeof(*cs));
-                        cs->out_vel_lpf_rad_s = keep_lpf;
+                        cs->mit.out_vel_lpf_rad_s = keep_lpf;
                         cs->session = session;
                         cs->mode = operation;
                         cs->epoch = axis->session_epoch;
@@ -2295,17 +2292,17 @@ AXIS_COLD uint16_t Axis_CyclicControl(AxisRuntime *axis,
                         cs->captured_output_urad = captured_urad;
                         if (operation == CYCLIC_OP_ARM_MIT && gains != NULL)
                         {
-                            cs->iq_per_nm =
+                            cs->mit.iq_per_nm =
                                 (out_dir * 1.0e6f) / (float)gains->torque_per_amp_unm_per_a;
-                            cs->kp_nm_per_rad = (float)gains->kp_unm_per_rad * 1.0e-6f;
-                            cs->kd_nm_per_rad_s = (float)gains->kd_unm_per_rad_s * 1.0e-6f;
-                            cs->slew_a_per_tick =
+                            cs->mit.kp_nm_per_rad = (float)gains->kp_unm_per_rad * 1.0e-6f;
+                            cs->mit.kd_nm_per_rad_s = (float)gains->kd_unm_per_rad_s * 1.0e-6f;
+                            cs->mit.slew_a_per_tick =
                                 (float)gains->current_slew_ua_per_s * 1.0e-6f * axis->outer_dt_s;
-                            cs->terminal_integral = req_terminal;
-                            cs->ki_a_per_out_rad_s =
-                                (float)gains->terminal_ki_unm_per_rad_s * 1.0e-6f * cs->iq_per_nm;
-                            cs->integral_limit_a =
-                                (float)gains->terminal_limit_unm * 1.0e-6f * fabsf(cs->iq_per_nm);
+                            cs->mit.terminal_integral = req_terminal;
+                            cs->mit.ki_a_per_out_rad_s = (float)gains->terminal_ki_unm_per_rad_s *
+                                                         1.0e-6f * cs->mit.iq_per_nm;
+                            cs->mit.integral_limit_a = (float)gains->terminal_limit_unm * 1.0e-6f *
+                                                       fabsf(cs->mit.iq_per_nm);
                             float iq_ma_f = iq_now * out_dir * 1000.0f;
                             cs->captured_iq_ma =
                                 (int32_t)(iq_ma_f >= 0.0f ? (iq_ma_f + 0.5f) : (iq_ma_f - 0.5f));
@@ -2325,7 +2322,7 @@ AXIS_COLD uint16_t Axis_CyclicControl(AxisRuntime *axis,
         {
             if (!cs->braking)
             {
-                cs->terminal_handback = cs->terminal_integral;
+                cs->terminal_handback = cs->mit.terminal_integral;
             }
             cs->braking = true;
             cs->disarming = true;

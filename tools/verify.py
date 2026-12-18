@@ -57,7 +57,7 @@ ARMCLANG = _ARM_BIN / "armclang.exe"
 FROMELF = _ARM_BIN / "fromelf.exe"
 
 INCLUDE_DIRS = [
-    "platform/include",
+    "platform/base",
     "platform/mcu",
     "platform/boards",
     "platform/sensors",
@@ -86,10 +86,119 @@ def run(cmd: list[str], cwd: pathlib.Path = ROOT) -> str:
     return proc.stdout + proc.stderr
 
 
+def _check_full_layer_dag() -> int:
+    """扫描全仓 .h/.c 真实 #include 依赖，强制执行严格 5 层无环 DAG 矩阵。"""
+    allowed_deps: dict[str, set[str]] = {
+        "platform/base": {"platform/base"},
+        "platform/mcu": {"platform/mcu", "platform/base", "shared"},
+        "platform/boards": {"platform/boards", "platform/base", "platform/mcu"},
+        "platform/motors": {"platform/motors", "platform/base"},
+        "platform/load": {"platform/load", "platform/base"},
+        "platform/sensors": {"platform/sensors", "platform/base", "platform/mcu"},
+        "platform/kernel": {
+            "platform/kernel",
+            "platform/base",
+            "platform/boards",
+            "platform/motors",
+            "platform/load",
+            "platform/sensors",
+        },
+        "platform/commissioning": {
+            "platform/commissioning",
+            "platform/base",
+            "platform/motors",
+            "platform/load",
+            "platform/sensors",
+        },
+        "platform/runtime": {
+            "platform/runtime",
+            "platform/base",
+            "platform/mcu",
+            "platform/boards",
+            "platform/motors",
+            "platform/load",
+            "platform/sensors",
+            "platform/kernel",
+            "platform/commissioning",
+            "compat",
+        },
+        "platform/protocol": {
+            "platform/protocol",
+            "platform/base",
+            "platform/kernel",
+            "shared",
+            "compat",
+        },
+        "compat": {
+            "compat",
+            "platform/base",
+            "platform/runtime",
+            "platform/protocol",
+            "platform/motors",
+            "platform/load",
+            "platform/sensors",
+            "platform/mcu",
+            "platform/boards",
+            "shared",
+        },
+        "products": {
+            "products",
+            "platform/base",
+            "platform/mcu",
+            "platform/runtime",
+            "platform/protocol",
+            "shared",
+        },
+    }
+
+    def layer_of(rel: str) -> str | None:
+        parts = rel.split("/")
+        if parts[0] == "platform" and len(parts) >= 2:
+            return f"platform/{parts[1]}"
+        if parts[0] in ("shared", "compat", "products"):
+            return parts[0]
+        return None
+
+    hdr_layer: dict[str, str] = {}
+    for top in ("platform", "shared", "compat", "products"):
+        base_dir = ROOT / top
+        if not base_dir.is_dir():
+            continue
+        for p in base_dir.rglob("*.h"):
+            lay = layer_of(p.relative_to(ROOT).as_posix())
+            if lay:
+                hdr_layer[p.name] = lay
+
+    checked_files = 0
+    violations: list[str] = []
+    inc_re = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.M)
+    for top in ("platform", "compat", "products"):
+        base_dir = ROOT / top
+        if not base_dir.is_dir():
+            continue
+        for p in sorted(base_dir.rglob("*")):
+            if p.suffix not in (".c", ".h"):
+                continue
+            rel = p.relative_to(ROOT).as_posix()
+            src_lay = layer_of(rel)
+            if src_lay not in allowed_deps:
+                continue
+            checked_files += 1
+            text = p.read_text(encoding="utf-8", errors="ignore")
+            for inc in inc_re.findall(text):
+                bn = pathlib.Path(inc).name
+                dst_lay = hdr_layer.get(bn)
+                if dst_lay and dst_lay not in allowed_deps[src_lay]:
+                    violations.append(f"{rel} ({src_lay}) -/-> {bn} ({dst_lay})")
+    if violations:
+        raise AssertionError("Layer DAG violations detected:\n  " + "\n  ".join(violations))
+    return checked_files
+
+
 def gate_architecture_boundaries() -> None:
-    """Gate 1：核心零 MCU/BOARD 条件编译、协议隔离与 11 头独立 DAG 编译。"""
+    """Gate 1：核心零 MCU/BOARD 条件编译、全仓 .h/.c 严格层间 DAG 与 16 头独立编译。"""
     print("=== Gate 1: Architecture & Dependency Boundaries ===")
-    for sub in ("platform/kernel", "platform/runtime", "platform/load"):
+    for sub in ("platform/base", "platform/kernel", "platform/runtime", "platform/load"):
         for path in (ROOT / sub).rglob("*.[ch]"):
             text = path.read_text(encoding="utf-8")
             if re.search(r"#\s*if.*\b(?:MCU_|BOARD_|AT32|STM32)", text):
@@ -101,14 +210,21 @@ def gate_architecture_boundaries() -> None:
         if forbidden.search(text):
             raise AssertionError(f"Forbidden hardware/core include in protocol: {path}")
 
+    checked_files = _check_full_layer_dag()
+
     headers = [
-        "platform/include/platform_types.h",
+        "platform/base/platform_types.h",
+        "platform/base/critical_section.h",
+        "platform/base/math_fast.h",
+        "platform/base/byte_codec.h",
         "platform/mcu/mcu_hal.h",
         "platform/boards/board_spec.h",
         "platform/sensors/sensor_port.h",
         "platform/motors/motor_model.h",
         "platform/load/load_model.h",
         "platform/kernel/safety_guard.h",
+        "platform/kernel/drive_foc.h",
+        "platform/kernel/motion_ctrl.h",
         "platform/runtime/param_store.h",
         "platform/commissioning/commissioning_port.h",
         "platform/runtime/axis_runtime.h",
@@ -135,7 +251,10 @@ def gate_architecture_boundaries() -> None:
                 *inc_flags,
             ]
         )
-    print(f"  PASS: {len(headers)}/11 standalone header DAG checks + zero core #if leakage")
+    print(
+        f"  PASS: {len(headers)}/{len(headers)} standalone header DAG checks + "
+        f"{checked_files} .h/.c strict layer matrix checks + zero core #if leakage"
+    )
 
 
 def gate_generate_and_sim() -> None:
@@ -391,6 +510,20 @@ def gate_armclang_cortex_m4() -> None:
     )
 
 
+BANNED_MAP_SYMBOLS = ("__aeabi_dadd", "__aeabi_dmul", "__aeabi_ddiv", "llround", "lroundf")
+
+
+def _check_map_no_bloat_symbols(map_rel: str, label: str) -> None:
+    """禁止意外链接软浮点 double / llround 膨胀库符号（保持 Cortex-M4F 单精度零污染）。"""
+    map_path = ROOT / map_rel
+    if not map_path.is_file():
+        return
+    text = map_path.read_text(encoding="utf-8", errors="ignore")
+    hit = [sym for sym in BANNED_MAP_SYMBOLS if re.search(rf"\b{re.escape(sym)}\b", text)]
+    if hit:
+        raise AssertionError(f"{label} linked banned soft-float/bloat symbols: {hit}")
+
+
 def gate_at32f456_full_link() -> dict | None:
     """Gate 5：AT32F456 双目标全量链接 + 体积/SRAM 预算 + 官方 OTA 打包校验。"""
     if not ARMCLANG.exists() or not FROMELF.exists():
@@ -416,6 +549,7 @@ def gate_at32f456_full_link() -> dict | None:
             raise AssertionError(
                 f"AT32 {name} total SRAM exceeded 32 KiB: {m.get('total_sram_used_bytes')} B"
             )
+        _check_map_no_bloat_symbols(m["map"], f"AT32 {name}")
         print(
             f"  [AT32F456  {name:10s}] .bin={m['bin_bytes']:5d} B | "
             f"ER_FAST={m['er_fast_bytes']:4d} B | "
@@ -462,6 +596,7 @@ def gate_stm32g431_full_link() -> dict | None:
             raise AssertionError(
                 f"G431 {name} static max stack exceeded 2 KiB: {m.get('max_stack_bytes')} B"
             )
+        _check_map_no_bloat_symbols(m["map"], f"G431 {name}")
         print(
             f"  [STM32G431 {name:10s}] .bin={m['bin_bytes']:5d} B | "
             f"ER_CCM={m['er_ccm_bytes']:4d} B | "

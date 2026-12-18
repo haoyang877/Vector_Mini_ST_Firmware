@@ -34,11 +34,7 @@ svm_modulate(float mod_alpha, float mod_beta, float min_duty, float max_duty, fl
     out_duty[2] = MathFast_ClampFast(0.5f + 0.5f * (vc + v_zero), min_duty, max_duty);
 }
 
-#if defined(__clang__)
-#define FOC_COLD __attribute__((noinline, minsize))
-#else
-#define FOC_COLD
-#endif
+#define FOC_COLD PLAT_COLD_FUNC
 
 #if CFG_ENABLE_OBSERVER
 #include <stddef.h>
@@ -346,10 +342,7 @@ void DriveFoc_Reset(FocKernelState *foc)
     foc->last_duty[2] = 0.5f;
 }
 
-#if defined(__clang__)
-__attribute__((noinline))
-#endif
-PLAT_FAST_FUNC void DriveFoc_StepFast(FocKernelState *foc,
+PLAT_FAST_NOINLINE void DriveFoc_StepFast(FocKernelState *foc,
                        const MotorConfig *cfg,
                        const BoardSpec *board,
                        const FastCommandSnap *cmd,

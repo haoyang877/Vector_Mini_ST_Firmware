@@ -2,6 +2,7 @@
 #define MCU_HAL_H
 
 #include "platform_types.h"
+#include "critical_section.h"
 
 /*
  * [维2] MCU 芯片原语契约：
@@ -42,9 +43,6 @@ void Mcu_StartIrqs(void);                                 /* [INIT] */
 uint32_t Mcu_TimeMs(void);                                /* [ATOMIC] */
 uint32_t Mcu_CyclesNow(void);                             /* [ATOMIC] */
 uint32_t Mcu_CyclesPerUs(void);                           /* [ATOMIC] */
-uint32_t Mcu_CriticalEnter(void);                         /* [ANY] */
-void Mcu_CriticalExit(uint32_t saved_mask);               /* [ANY] */
-void Mcu_MemoryBarrier(void);                             /* [ANY] */
 void Mcu_WatchdogKick(void);                              /* [SERVICE] */
 void Mcu_TriggerOuterIrq(uint8_t axis);                   /* [FAST_ISR] */
 void Mcu_RequestBootloader(uint32_t magic, uint32_t arg); /* [SERVICE] */

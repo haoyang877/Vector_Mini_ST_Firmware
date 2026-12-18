@@ -506,8 +506,12 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyLoad(CommissioningRunner *run
                                  runner->result.load_viscous_damping * fb->joint_vel_rad_s +
                                  runner->result.load_coulomb_friction * sign_v;
             float net_effort = out_effort - modeled_drag;
-            runner->task.load.acc_num += net_effort * alpha;
-            runner->task.load.acc_den += alpha * alpha;
+            /* 工具变量回归 J = sum(tau^2)/sum(tau*alpha)：消除带噪差分 alpha 平方导致的 EIV 向下衰减偏置 */
+            if (net_effort * alpha > 0.0f)
+            {
+                runner->task.load.acc_num += net_effort * net_effort;
+                runner->task.load.acc_den += net_effort * alpha;
+            }
         }
     }
 

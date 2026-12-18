@@ -238,16 +238,21 @@ static float run_speed_pi_effort(MotionKernelState *motion,
     float ff_effort = LoadModel_ComputeFeedforwardEffort(load, pos_fb, ff_vel_ref, ref_accel) +
                       ext_ff_effort + dob_comp_effort;
 
-    /* 后向欧拉 + Back-Calculation 抗饱和速度 PI；直驱到位 HOLD 态冻结误差积分保留支撑转矩 */
+    /* 条件积分抗饱和速度 PI：饱和时仅冻结同向积分（绝不因加速前馈/P 项短时饱和把积分器反向抽负）；
+     * 直驱到位 HOLD 态冻结误差积分保留静稳支撑转矩。 */
     float p_effort = cfg->tuning.speed_kp * err;
-    float int_cand = freeze_integral
-                         ? motion->speed_integral_effort
-                         : (motion->speed_integral_effort + cfg->tuning.speed_ki * err * dt_s);
-    float raw_effort = p_effort + int_cand + ff_effort;
-    float clamped = MathFast_Clamp(raw_effort, -max_output_effort, max_output_effort);
-    motion->speed_integral_effort =
-        MathFast_Clamp(int_cand + 0.5f * (clamped - raw_effort), -max_output_effort, max_output_effort);
-    return clamped;
+    float raw_pre = p_effort + motion->speed_integral_effort + ff_effort;
+    bool sat_hi = (raw_pre > max_output_effort);
+    bool sat_lo = (raw_pre < -max_output_effort);
+    if (!freeze_integral && ((!sat_hi && !sat_lo) || (sat_hi && err < 0.0f) || (sat_lo && err > 0.0f)))
+    {
+        motion->speed_integral_effort = MathFast_Clamp(
+            motion->speed_integral_effort + cfg->tuning.speed_ki * err * dt_s,
+            -max_output_effort,
+            max_output_effort);
+    }
+    return MathFast_Clamp(
+        p_effort + motion->speed_integral_effort + ff_effort, -max_output_effort, max_output_effort);
 }
 
 #if CFG_ENABLE_MIT_MODE

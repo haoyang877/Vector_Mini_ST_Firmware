@@ -94,8 +94,9 @@ SENSOR_COLD void SensorFusion_ConfigureObserver(SensorFusionContext *ctx,
                                                             : 0.0f;
     ctx->eso_accel_per_a = accel;
 
-    /* 共用角频基准：有惯量模型启用 0.5x 重极点三阶 ESO，否则零分支退化为二阶巴特沃斯 PLL */
-    float obs_hz = (accel > 0.0f) ? (0.50f * MathFast_ClampFast(hz, 15.0f, 300.0f)) : hz;
+    /* 共用角频基准：有惯量模型启用三阶 ESO（纠偏极点限幅 15..60 Hz，转矩前馈零相移直通同时大幅压低高频量化噪），
+     * 无惯量模型时零分支退化为二阶巴特沃斯 PLL */
+    float obs_hz = (accel > 0.0f) ? MathFast_ClampFast(0.45f * hz, 15.0f, 60.0f) : hz;
     float w = PLAT_TWO_PI * obs_hz;
     float w_dt = w * dt;
     float w2_dt = w * w_dt;

@@ -69,7 +69,7 @@ typedef struct
     uint32_t observer_epoch;
     FluxGeomState observer_geom;
     bool observer_valid;
-    bool observer_bias_freeze;
+    uint8_t observer_geom_mode; /* 0=自适应偏置与几何, 1=冻结偏置仅更新几何, 2=冻结偏置与几何 */
 } FocKernelState;
 
 typedef struct

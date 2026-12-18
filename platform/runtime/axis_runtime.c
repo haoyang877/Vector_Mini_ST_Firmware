@@ -162,7 +162,7 @@ static AXIS_COLD uint32_t step_commissioning_fast(AxisRuntime *axis,
         {
             DriveFoc_ResetObserver(&axis->foc, 0.0f, 0.0f, axis->active_cfg.electrical.flux_wb);
         }
-        axis->foc.observer_bias_freeze = req.freeze_observer_bias;
+        axis->foc.observer_geom_mode = req.observer_geom_mode;
         cmd->primitive = (DrivePrimitiveKind)req.primitive;
         cmd->phase_mask_abc = req.phase_mask_abc;
         cmd->override_elec_angle = req.override_elec_angle;
@@ -175,7 +175,7 @@ static AXIS_COLD uint32_t step_commissioning_fast(AxisRuntime *axis,
     }
     else
     {
-        axis->foc.observer_bias_freeze = false;
+        axis->foc.observer_geom_mode = 0U;
         cmd->run_observer = false;
         cmd->primitive = DRIVE_PRIM_FREEWHEEL;
         if (step_st == COMM_STEP_DONE_SAVE_USER)

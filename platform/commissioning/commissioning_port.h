@@ -101,7 +101,7 @@ typedef struct
     bool override_elec_angle;
     bool run_observer;
     bool reset_observer;
-    bool freeze_observer_bias;
+    uint8_t observer_geom_mode; /* 0=自适应偏置与几何, 1=冻结偏置仅更新几何, 2=冻结偏置与几何 */
     uint16_t elec_angle_q15;
     float d_ref;
     float q_ref;
@@ -214,9 +214,8 @@ typedef struct
     uint32_t rotor_obs_epoch;
     int32_t rotor_start_turns;
     float rotor_we_tgt;
-    float rotor_we_open;
-    float rotor_speed_ref_m;
-    float rotor_handoff_id_a;
+    float rotor_we_enc;
+    float rotor_speed_ref_e;
     float rotor_start_theta_rad;
     float rotor_spd_kp;
     float rotor_spd_ki;

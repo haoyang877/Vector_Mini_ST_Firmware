@@ -45,13 +45,13 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
         {
             memset(&scratch->rotor_ws, 0, sizeof(scratch->rotor_ws));
             runner->needs_observer = true;
-            float j_rot = load->dynamics.inertia_eq > 1e-6f ? fmaxf(j_in, 1e-4f) : 5e-4f;
+            float j_rot = load->dynamics.inertia_eq > 1e-6f ? fmaxf(j_in, 1e-5f) : 2e-4f;
             float inv_pp = 1.0f / (float)(cfg->electrical.pole_pairs > 0U ? cfg->electrical.pole_pairs : 1U);
-            /* 低带宽（~3.5 Hz）无感稳速 PI（直接折算到电角速度空间），远低于电频率防反激 */
-            const float w_spd = PLAT_TWO_PI * 3.5f;
-            runner->rotor_spd_kp = MathFast_Clamp((w_spd * j_rot) / kt, 0.04f, 1.5f) * inv_pp;
+            /* 按电机侧等效惯量极点配置的临界阻尼低带宽稳速 PI（~3 Hz，远低于电频率防反激与 50 Hz 振荡） */
+            const float w_spd = PLAT_TWO_PI * 3.0f;
+            runner->rotor_spd_kp = MathFast_Clamp((1.6f * w_spd * j_rot) / kt, 0.003f, 1.5f) * inv_pp;
             runner->rotor_spd_ki =
-                MathFast_Clamp((0.25f * w_spd * w_spd * j_rot) / kt, 0.30f, 12.0f) * inv_pp;
+                MathFast_Clamp((0.64f * w_spd * w_spd * j_rot) / kt, 0.03f, 12.0f) * inv_pp;
         }
         else
         {

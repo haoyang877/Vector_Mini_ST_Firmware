@@ -63,6 +63,12 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibElecZero(CommissioningRunner *ru
     return COMM_STEP_RUNNING;
 }
 
+static inline CommissioningStepStatus fail_rotor_calib(uint32_t *out_fault_bit)
+{
+    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+    return COMM_STEP_FAILED;
+}
+
 /*
  * 无感磁链观测器闭环构建 1024 点转子线性化 LUT（同步求方向与无静摩擦偏置电零位）：
  * - Stage 0..1：复用 d 轴对齐与单电周期判向，免先验标定即获得方向与粗电零位；
@@ -87,7 +93,7 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
     }
     if (obs == NULL)
     {
-        goto fail_calib;
+        return fail_rotor_calib(out_fault_bit);
     }
 
     if (runner->stage < 2U)
@@ -172,7 +178,7 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
         }
         if (st2 >= 50000U) /* 2.5 s 满速锁定超时 */
         {
-            goto fail_calib;
+            return fail_rotor_calib(out_fault_bit);
         }
         return COMM_STEP_RUNNING;
     }
@@ -180,7 +186,7 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
     /* Stage 3（纯无感归心 + 冻结几何锁）与 Stage 4（1024 分箱采样）共用纯无感低带宽稳速驱动 */
     if (!obs->valid || obs->elec_vel_rad_s < 0.25f * w_e_tgt)
     {
-        goto fail_calib;
+        return fail_rotor_calib(out_fault_bit);
     }
 
     float v_err = w_e_tgt - obs->elec_vel_rad_s;
@@ -231,7 +237,7 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
         }
         if (st3 >= 80000U) /* 4.0 s 归心与几何锁定超时 */
         {
-            goto fail_calib;
+            return fail_rotor_calib(out_fault_bit);
         }
         return COMM_STEP_RUNNING;
     }
@@ -241,7 +247,7 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
     const uint32_t target_turns = 8U;
     if (!obs->geom_valid || obs->epoch != runner->task.rotor.obs_epoch)
     {
-        goto fail_calib;
+        return fail_rotor_calib(out_fault_bit);
     }
 
     runner->task.rotor.travel_q15 += (int16_t)(directed_q15 - runner->task.rotor.prev_dir_q15);
@@ -281,7 +287,7 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
         int32_t exp_turns = (int32_t)(target_turns * pp);
         if (d_turns < exp_turns - 1 || d_turns > exp_turns + 1)
         {
-            goto fail_calib;
+            return fail_rotor_calib(out_fault_bit);
         }
         runner->completed_task = COMM_TASK_CALIB_ROTOR_LUT;
         runner->active_task = COMM_TASK_NONE;
@@ -293,13 +299,9 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
     }
     if (++runner->stage_ticks >= 160000U) /* 8.0 s 采样超时 */
     {
-        goto fail_calib;
+        return fail_rotor_calib(out_fault_bit);
     }
     return COMM_STEP_RUNNING;
-
-fail_calib:
-    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-    return COMM_STEP_FAILED;
 }
 
 COMM_COLD bool Comm_FinalizeRotorLut(CommissioningRunner *runner)

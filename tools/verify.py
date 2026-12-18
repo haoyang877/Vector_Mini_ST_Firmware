@@ -326,8 +326,32 @@ def _check_keil_uvprojx_sync() -> int:
     return checked_targets
 
 
+def _check_no_goto() -> int:
+    """强制执行 STYLE.md 零 goto 铁律：全仓自有 C/C++ 源码禁止任何 goto 跳转。"""
+    strip_re = re.compile(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'", re.S)
+    goto_re = re.compile(r"\bgoto\b")
+    checked = 0
+    violations: list[str] = []
+    for sub in ("platform", "compat", "products", "shared", "sim"):
+        base = ROOT / sub
+        if not base.exists():
+            continue
+        for path in sorted(base.rglob("*.[ch]")):
+            checked += 1
+            cleaned = strip_re.sub(
+                lambda m: "\n" * m.group(0).count("\n"),
+                path.read_text(encoding="utf-8"),
+            )
+            for idx, line in enumerate(cleaned.splitlines(), start=1):
+                if goto_re.search(line):
+                    violations.append(f"{path.relative_to(ROOT).as_posix()}:{idx}")
+    if violations:
+        raise AssertionError("Forbidden goto statement found:\n  " + "\n  ".join(violations))
+    return checked
+
+
 def gate_architecture_boundaries() -> None:
-    """Gate 1：核心零 MCU/BOARD 条件编译、严格层间 DAG、契约/工程同步与 23 头独立编译。"""
+    """Gate 1：核心零 MCU/BOARD 条件编译、零 goto、严格层间 DAG、契约/工程同步与 26 头独立编译。"""
     print("=== Gate 1: Architecture & Dependency Boundaries ===")
     for sub in ("platform/base", "platform/kernel", "platform/runtime", "platform/load"):
         for path in (ROOT / sub).rglob("*.[ch]"):
@@ -346,6 +370,7 @@ def gate_architecture_boundaries() -> None:
         if forbidden.search(text):
             raise AssertionError(f"Forbidden hardware/core include in protocol: {path}")
 
+    checked_no_goto = _check_no_goto()
     checked_files = _check_full_layer_dag()
     checked_contracts = _check_target_contracts_sync()
     checked_uv_targets = _check_keil_uvprojx_sync()
@@ -399,8 +424,8 @@ def gate_architecture_boundaries() -> None:
         )
     print(
         f"  PASS: {len(headers)}/{len(headers)} strict header DAG checks + "
-        f"{checked_files} .h/.c layer checks + {checked_contracts} target contracts + "
-        f"{checked_uv_targets} Keil .uvprojx targets synced"
+        f"{checked_files} .h/.c layer checks + {checked_no_goto} zero-goto checks + "
+        f"{checked_contracts} target contracts + {checked_uv_targets} Keil .uvprojx targets synced"
     )
 
 

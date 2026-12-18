@@ -14,7 +14,7 @@
 优先删除重复逻辑；接口服务真实需求；重构保持约定行为。
 新代码直接遵循本规范，已有代码在触及时整理；大范围重构单独计划，不夹带全仓改名。
 
-- 适用于 `platform/`、`products/`、`shared/`、`sim/`、`tests/` 和 `tools/` 中的自有代码。
+- 适用于 `platform/`、`compat/`、`products/`、`shared/`、`sim/`、`tests/` 和 `tools/` 中的自有代码。
 - `vendor/` 下的厂商 CMSIS 与外设 SDK 保持原样，不统一格式也不改写上游源码。
 - 根目录 `.editorconfig`、`.clang-format` 和 `pyproject.toml`（Ruff）是格式来源，不新增模块级竞争规则。
 
@@ -76,6 +76,7 @@ target、measured、filtered、applied；标志使用 requested、active、valid
 
 - 四空格、无 Tab、Allman 大括号，所有 if/else/for/while/do 语句体使用大括号。
   目标 100 列；中文注释人工适当换行。超过四层嵌套时优先整理流程。
+- **严禁使用 `goto` 语句**：自有 C/C++ 代码（`platform/`、`compat/`、`products/`、`shared/`、`sim/`）禁止出现任何 `goto` 跳转或标签式流程跳转；多分支失败收敛使用早返回或静态辅助函数，循环与窗口控制使用结构化布尔状态变量，由 `tools/verify.py` Gate 1 全仓静态拦截。
 - 有副作用的步骤按执行顺序展开，不把多个初始化/业务调用串在 &&、|| 或逗号表达式中。
   纯条件判断可使用短路表达式；失败流程明确保留原调用顺序。
 - 能在编译期确定的数据使用静态初始化；需要运行信息时才增加初始化步骤。
@@ -118,7 +119,7 @@ target、measured、filtered、applied；标志使用 requested、active、valid
 
 | 内容 | 执行方式 |
 | --- | --- |
-| 架构依赖边界、24 头严格警告 DAG、目标契约与 `.uvprojx` 双向同步 | `python tools/verify.py`（Gate 1~2） |
+| 架构依赖边界、26 头严格警告 DAG、零 `goto` 检查、目标契约与 `.uvprojx` 双向同步 | `python tools/verify.py`（Gate 1~2） |
 | 闭环物理仿真（含 UBSan/ASan 零 UB）、体积/栈审计与双 MCU 声明式预算链接 + OTA 校验 | `python tools/verify.py`（Gate 3~6） |
 | 单元测试（含共享黄金向量）、CLI 离线仿真、Ruff 检查与文档卫生 | `python tools/verify.py`（Gate 7~9） |
 | 干净工作树发布清单生成与相对基线增量审计 | `python tools/release.py` |

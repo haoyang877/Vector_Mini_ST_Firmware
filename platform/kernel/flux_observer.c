@@ -194,19 +194,24 @@ OBS_COLD void FluxObserver_StepFast(FluxObserverState *obs,
     }
     else
     {
-        if (g->sample_cnt == 0U && obs->elec_turns != g->start_turns)
+        bool do_accum = false;
+        if (g->sample_cnt == 0U)
         {
-            g->start_turns = obs->elec_turns;
-            goto accum_sample;
+            if (obs->elec_turns != g->start_turns)
+            {
+                g->start_turns = obs->elec_turns;
+                do_accum = true;
+            }
         }
-        if (g->sample_cnt > 0U)
+        else
         {
             int32_t cyc = obs->elec_turns - g->start_turns;
             int32_t blk_cyc = FLUX_GEOM_BLOCK_CYCLES;
             if (obs->geom_mode == (uint8_t)OBS_GEOM_FREEZE_BIAS)
             {
                 /* 冻结偏置精锁阶段按整数机械圈 (≥2 圈且 ≥16 电周期) 积分，使机械低阶与齿槽严格正交归零 */
-                int32_t pp = (cfg->electrical.pole_pairs > 0U) ? (int32_t)cfg->electrical.pole_pairs : 1;
+                int32_t pp =
+                    (cfg->electrical.pole_pairs > 0U) ? (int32_t)cfg->electrical.pole_pairs : 1;
                 blk_cyc = 2 * pp;
                 while (blk_cyc < 16)
                 {
@@ -217,12 +222,11 @@ OBS_COLD void FluxObserver_StepFast(FluxObserverState *obs,
             {
                 geom_updated = solve_observer_geom(obs, gamma, flux, dt_s);
                 reset_geom_accum(g, obs->elec_turns);
-                if (g->settle_wait_ticks > 0U)
-                {
-                    goto skip_accum;
-                }
             }
-        accum_sample:;
+            do_accum = (g->settle_wait_ticks == 0U);
+        }
+        if (do_accum)
+        {
             g->sum_px += px;
             g->sum_py += py;
             g->sum_px2 += px * px;
@@ -231,7 +235,6 @@ OBS_COLD void FluxObserver_StepFast(FluxObserverState *obs,
             g->sample_cnt++;
         }
     }
-skip_accum:;
 
     float prev_corr = obs->corr_elec_rad;
     float corr_angle = next_angle;

@@ -2267,6 +2267,293 @@ static void test_20_foc_core_upgrades_and_3shunt_kcl(void)
     puts("[PASS] Test 20: 3-Shunt KCL Exclusion, DPWM_MIN/Phase-Safe Overmod, Vbus FF & Complex-Vector PI");
 }
 
+static void test_21_21bit_mt6835_and_model_aided_eso(void)
+{
+    /* Part A: 验证 MT6835 完整 21-bit 亚 Q15 微步分辨率与 200+ 圈无尾数退化多圈追踪 */
+    SimMcu_ResetAll();
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 14U;
+    p->rotor_angle_rad = 0.0;
+
+    SensorFusionContext ctx;
+    SensorFusion_Init(&ctx,
+                      FUSION_MODE_SINGLE_ROTOR,
+                      SENSOR_KIND_SPI_ABS,
+                      SENSOR_KIND_NONE,
+                      14U,
+                      1.0f,
+                      300.0f,
+                      NULL);
+    SensorFusion_SetSpiProfile(&ctx, SensorFusion_GetMt6835Profile());
+
+    uint16_t dummy_adc[MCU_ADC_CH_COUNT];
+    memset(dummy_adc, 0, sizeof(dummy_adc));
+    AxisFeedback fb0;
+    AxisFeedback fb1;
+
+    SensorFusion_BeginFast(&ctx, 0U, false);
+    SensorFusion_StepFast(&ctx, 0U, 5e-5f, dummy_adc, 0.0f, false, 0.0f, 0.0f, &fb0);
+    assert((fb0.health_flags & SENSOR_HEALTH_ROTOR_ONLINE) != 0U);
+
+    /* 步进 17/2^21 圈 (5.093e-5 rad，仅为半个 Q15 步长，原 16-bit 截断会完全归零) */
+    const double micro_step_rad = 17.0 * (double)PLAT_U21_TO_RAD;
+    p->rotor_angle_rad = micro_step_rad;
+    SensorFusion_BeginFast(&ctx, 0U, false);
+    SensorFusion_StepFast(&ctx, 0U, 5e-5f, dummy_adc, 0.0f, false, 0.0f, 0.0f, &fb1);
+    float micro_err = fabsf((fb1.rotor_pos_rad - fb0.rotor_pos_rad) - (float)micro_step_rad);
+    assert(micro_err < 4.0e-6f);
+
+    /* 正转 250 圈再反转 50 圈（净 200 圈，穿越 300 次 21-bit 回绕边界），再验证亚 Q15 创新量精度 */
+    for (int k = 1; k <= 1000; ++k)
+    {
+        p->rotor_angle_rad = (double)k * (0.25 * (double)PLAT_TWO_PI);
+        SensorFusion_BeginFast(&ctx, 0U, false);
+        SensorFusion_StepFast(&ctx, 0U, 5e-5f, dummy_adc, 0.0f, false, 0.0f, 0.0f, &fb1);
+    }
+    for (int k = 1; k <= 200; ++k)
+    {
+        p->rotor_angle_rad = (250.0 - 0.25 * (double)k) * (double)PLAT_TWO_PI;
+        SensorFusion_BeginFast(&ctx, 0U, false);
+        SensorFusion_StepFast(&ctx, 0U, 5e-5f, dummy_adc, 0.0f, false, 0.0f, 0.0f, &fb1);
+    }
+    assert(ctx.rotor_turns == 200);
+    /* 静置归零速度与误差状态后，施加 16 个 21-bit 计数（半个 Q15）微步，确认增量误差无尾数塌陷 */
+    ctx.pll_vel_rad_s = 0.0f;
+    ctx.obs_pos_err_rad = 0.0f;
+    p->rotor_angle_rad = 200.0 * (double)PLAT_TWO_PI + 16.0 * (double)PLAT_U21_TO_RAD;
+    SensorFusion_BeginFast(&ctx, 0U, false);
+    SensorFusion_StepFast(&ctx, 0U, 5e-5f, dummy_adc, 0.0f, false, 0.0f, 0.0f, &fb1);
+    float post200_u21_err =
+        fabsf((float)ctx.prev_rotor_u21 * PLAT_U21_TO_RAD - 16.0f * PLAT_U21_TO_RAD);
+    assert(post200_u21_err < 4.0e-6f);
+
+    /* Part B: 14-bit 磁编 1:1 直驱下，同参数对比纯 90 Hz 二阶 PLL vs 20 kHz 模型前馈三阶 ESO
+     * - B1: 35 Hz 速度环带宽（PLL 稳定区内同口径对比相位滞后、跟踪误差与 14-bit 量化导致的 iq 噪声）
+     * - B2: 75 Hz 高带宽速度环（超出 90 Hz PLL 稳定边界，验证 ESO 仍实现近零相移稳健跟踪） */
+    float track_rms[2] = {0.0f, 0.0f};
+    float phase_lag_deg[2] = {0.0f, 0.0f};
+    float iq_noise_rms[2] = {0.0f, 0.0f};
+    const float j_nom = 0.000485f;
+    const float bw_v = 35.0f;
+    const float w_v = PLAT_TWO_PI * bw_v;
+    const float kp_v = 2.0f * 0.85f * w_v * j_nom;
+    const float ki_v = w_v * w_v * j_nom;
+
+    for (unsigned mode = 0U; mode < 2U; ++mode)
+    {
+        SimMcu_ResetAll();
+        static AxisRuntime axis;
+        SimAxisPlant *mp = SimMcu_GetPlant(0U);
+        mp->pole_pairs = 21U;
+        mp->rs_ohm = 1.95f;
+        mp->ls_h = 0.00073f;
+        mp->flux_wb = 0.0175f;
+        mp->inertia_kg_m2 = j_nom;
+        mp->damping_nm_s_per_rad = 0.0003f;
+        mp->vbus_v = 24.0f;
+
+        AxisInitOptions opt = {
+            .axis_index = 0U,
+            .pwm_freq_hz = 20000U,
+            .outer_freq_hz = 4000U,
+            .rotor_sensor = SENSOR_KIND_SPI_ABS,
+            .output_sensor = SENSOR_KIND_NONE,
+            .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+            .preset_fn = NULL,
+        };
+        assert(Axis_Init(&axis, &opt) == PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_motor_pole_pairs, PARAM_TYPE_U32, 21U) == PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_motor_rs_ohm, PARAM_TYPE_F32, f32_to_bits(1.95f)) ==
+               PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_motor_ld_h, PARAM_TYPE_F32, f32_to_bits(0.00073f)) ==
+               PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_motor_lq_h, PARAM_TYPE_F32, f32_to_bits(0.00073f)) ==
+               PLAT_OK);
+        assert(Axis_WriteParam(
+                   &axis, PARAM_ID_motor_flux_wb, PARAM_TYPE_F32, f32_to_bits(0.0175f)) == PLAT_OK);
+        assert(Axis_WriteParam(
+                   &axis, PARAM_ID_current_bandwidth_hz, PARAM_TYPE_F32, f32_to_bits(1200.0f)) ==
+               PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_speed_pll_hz, PARAM_TYPE_F32, f32_to_bits(90.0f)) ==
+               PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_speed_kp, PARAM_TYPE_F32, f32_to_bits(kp_v)) ==
+               PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_speed_ki, PARAM_TYPE_F32, f32_to_bits(ki_v)) ==
+               PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_max_speed, PARAM_TYPE_F32, f32_to_bits(40.0f)) ==
+               PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_max_accel, PARAM_TYPE_F32, f32_to_bits(2500.0f)) ==
+               PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_current_limit_a, PARAM_TYPE_F32, f32_to_bits(7.0f)) ==
+               PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_comm_timeout_ms, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+        if (mode == 1U)
+        {
+            /* 注入标称惯量模型开启 20 kHz 三阶 ESO（保持完全相同的速度环 Kp/Ki 与 90 Hz 基准） */
+            assert(Axis_WriteParam(
+                       &axis, PARAM_ID_load_inertia_eq, PARAM_TYPE_F32, f32_to_bits(j_nom)) ==
+                   PLAT_OK);
+        }
+        run_sim_ticks(&axis, 1U, 100U);
+
+        /* 1) 稳态低速 3.0 rad/s 下量化噪引起的 iq 高频噪声对比 */
+        AxisCommand scmd;
+        memset(&scmd, 0, sizeof(scmd));
+        scmd.op = CMD_OP_SET_TARGET;
+        scmd.mode = CTRL_MODE_SPEED;
+        scmd.payload.speed.speed_rad_s = 3.0f;
+        assert(Axis_PostCommand(&axis, &scmd));
+        run_sim_ticks(&axis, 1U, 4000U);
+
+        float iq_sum = 0.0f;
+        float iq_sq_sum = 0.0f;
+        const unsigned n_noise = 4000U;
+        for (unsigned k = 0U; k < n_noise; ++k)
+        {
+            run_sim_ticks(&axis, 1U, 1U);
+            float iq = axis.fast_status_buf[axis.fast_status_idx].iq_a;
+            iq_sum += iq;
+            iq_sq_sum += iq * iq;
+        }
+        float iq_mean = iq_sum / (float)n_noise;
+        iq_noise_rms[mode] = sqrtf(fmaxf(iq_sq_sum / (float)n_noise - iq_mean * iq_mean, 0.0f));
+
+        /* 2) 35 Hz 正弦速度指令闭环跟踪：DFT 提取相位滞后与真实速度跟踪 RMS */
+        const float f_sin = 35.0f;
+        const float amp = 3.5f;
+        float err_sq = 0.0f;
+        float re_y = 0.0f;
+        float im_y = 0.0f;
+        const unsigned n_warm = 2000U;
+        const unsigned n_eval = 4000U; /* 精确 7 个 35 Hz 整周期 */
+        for (unsigned k = 0U; k < n_warm + n_eval; ++k)
+        {
+            float t_s = (float)k * 5e-5f;
+            float ph = PLAT_TWO_PI * f_sin * t_s;
+            float v_ref = 8.0f + amp * sinf(ph);
+            if ((k % 5U) == 0U)
+            {
+                scmd.payload.speed.speed_rad_s = v_ref;
+                assert(Axis_PostCommand(&axis, &scmd));
+            }
+            run_sim_ticks(&axis, 1U, 1U);
+            if (k >= n_warm)
+            {
+                float v_true = mp->rotor_vel_rad_s;
+                float e = v_true - v_ref;
+                err_sq += e * e;
+                float y_ac = v_true - 8.0f;
+                re_y += y_ac * sinf(ph);
+                im_y += y_ac * cosf(ph);
+            }
+        }
+        track_rms[mode] = sqrtf(err_sq / (float)n_eval);
+        phase_lag_deg[mode] = -atan2f(im_y, re_y) * (180.0f / PLAT_PI);
+    }
+
+    /* Part C: 75 Hz 高带宽 ESO 跟踪 + +35% 惯量失配 + 0.20 N·m 外部阶跃负载稳健性 */
+    SimMcu_ResetAll();
+    static AxisRuntime axis_mis;
+    SimAxisPlant *pm = SimMcu_GetPlant(0U);
+    pm->pole_pairs = 21U;
+    pm->rs_ohm = 1.95f;
+    pm->ls_h = 0.00073f;
+    pm->flux_wb = 0.0175f;
+    pm->inertia_kg_m2 = j_nom * 1.35f; /* 真机惯量比控制器模型大 +35% */
+    pm->damping_nm_s_per_rad = 0.0003f;
+    pm->vbus_v = 24.0f;
+
+    AxisInitOptions opt_m = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis_mis, &opt_m) == PLAT_OK);
+    assert(Axis_WriteParam(&axis_mis, PARAM_ID_motor_pole_pairs, PARAM_TYPE_U32, 21U) == PLAT_OK);
+    assert(Axis_WriteParam(&axis_mis, PARAM_ID_motor_rs_ohm, PARAM_TYPE_F32, f32_to_bits(1.95f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis_mis, PARAM_ID_motor_ld_h, PARAM_TYPE_F32, f32_to_bits(0.00073f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis_mis, PARAM_ID_motor_lq_h, PARAM_TYPE_F32, f32_to_bits(0.00073f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(
+               &axis_mis, PARAM_ID_motor_flux_wb, PARAM_TYPE_F32, f32_to_bits(0.0175f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis_mis, PARAM_ID_speed_pll_hz, PARAM_TYPE_F32, f32_to_bits(90.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(
+               &axis_mis, PARAM_ID_speed_bandwidth_hz, PARAM_TYPE_F32, f32_to_bits(75.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis_mis, PARAM_ID_load_inertia_eq, PARAM_TYPE_F32, f32_to_bits(j_nom)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis_mis, PARAM_ID_max_speed, PARAM_TYPE_F32, f32_to_bits(40.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis_mis, PARAM_ID_max_accel, PARAM_TYPE_F32, f32_to_bits(2500.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis_mis, PARAM_ID_current_limit_a, PARAM_TYPE_F32, f32_to_bits(7.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis_mis, PARAM_ID_comm_timeout_ms, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+    run_sim_ticks(&axis_mis, 1U, 100U);
+
+    AxisCommand mcmd;
+    memset(&mcmd, 0, sizeof(mcmd));
+    mcmd.op = CMD_OP_SET_TARGET;
+    mcmd.mode = CTRL_MODE_SPEED;
+    /* 75 Hz 高带宽 + 35% 惯量失配下先跑 55 Hz 正弦跟踪，再切 10 rad/s + 0.20 N·m 阶跃外扰 */
+    float hi_err_sq = 0.0f;
+    for (unsigned k = 0U; k < 4000U; ++k)
+    {
+        float t_s = (float)k * 5e-5f;
+        float v_ref = 8.0f + 3.0f * sinf(PLAT_TWO_PI * 55.0f * t_s);
+        if ((k % 5U) == 0U)
+        {
+            mcmd.payload.speed.speed_rad_s = v_ref;
+            assert(Axis_PostCommand(&axis_mis, &mcmd));
+        }
+        run_sim_ticks(&axis_mis, 1U, 1U);
+        if (k >= 1600U)
+        {
+            float e = pm->rotor_vel_rad_s - v_ref;
+            hi_err_sq += e * e;
+        }
+    }
+    float hi_track_rms = sqrtf(hi_err_sq / 2400.0f);
+
+    mcmd.payload.speed.speed_rad_s = 10.0f;
+    assert(Axis_PostCommand(&axis_mis, &mcmd));
+    run_sim_ticks(&axis_mis, 1U, 4000U);
+    pm->load_torque_nm = 0.20f;
+    run_sim_ticks(&axis_mis, 1U, 4000U);
+
+    AxisTelemetry mtel;
+    Axis_ReadTelemetry(&axis_mis, &mtel);
+    printf("  MT6835 21b: micro_err=%.2e rad, post200rev_err=%.2e rad | "
+           "14b-Enc 35Hz Track: PLL err=%.3f (lag %.1f deg) -> ESO err=%.3f (lag %.1f deg) | "
+           "iq_noise: %.4f -> %.4f A | 75Hz+J35%% 55Hz_err=%.3f, +0.2Nm vel=%.3f, dist_acc=%.1f\n",
+           micro_err,
+           post200_u21_err,
+           track_rms[0],
+           phase_lag_deg[0],
+           track_rms[1],
+           phase_lag_deg[1],
+           iq_noise_rms[0],
+           iq_noise_rms[1],
+           hi_track_rms,
+           pm->rotor_vel_rad_s,
+           axis_mis.fusion.eso_dist_accel);
+    assert(iq_noise_rms[1] < iq_noise_rms[0] * 0.60f);
+    assert(track_rms[1] < track_rms[0] * 0.25f);
+    assert(fabsf(phase_lag_deg[1]) < 6.0f);
+    assert(hi_track_rms < 1.0f);
+    assert(mtel.state == AXIS_STATE_RUN && mtel.fault_bits == 0U);
+    assert(fabsf(pm->rotor_vel_rad_s - 10.0f) < 0.05f);
+    assert(axis_mis.fusion.eso_dist_accel < -200.0f);
+    puts("[PASS] Test 21: MT6835 21-bit Multi-Turn Precision & 20kHz Model-Aided 3rd-Order ESO");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2290,6 +2577,7 @@ int main(void)
     test_18_bus_pumping_idle_offset_and_fault_blackbox();
     test_19_flux_observer_calib_anti_harmonic_and_preserve_p();
     test_20_foc_core_upgrades_and_3shunt_kcl();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (20/20)");
+    test_21_21bit_mt6835_and_model_aided_eso();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (21/21)");
     return 0;
 }

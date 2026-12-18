@@ -5,12 +5,12 @@
 #include <stddef.h>
 #include <string.h>
 
-static bool is_pos_finite(float v)
+static PLAT_COLD_FUNC bool is_pos_finite(float v)
 {
     return isfinite(v) && v > 0.0f;
 }
 
-static bool is_nonneg_finite(float v)
+static PLAT_COLD_FUNC bool is_nonneg_finite(float v)
 {
     return isfinite(v) && v >= 0.0f;
 }

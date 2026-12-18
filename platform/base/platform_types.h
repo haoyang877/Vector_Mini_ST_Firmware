@@ -17,6 +17,9 @@
 #define PLAT_DEG_TO_RAD (PLAT_PI / 180.0f)
 #define PLAT_Q15_TO_RAD (PLAT_TWO_PI / 65536.0f)
 #define PLAT_RAD_TO_Q15 (65536.0f / PLAT_TWO_PI)
+#define PLAT_U21_COUNTS 2097152U
+#define PLAT_U21_MASK 0x1FFFFFU
+#define PLAT_U21_TO_RAD (PLAT_TWO_PI / 2097152.0f)
 
 /* 跨层公共魔数（Bootloader 交接与产品身份页） */
 #define BOOT_REQUEST_MAGIC 0x424F4F54U /* "BOOT" */

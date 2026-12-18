@@ -40,7 +40,11 @@ void Axis_SyncSafetyAndFilters(AxisRuntime *axis)
     axis->fusion.inv_gear_ratio =
         axis->fusion.gear_ratio > 1e-6f ? (1.0f / axis->fusion.gear_ratio) : 1.0f;
     axis->fusion.calib.output_direction = axis->active_load.transmission.output_direction;
-    SensorFusion_SetPllBandwidth(&axis->fusion, axis->param_store.ram.speed_pll_hz, axis->fast_dt_s);
+    SensorFusion_ConfigureObserver(&axis->fusion,
+                                   axis->param_store.ram.speed_pll_hz,
+                                   axis->active_cfg.electrical.torque_constant_nm_per_a,
+                                   axis->active_load.dynamics.inertia_eq,
+                                   axis->fast_dt_s);
     SensorFusion_SetAbzCpr(&axis->fusion, axis->param_store.ram.abz_cpr);
 
     /* 按电流环带宽预计算齿槽超前时间与高速渐出区间（0 ISR 除法，通用适配任意槽数与带宽） */

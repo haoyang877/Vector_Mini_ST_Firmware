@@ -42,17 +42,38 @@ typedef union
     float f32;
 } ParamScalar;
 
+/* 紧凑 16B 二次幂步长参数元数据（id + 4B 字偏移 + attr[type:2|perm:2|flags:4] + 3×标量，0 未对齐访问） */
 typedef struct
 {
     uint16_t id;
-    uint8_t type; /* ParamType */
-    uint8_t perm; /* ParamPermission */
-    uint16_t offset_bytes;
-    uint16_t flags;
+    uint8_t word_offset; /* offsetof(UserParamRam, field) / 4U */
+    uint8_t attr;        /* bits[1:0]=type, bits[3:2]=perm, bits[7:4]=flags */
     ParamScalar default_val;
     ParamScalar min_val;
     ParamScalar max_val;
 } ParamMeta;
+
+typedef char param_meta_size_check[(sizeof(ParamMeta) == 16U) ? 1 : -1];
+
+static inline uint8_t ParamMeta_Type(const ParamMeta *meta)
+{
+    return (uint8_t)(meta->attr & 0x03U);
+}
+
+static inline uint8_t ParamMeta_Perm(const ParamMeta *meta)
+{
+    return (uint8_t)((meta->attr >> 2U) & 0x03U);
+}
+
+static inline uint8_t ParamMeta_Flags(const ParamMeta *meta)
+{
+    return (uint8_t)(meta->attr >> 4U);
+}
+
+static inline size_t ParamMeta_OffsetBytes(const ParamMeta *meta)
+{
+    return (size_t)meta->word_offset * 4U;
+}
 
 typedef struct
 {

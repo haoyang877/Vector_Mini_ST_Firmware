@@ -64,7 +64,8 @@ typedef struct
 typedef struct
 {
     SensorKind kind;
-    uint16_t angle_q15;   /* 单圈绝对角 0..65535 = [0, 2*pi) */
+    uint16_t angle_q15;   /* 单圈绝对角高 16 位 0..65535 = [0, 2*pi)（兼容标定与电角度） */
+    uint32_t angle_u21;   /* 单圈绝对角完整 21 位 0..2097151 = [0, 2*pi)（保 MT6835 满分辨率） */
     int32_t delta_counts; /* 增量编码器本拍增量（ABZ） */
     uint16_t sin_raw;     /* 模拟正余弦原始码（LinearHall） */
     uint16_t cos_raw;
@@ -127,22 +128,28 @@ typedef struct
     float speed_pll_hz;
     float pll_kp_dt;
     float pll_ki_dt;
+    float eso_accel_per_a; /* 转子等效电磁角加速度增益 Kt*G^2/J_eq（0=零分支退化为二阶 PLL） */
+    float eso_b3_dt;       /* 三阶 ESO 扰动加速度积分增益（二阶 PLL 模式为 0.0） */
     float sensor_latency_s;
     uint32_t abz_cpr;
     float abz_q15_per_count;
     const SpiAbsChipProfile *spi_profile;
     SensorCalibView calib;
 
-    /* 运行时连续追踪状态 */
+    /* 运行时连续追踪状态（纯 32-bit 圈数+21-bit 单圈角 + 增量误差状态，零 int64 库开销与零万圈精度退化） */
     bool initialized;
     bool multiturn_locked;
     bool abz_index_locked;
     uint16_t prev_rotor_q15;
-    int64_t rotor_accum_q15;
+    uint32_t prev_rotor_u21;
+    int32_t rotor_turns;
     float joint_anchor_rad;
-    int64_t joint_anchor_rotor_q15;
+    int32_t joint_anchor_turns;
+    uint32_t joint_anchor_u21;
+    float obs_pos_err_rad;
     float pll_pos_rad;
     float pll_vel_rad_s;
+    float eso_dist_accel; /* 三阶 ESO 估计的转子等效外扰/摩擦角加速度 (rad/s^2) */
     uint32_t prev_abz_count;
     uint32_t abz_index_count;
     uint8_t hall_prev_state;
@@ -171,9 +178,18 @@ const SpiAbsChipProfile *SensorFusion_GetTle5012Profile(void); /* [ATOMIC] TLE50
 void SensorFusion_SetSpiProfile(SensorFusionContext *ctx,
                                 const SpiAbsChipProfile *profile); /* [INIT] */
 
-void SensorFusion_SetPllBandwidth(SensorFusionContext *ctx,
-                                  float speed_pll_hz,
-                                  float fast_dt_s); /* [INIT/CTRL_ISR] */
+void SensorFusion_ConfigureObserver(SensorFusionContext *ctx,
+                                    float speed_pll_hz,
+                                    float kt_nm_per_a,
+                                    float load_inertia_eq,
+                                    float fast_dt_s); /* [INIT/CTRL_ISR] 统一配置 PLL/ESO 观测器 */
+
+static inline void SensorFusion_SetPllBandwidth(SensorFusionContext *ctx,
+                                                float speed_pll_hz,
+                                                float fast_dt_s)
+{
+    SensorFusion_ConfigureObserver(ctx, speed_pll_hz, 0.0f, 0.0f, fast_dt_s);
+}
 
 void SensorFusion_SetAbzCpr(SensorFusionContext *ctx, uint32_t abz_cpr); /* [INIT/CTRL_ISR] */
 
@@ -202,6 +218,7 @@ void SensorFusion_StepFast(SensorFusionContext *ctx,
                            uint8_t axis,
                            float dt_s,
                            const uint16_t raw_adc[],
+                           float rotor_iq_eff_a,
                            bool observer_valid,
                            float observer_elec_rad,
                            float observer_elec_vel_rad_s,

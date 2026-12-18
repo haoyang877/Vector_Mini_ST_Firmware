@@ -303,6 +303,7 @@ static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, 
     }
 
     axis->state = next_state;
+    axis->fusion.eso_dist_accel = 0.0f;
     if (next_state == AXIS_STATE_CALIBRATE)
     {
         DiagScope_Disarm(&axis->scope);
@@ -405,7 +406,13 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
                               axis->fast_dt_s);
     }
 
-    /* 直接写入双缓冲后台槽，省去每拍 48 B AxisFeedback 栈拷贝 */
+    /* 直接写入双缓冲后台槽，省去每拍 48 B AxisFeedback 栈拷贝；
+     * RUN 态注入上一拍剥离齿槽前馈的净加速电流供 20 kHz Model-Aided ESO 零相移预测速度。 */
+    bool need_rotor_sensor = (cmd.primitive == DRIVE_PRIM_CURRENT_DQ && !cmd.override_elec_angle);
+    const FastStatusSnap *prev_fast = &axis->fast_status_buf[axis->fast_status_idx];
+    float eso_iq_eff_a = (axis->state == AXIS_STATE_RUN && need_rotor_sensor && axis->offsets.ready)
+                             ? (prev_fast->iq_a - prev_fast->iq_cog_ff_a)
+                             : 0.0f;
     uint8_t next_s = axis->fast_status_idx ^ 1U;
     FastStatusSnap *snap = &axis->fast_status_buf[next_s];
     AxisFeedback *fb = &snap->feedback;
@@ -413,6 +420,7 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
                           axis->axis_index,
                           axis->fast_dt_s,
                           raw_adc,
+                          eso_iq_eff_a,
                           axis->observer.valid,
                           axis->observer.corr_elec_rad,
                           axis->observer.elec_vel_rad_s,
@@ -429,7 +437,6 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
     uint32_t comm_fault = try_step_commissioning_fast(axis, &elec, fb, &cmd);
 
     bool hw_bkin = Mcu_PwmHwFaultActive(axis->axis_index);
-    bool need_rotor_sensor = (cmd.primitive == DRIVE_PRIM_CURRENT_DQ && !cmd.override_elec_angle);
     bool sensor_ok = (fb->health_flags & SENSOR_HEALTH_ROTOR_ONLINE) != 0U;
     uint32_t fast_faults = Safety_EvalFast(&axis->safety,
                                            axis->offsets.ready ? elec.ia_a : 0.0f,

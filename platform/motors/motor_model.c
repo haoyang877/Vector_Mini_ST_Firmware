@@ -3,7 +3,7 @@
 #include <math.h>
 #include <stddef.h>
 
-static bool is_positive_finite(float value)
+static PLAT_COLD_FUNC bool is_positive_finite(float value)
 {
     return isfinite(value) && value > 0.0f;
 }

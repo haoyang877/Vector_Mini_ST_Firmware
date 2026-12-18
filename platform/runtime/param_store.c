@@ -16,14 +16,15 @@
 #define SCALAR_PARAM_TYPE_I32(v) {.i32 = (int32_t)(v)}
 #define SCALAR_PARAM_TYPE_F32(v) {.f32 = (float)(v)}
 
-/* 位于 Flash .rodata 的按 ID 升序元数据表（0 字节 RAM） */
+/* 位于 Flash .rodata 的按 ID 升序 16B 对齐元数据表（0 字节 RAM） */
+typedef char user_param_ram_word_offset_check[(sizeof(UserParamRam) <= 1020U) ? 1 : -1];
+
 static const ParamMeta s_param_table[] = {
 #define PARAM_ENTRY(id, field, c_type, ptype, perm, flags, def_v, min_v, max_v, unit, desc)        \
     {(id),                                                                                         \
-     (uint8_t)(ptype),                                                                             \
-     (uint8_t)(perm),                                                                              \
-     (uint16_t)offsetof(UserParamRam, field),                                                      \
-     (uint16_t)(flags),                                                                            \
+     (uint8_t)(offsetof(UserParamRam, field) / 4U),                                                \
+     (uint8_t)(((uint8_t)(ptype) & 0x03U) | (((uint8_t)(perm) & 0x03U) << 2U) |                    \
+               (((uint8_t)(flags) & 0x0FU) << 4U)),                                                \
      SCALAR_##ptype(def_v),                                                                        \
      SCALAR_##ptype(min_v),                                                                        \
      SCALAR_##ptype(max_v)},
@@ -46,23 +47,24 @@ static ParamScalar bits_to_scalar(uint32_t bits)
 static uint32_t read_field_bits(const UserParamRam *ram, const ParamMeta *meta)
 {
     uint32_t bits = 0U;
-    memcpy(&bits, ((const uint8_t *)ram) + meta->offset_bytes, sizeof(bits));
+    memcpy(&bits, ((const uint8_t *)ram) + ParamMeta_OffsetBytes(meta), sizeof(bits));
     return bits;
 }
 
 static void write_field_bits(UserParamRam *ram, const ParamMeta *meta, uint32_t bits)
 {
-    memcpy(((uint8_t *)ram) + meta->offset_bytes, &bits, sizeof(bits));
+    memcpy(((uint8_t *)ram) + ParamMeta_OffsetBytes(meta), &bits, sizeof(bits));
 }
 
 static bool validate_value(const ParamMeta *meta, const BoardSpec *board, uint32_t *inout_bits)
 {
     ParamScalar val = bits_to_scalar(*inout_bits);
-    if (meta->type == PARAM_TYPE_U32)
+    uint8_t ptype = ParamMeta_Type(meta);
+    if (ptype == PARAM_TYPE_U32)
     {
         return val.u32 >= meta->min_val.u32 && val.u32 <= meta->max_val.u32;
     }
-    if (meta->type == PARAM_TYPE_I32)
+    if (ptype == PARAM_TYPE_I32)
     {
         if (meta->id == PARAM_ID_load_output_direction && val.i32 != 1 && val.i32 != -1)
         {
@@ -74,7 +76,7 @@ static bool validate_value(const ParamMeta *meta, const BoardSpec *board, uint32
     {
         return false;
     }
-    if ((meta->flags & PARAM_FLAG_CLAMP_BOARD_CURRENT) != 0U && board != NULL &&
+    if ((ParamMeta_Flags(meta) & PARAM_FLAG_CLAMP_BOARD_CURRENT) != 0U && board != NULL &&
         val.f32 > board->abs_max_phase_current_a)
     {
         val.f32 = board->abs_max_phase_current_a;
@@ -456,7 +458,7 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
         for (uint16_t i = 0U; i < chosen_hdr->record_count; ++i)
         {
             const ParamMeta *meta = ParamStore_FindMeta(chosen_rec[i].id);
-            if (meta == NULL || meta->type != chosen_rec[i].type)
+            if (meta == NULL || ParamMeta_Type(meta) != chosen_rec[i].type)
             {
                 continue;
             }
@@ -496,7 +498,7 @@ PlatformStatus ParamStore_Read(const ParamStoreContext *store,
     {
         return PLAT_ERR_UNSUPPORTED;
     }
-    *out_type = (ParamType)meta->type;
+    *out_type = (ParamType)ParamMeta_Type(meta);
     *out_raw_bits = read_field_bits(&store->ram, meta);
     return PLAT_OK;
 }
@@ -518,16 +520,17 @@ PlatformStatus ParamStore_Write(ParamStoreContext *store,
     {
         return PLAT_ERR_UNSUPPORTED;
     }
-    if (meta->perm == PARAM_PERM_RO)
+    uint8_t perm = ParamMeta_Perm(meta);
+    if (perm == PARAM_PERM_RO)
     {
         return PLAT_ERR_DENIED_STATE;
     }
-    if (meta->perm == PARAM_PERM_RW_IDLE && current_state != AXIS_STATE_OFF &&
+    if (perm == PARAM_PERM_RW_IDLE && current_state != AXIS_STATE_OFF &&
         current_state != AXIS_STATE_FAULT)
     {
         return PLAT_ERR_DENIED_STATE;
     }
-    if ((uint8_t)type != meta->type)
+    if ((uint8_t)type != ParamMeta_Type(meta))
     {
         return PLAT_ERR_INVALID_ARG;
     }
@@ -547,7 +550,7 @@ PlatformStatus ParamStore_Write(ParamStoreContext *store,
     }
     if (out_needs_recompute != NULL)
     {
-        *out_needs_recompute = (meta->flags & PARAM_FLAG_RECOMPUTE_DERIVED) != 0U;
+        *out_needs_recompute = (ParamMeta_Flags(meta) & PARAM_FLAG_RECOMPUTE_DERIVED) != 0U;
     }
     return PLAT_OK;
 }
@@ -581,7 +584,7 @@ PlatformStatus ParamStore_SaveUser(ParamStoreContext *store, uint8_t axis)
     {
         const ParamMeta *meta = &s_param_table[i];
         page_buf.records[i].id = meta->id;
-        page_buf.records[i].type = meta->type;
+        page_buf.records[i].type = ParamMeta_Type(meta);
         page_buf.records[i].flags = 0U;
         page_buf.records[i].raw_bits = read_field_bits(&store->ram, meta);
     }
@@ -720,16 +723,17 @@ PlatformStatus ParamStore_ReadSaved(const ParamStoreContext *store,
 
     if (chosen_hdr != NULL)
     {
+        uint8_t mtype = ParamMeta_Type(meta);
         for (uint16_t i = 0U; i < chosen_hdr->record_count; ++i)
         {
-            if (chosen_rec[i].id == param_id && chosen_rec[i].type == meta->type)
+            if (chosen_rec[i].id == param_id && chosen_rec[i].type == mtype)
             {
-                *out_type = (ParamType)meta->type;
+                *out_type = (ParamType)mtype;
                 *out_raw_bits = chosen_rec[i].raw_bits;
                 return PLAT_OK;
             }
         }
-        *out_type = (ParamType)meta->type;
+        *out_type = (ParamType)mtype;
         *out_raw_bits = scalar_to_bits(meta->default_val);
         return PLAT_OK;
     }
@@ -755,7 +759,7 @@ PlatformStatus ParamStore_ReadSaved(const ParamStoreContext *store,
     UserParamRam tmp;
     apply_platform_defaults(&tmp);
     LegacySchema14_ApplySeed(&tmp, preset_fn, &seed, &dummy_calib);
-    *out_type = (ParamType)meta->type;
+    *out_type = (ParamType)ParamMeta_Type(meta);
     *out_raw_bits = read_field_bits(&tmp, meta);
     return PLAT_OK;
 }

@@ -938,6 +938,11 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     node = 5.0f;
     pp = 21.0f;
     uint16_t mz_roll = 16384U; /* pi/2 */
+    float roll_ilim = 7.0f;
+    float roll_skp = 0.55f;
+    float roll_ski = 2.50f;
+    float roll_pkp = 16.0f;
+    float roll_pkd = 1.6f;
     memcpy(s14_blob + 0U, &node, 4U);
     memcpy(s14_blob + 16U, &pp, 4U);
     memcpy(s14_blob + 20U, &rs, 4U);
@@ -947,8 +952,13 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     memcpy(s14_blob + 36U, &ezero, 2U);
     memcpy(s14_blob + 38U, &mz_roll, 2U);
     s14_blob[40] = 0x07U; /* LUT | ELEC_ZERO | MECH_ZERO */
+    memcpy(s14_blob + 2116U, &roll_skp, 4U);
+    memcpy(s14_blob + 2120U, &roll_ski, 4U);
+    memcpy(s14_blob + 2148U, &roll_ilim, 4U);
     memcpy(s14_blob + 2160U, &schema, 4U);
     memcpy(s14_blob + 2164U, &magic, 4U);
+    memcpy(s14_blob + 2180U, &roll_pkp, 4U);
+    memcpy(s14_blob + 2184U, &roll_pkd, 4U);
     crc = 0xFFFFFFFFU;
     for (size_t i = 0U; i < 2288U; ++i)
     {
@@ -972,6 +982,29 @@ static void test_9_legacy_schema14_oen3_xip_compat(void)
     assert(store.ram.can_node_id == 5U && store.legacy_mech_zero_q15 == mz_roll);
     assert((calib.calib_flags & SENSOR_CALIB_FLAG_JOINT_ZERO) != 0U);
     assert(fabsf(calib.joint_zero_rad - (0.5f * PLAT_PI)) < 1e-4f);
+    /* v2.0.1 回归门禁：Roll 90 Hz PLL、ID 16/17 乘 current_limit_a 折算、未辨识负载前馈清零且效率=1.0 */
+    {
+        float kt_roll = 1.5f * pp * flux;
+        assert(fabsf(store.ram.speed_pll_hz - 90.0f) < 1e-3f);
+        assert(fabsf(cfg.tuning.speed_kp - roll_skp * kt_roll * roll_ilim) < 1e-3f);
+        assert(fabsf(cfg.tuning.speed_ki - roll_ski * kt_roll * roll_ilim) < 1e-3f);
+        assert(fabsf(cfg.tuning.pos_kp - roll_pkp) < 1e-3f &&
+               fabsf(cfg.tuning.pos_kd - roll_pkd) < 1e-3f);
+        assert(fabsf(load.transmission.drive_efficiency - 1.0f) < 1e-6f &&
+               fabsf(load.transmission.backdrive_efficiency - 1.0f) < 1e-6f);
+        assert(load.dynamics.inertia_eq == 0.0f && load.dynamics.viscous_damping == 0.0f &&
+               load.dynamics.coulomb_friction == 0.0f);
+        /* 验证巴特沃斯阻尼比 zeta = 0.7071 与 40:1 Yaw 仍保留 600 Hz PLL */
+        SensorFusionContext pll_chk;
+        memset(&pll_chk, 0, sizeof(pll_chk));
+        SensorFusion_SetPllBandwidth(&pll_chk, 90.0f, 5e-5f);
+        float exp_kp = 2.0f * 0.70710678f * (PLAT_TWO_PI * 90.0f) * 5e-5f;
+        assert(fabsf(pll_chk.pll_kp_dt - exp_kp) < 1e-6f);
+        UserParamRam yaw_ram;
+        memset(&yaw_ram, 0, sizeof(yaw_ram));
+        assert(YgRobotV1_ApplyJointPreset(7U, &yaw_ram) &&
+               fabsf(yaw_ram.speed_pll_hz - 600.0f) < 1e-3f);
+    }
 
     /* 验证 AT32 单二进制（默认 DUAL_MULTITURN）在直驱老 schema14 板上不覆盖 SINGLE_ROTOR 且不误报 Hall */
     static AxisRuntime roll_axis;

@@ -1,6 +1,7 @@
 #include "axis_runtime.h"
 #include "math_fast.h"
 #include "mcu_hal.h"
+#include "motion_ctrl.h"
 #include "plant_pmsm.h"
 #include "protocol_port.h"
 #include "yg_protocol_can_id.h"
@@ -1057,6 +1058,83 @@ int main(void)
         rep = expect_yg_reply_from(&tx, 3U, 200U);
         assert(rep.payload_length == 4U && YgProtocol_ReadU16Le(rep.payload) == 2U);
         assert(Protocol_Init(&svc, &link, 6U) == PLAT_OK);
+
+        /* H5. v2.0.1 直驱 Roll (1:1, pos_kd>0) 回归：-pos_kd*vel_fb、35 Hz 测速低通与 50 ms HOLD 冻结积分 */
+        MotionKernelState dd_m;
+        LoadFilterBank dd_f;
+        MotorConfig dd_cfg;
+        LoadModel dd_load;
+        AxisCommand dd_cmd;
+        AxisFeedback dd_fb;
+        memset(&dd_m, 0, sizeof(dd_m));
+        memset(&dd_f, 0, sizeof(dd_f));
+        memset(&dd_cfg, 0, sizeof(dd_cfg));
+        memset(&dd_load, 0, sizeof(dd_load));
+        memset(&dd_cmd, 0, sizeof(dd_cmd));
+        memset(&dd_fb, 0, sizeof(dd_fb));
+        dd_cfg.electrical.torque_constant_nm_per_a = 0.50f;
+        dd_cfg.limits.current_limit_a = 7.0f;
+        dd_cfg.limits.max_speed = 30.0f;
+        dd_cfg.limits.max_accel = 80.0f;
+        dd_cfg.limits.max_jerk = 0.0f;
+        dd_cfg.tuning.speed_kp = 2.0f;
+        dd_cfg.tuning.speed_ki = 20.0f;
+        dd_cfg.tuning.pos_kp = 16.0f;
+        dd_cfg.tuning.pos_kd = 1.6f;
+        dd_load.transmission.trans_ratio_rad_per_unit = 1.0f;
+        dd_load.transmission.output_direction = 1;
+        dd_load.transmission.drive_efficiency = 1.0f;
+        dd_load.transmission.backdrive_efficiency = 1.0f;
+        dd_load.protection.max_output_effort = 10.0f;
+        MotionCtrl_Reset(&dd_m, 0.0f, 0.0f);
+
+        /* (a) 35 Hz 低通平滑测速台阶 + 阻尼项为 -pos_kd*vel_fb（不放大 otg_vel） */
+        dd_cmd.op = CMD_OP_SET_TARGET;
+        dd_cmd.mode = CTRL_MODE_POSITION_OTG;
+        dd_cmd.payload.position.pos_rad = 1.0f;
+        dd_fb.joint_pos_rad = 0.0f;
+        dd_fb.joint_vel_rad_s = 0.0f;
+        dd_m.otg_vel = 0.5f;
+        dd_cfg.tuning.pos_kd = 0.0f;
+        MotionKernelState dd_m_ref = dd_m;
+        float iq_kd0 = MotionCtrl_StepOuter(
+            &dd_m_ref, &dd_f, &dd_cfg, &dd_load, &dd_cmd, &dd_fb, 0.0f, 0.00025f, 7.0f);
+        dd_cfg.tuning.pos_kd = 1.6f;
+        float iq_kd16 = MotionCtrl_StepOuter(
+            &dd_m, &dd_f, &dd_cfg, &dd_load, &dd_cmd, &dd_fb, 0.0f, 0.00025f, 7.0f);
+        assert(dd_m.pos_vel_lpf_init && fabsf(dd_m.pos_vel_lpf) < 1e-6f);
+        /* 非饱和区：vel_fb=0 且 otg_vel=0.5 时，pos_kd 绝不能放大 otg_vel */
+        assert(iq_kd0 > 1.5f && iq_kd0 < 3.0f && fabsf(iq_kd16 - iq_kd0) < 1e-5f);
+        dd_fb.joint_vel_rad_s = 1.0f;
+        float iq_vel_step = MotionCtrl_StepOuter(
+            &dd_m, &dd_f, &dd_cfg, &dd_load, &dd_cmd, &dd_fb, 0.0f, 0.00025f, 7.0f);
+        float exp_alpha = (PLAT_TWO_PI * 35.0f * 0.00025f) / (1.0f + PLAT_TWO_PI * 35.0f * 0.00025f);
+        assert(fabsf(dd_m.pos_vel_lpf - exp_alpha) < 1e-4f);
+        assert(iq_vel_step < iq_kd16);
+
+        /* (b) 到位 50 ms 进入 HOLD (hold_phase==2) 冻结积分并保持支撑转矩；超 1.5 mrad 扰动立即解冻 */
+        MotionCtrl_Reset(&dd_m, 0.5f, 0.0f);
+        dd_m.speed_integral_effort = 0.80f;
+        dd_cmd.payload.position.pos_rad = 0.5f;
+        dd_fb.joint_pos_rad = 0.4995f; /* 0.5 mrad 稳态小误差 */
+        dd_fb.joint_vel_rad_s = 0.0f;
+        for (unsigned t = 0U; t < 240U; ++t) /* 60 ms > 50 ms */
+        {
+            (void)MotionCtrl_StepOuter(
+                &dd_m, &dd_f, &dd_cfg, &dd_load, &dd_cmd, &dd_fb, 0.0f, 0.00025f, 7.0f);
+        }
+        assert(dd_m.hold_phase == 2U);
+        float frozen_int = dd_m.speed_integral_effort;
+        assert(frozen_int > 0.75f);
+        for (unsigned t = 0U; t < 160U; ++t) /* 再驻留 40 ms，积分必须严丝合缝冻结 */
+        {
+            (void)MotionCtrl_StepOuter(
+                &dd_m, &dd_f, &dd_cfg, &dd_load, &dd_cmd, &dd_fb, 0.0f, 0.00025f, 7.0f);
+        }
+        assert(dd_m.hold_phase == 2U && fabsf(dd_m.speed_integral_effort - frozen_int) < 1e-6f);
+        dd_fb.joint_pos_rad = 0.495f; /* 5 mrad > 1.5 mrad 扰动 -> 解冻恢复积分 */
+        (void)MotionCtrl_StepOuter(&dd_m, &dd_f, &dd_cfg, &dd_load, &dd_cmd, &dd_fb, 0.0f, 0.00025f, 7.0f);
+        assert(dd_m.hold_phase == 1U && dd_m.speed_integral_effort > frozen_int + 1e-4f);
     }
 
     /* 重新进入运行态以承接 Section 4 的带载运行态 Type 56 BOOT_ENTER 交接测试 */
@@ -1101,7 +1179,7 @@ int main(void)
     Axis_ServicePoll(&axis);
     assert(SimMcu_GetBootloadMagic() == 0x424F4F54U);
 
-    puts("[PASS] YG 29-bit Extended-ID CAN-FD dual-mode protocol (3-page GET_INFO v2.0.0, Type 56/57 OTA, "
-         "v5 16B MIT/44B + Route A legacy 101..162 + Cyclic Position/4kHz MIT Type 200..204)");
+    puts("[PASS] YG 29-bit Extended-ID CAN-FD dual-mode protocol (3-page GET_INFO v2.0.1, Type 56/57 OTA, "
+         "v5 16B MIT/44B + Route A legacy 101..162 + Cyclic Position/4kHz MIT Type 200..204 + Roll Direct-Drive HOLD)");
     return 0;
 }

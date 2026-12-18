@@ -46,22 +46,32 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
     {
         runner->test_voltage_v = 0.25f;
     }
-    if (task_id == COMM_TASK_CALIB_ROTOR_LUT)
+    if (task_id == COMM_TASK_CALIB_ROTOR_LUT || task_id == COMM_TASK_CALIB_COGGING)
     {
-        memset(&scratch->rotor_ws, 0, sizeof(scratch->rotor_ws));
-    }
-    else if (task_id == COMM_TASK_CALIB_COGGING)
-    {
-        memset(&scratch->cog_ws, 0, sizeof(scratch->cog_ws));
         float kt = fmaxf(cfg->electrical.torque_constant_nm_per_a, 0.005f);
         float g = fmaxf(load->transmission.trans_ratio_rad_per_unit, 1.0f);
-        float j_rotor = (load->dynamics.inertia_eq > 1e-6f)
-                            ? fmaxf(load->dynamics.inertia_eq / (g * g), 5e-5f)
-                            : 8e-5f;
-        const float wn = PLAT_TWO_PI * 22.0f;
-        runner->cog_kp_i = MathFast_Clamp((j_rotor * wn * wn) / kt, 15.0f, 90.0f);
-        runner->cog_kd_i =
-            MathFast_Clamp((1.8f * sqrtf(j_rotor * runner->cog_kp_i * kt)) / kt, 0.12f, 1.8f);
+        float j_in = load->dynamics.inertia_eq / (g * g);
+        if (task_id == COMM_TASK_CALIB_ROTOR_LUT)
+        {
+            memset(&scratch->rotor_ws, 0, sizeof(scratch->rotor_ws));
+            runner->needs_observer = true;
+            float j_rot = load->dynamics.inertia_eq > 1e-6f ? fmaxf(j_in, 1e-4f) : 5e-4f;
+            float inv_pp = 1.0f / (float)(cfg->electrical.pole_pairs > 0U ? cfg->electrical.pole_pairs : 1U);
+            /* 低带宽（~3.5 Hz）无感稳速 PI（直接折算到电角速度空间），远低于电频率防反激 */
+            const float w_spd = PLAT_TWO_PI * 3.5f;
+            runner->rotor_spd_kp = MathFast_Clamp((w_spd * j_rot) / kt, 0.04f, 1.5f) * inv_pp;
+            runner->rotor_spd_ki =
+                MathFast_Clamp((0.25f * w_spd * w_spd * j_rot) / kt, 0.30f, 12.0f) * inv_pp;
+        }
+        else
+        {
+            memset(&scratch->cog_ws, 0, sizeof(scratch->cog_ws));
+            float j_rotor = load->dynamics.inertia_eq > 1e-6f ? fmaxf(j_in, 5e-5f) : 8e-5f;
+            const float wn = PLAT_TWO_PI * 22.0f;
+            runner->cog_kp_i = MathFast_Clamp((j_rotor * wn * wn) / kt, 15.0f, 90.0f);
+            runner->cog_kd_i =
+                MathFast_Clamp((1.8f * sqrtf(j_rotor * runner->cog_kp_i * kt)) / kt, 0.12f, 1.8f);
+        }
     }
     else if (task_id == COMM_TASK_IDENTIFY_FLUX_PP)
     {
@@ -104,8 +114,6 @@ static COMM_COLD void drive_output_vel_pi(CommissioningRunner *runner,
         MathFast_Clamp((kp_i * v_err + runner->load_vel_integral) * dir, -i_lim, i_lim);
 }
 
-#define COMM_ROTOR_LUT_MAX_HARMONIC 8U
-
 /* 原地 3 点圆周平滑 [1, 2, 1]/4（仅占 6 B 栈，供霍尔 LUT 尾段微平滑） */
 static void smooth_circular_lut(int16_t *lut, uint32_t n)
 {
@@ -122,6 +130,12 @@ static void smooth_circular_lut(int16_t *lut, uint32_t n)
         lut[i] = (int16_t)((prev + 2 * curr + next + 2) >> 2);
         prev = curr;
     }
+}
+
+static float slew_toward(float cur, float target, float step)
+{
+    float diff = target - cur;
+    return cur + MathFast_Clamp(diff, -step, step);
 }
 
 static int32_t round_i32(float x)
@@ -161,70 +175,6 @@ static bool fill_and_zero_mean_i16(int16_t *bins, uint32_t n, int32_t mean_i, in
         bins[i] = (int16_t)v;
     }
     return true;
-}
-
-/*
- * 通用圆周低阶谐波重构（保留 k = 1..max_order，滤除定子齿槽/减速机齿频等高频扰动）：
- * - 径向磁编偏心/倾斜/正交误差集中在低阶（k=1..4，留裕至 k=8），定子槽数与齿频集中在 k>=12；
- * - 按 coarse 分箱中心角分析并直接合成至 1024 点目标表，零半箱相移、天然 0 均值且严格 2π 周期闭合。
- */
-static void reconstruct_lowpass_lut(const int16_t *coarse,
-                                    uint32_t coarse_n,
-                                    int16_t *lut_out,
-                                    uint32_t out_n,
-                                    uint32_t max_order)
-{
-    if (coarse == NULL || lut_out == NULL || coarse_n < 32U || out_n < 64U || max_order == 0U ||
-        max_order > COMM_ROTOR_LUT_MAX_HARMONIC)
-    {
-        return;
-    }
-    float coeff_cos[COMM_ROTOR_LUT_MAX_HARMONIC];
-    float coeff_sin[COMM_ROTOR_LUT_MAX_HARMONIC];
-    const uint32_t in_step_q15 = 65536U / coarse_n;
-    const uint32_t in_half_q15 = in_step_q15 >> 1U;
-    const uint32_t out_step_q15 = 65536U / out_n;
-    const float scale = 2.0f / (float)coarse_n;
-
-    for (uint32_t k = 1U; k <= max_order; ++k)
-    {
-        float sum_c = 0.0f;
-        float sum_s = 0.0f;
-        for (uint32_t i = 0U; i < coarse_n; ++i)
-        {
-            float s = 0.0f;
-            float c = 1.0f;
-            uint16_t ang = (uint16_t)((i * in_step_q15 + in_half_q15) * k);
-            MathFast_SinCosQ15(ang, &s, &c);
-            float v = (float)coarse[i];
-            sum_c += v * c;
-            sum_s += v * s;
-        }
-        coeff_cos[k - 1U] = sum_c * scale;
-        coeff_sin[k - 1U] = sum_s * scale;
-    }
-
-    for (uint32_t j = 0U; j < out_n; ++j)
-    {
-        float recon = 0.0f;
-        for (uint32_t k = 1U; k <= max_order; ++k)
-        {
-            float s = 0.0f;
-            float c = 1.0f;
-            MathFast_SinCosQ15((uint16_t)(j * out_step_q15 * k), &s, &c);
-            recon += coeff_cos[k - 1U] * c + coeff_sin[k - 1U] * s;
-        }
-        int32_t q = round_i32(recon);
-        if (q < INT16_MIN)
-        {
-            q = INT16_MIN;
-        }
-        else if (q > INT16_MAX)
-        {
-            q = INT16_MAX;
-        }
-        lut_out[j] = (int16_t)q;
-    }
 }
 
 /* 复用 Stage 0(吸合对齐) + Stage 1(单电周期自动判向并稳停于 θe=0)，返回 0=运行 1=完成 -1=失败 */
@@ -269,7 +219,7 @@ static int step_align_and_probe_dir(CommissioningRunner *runner,
             (uint16_t)(((uint32_t)runner->stage_ticks * 65536U) / sweep_ticks);
         int16_t d = (int16_t)(rotor_raw->angle_q15 - runner->prev_raw_q15);
         runner->prev_raw_q15 = rotor_raw->angle_q15;
-        runner->angle_sum_q15 += (int64_t)d;
+        runner->angle_sum_q15 += (int32_t)d;
     }
     else
     {
@@ -282,9 +232,9 @@ static int step_align_and_probe_dir(CommissioningRunner *runner,
         uint32_t pp = runner->cfg_copy.electrical.pole_pairs > 0U
                           ? runner->cfg_copy.electrical.pole_pairs
                           : 1U;
-        int64_t abs_move =
+        int32_t abs_move =
             runner->angle_sum_q15 >= 0 ? runner->angle_sum_q15 : -runner->angle_sum_q15;
-        if (abs_move < (int64_t)(32768U / pp))
+        if (abs_move < (int32_t)(32768U / pp))
         {
             *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
             return -1;
@@ -521,7 +471,7 @@ static CommissioningStepStatus step_identify_flux_pp(CommissioningRunner *runner
             {
                 runner->flux_elec_wraps++;
             }
-            runner->angle_sum_q15 += (int64_t)d_mech;
+            runner->angle_sum_q15 += (int32_t)d_mech;
             runner->flux_vd_sum += vd_v;
             runner->flux_vq_sum += vq_v;
             runner->flux_id_sum += id_a;
@@ -546,7 +496,7 @@ static CommissioningStepStatus step_identify_flux_pp(CommissioningRunner *runner
             float vq_m = runner->flux_vq_sum * inv_n;
             float id_m = runner->flux_id_sum * inv_n;
             float iq_m = runner->flux_iq_sum * inv_n;
-            int64_t abs_mech =
+            int32_t abs_mech =
                 runner->angle_sum_q15 >= 0 ? runner->angle_sum_q15 : -runner->angle_sum_q15;
             if (abs_mech < 4096)
             {
@@ -604,7 +554,7 @@ static CommissioningStepStatus step_identify_flux_pp(CommissioningRunner *runner
                     *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
                     return COMM_STEP_FAILED;
                 }
-                int64_t abs_m1 = runner->flux_mech_sum1 >= 0 ? runner->flux_mech_sum1
+                int32_t abs_m1 = runner->flux_mech_sum1 >= 0 ? runner->flux_mech_sum1
                                                              : -runner->flux_mech_sum1;
                 float pp_comb = (runner->flux_elec_revs1 + elec_revs) /
                                 ((float)(abs_m1 + abs_mech) / 65536.0f);
@@ -863,7 +813,7 @@ static CommissioningStepStatus step_calib_elec_zero(CommissioningRunner *runner,
 
     if (runner->stage_ticks >= sample_ticks)
     {
-        int32_t avg_offset = (int32_t)(runner->angle_sum_q15 / (int64_t)runner->sample_count);
+        int32_t avg_offset = runner->angle_sum_q15 / (int32_t)runner->sample_count;
         runner->result.elec_zero_q15 = (uint16_t)((int32_t)runner->angle_anchor_q15 + avg_offset);
         runner->result.rotor_direction = runner->detected_dir;
         runner->result.has_elec_zero = true;
@@ -876,102 +826,258 @@ static CommissioningStepStatus step_calib_elec_zero(CommissioningRunner *runner,
     return COMM_STEP_RUNNING;
 }
 
-/* 转子编码器正反双圈开环标定（同步得方向 + 无滞后电角零位 + 1024 点非线性 LUT，零无感依赖） */
-static CommissioningStepStatus step_calib_rotor_lut(CommissioningRunner *runner,
-                                                    const SensorRaw *rotor_raw,
-                                                    CommissioningDriveRequest *out_drive,
-                                                    uint32_t *out_fault_bit)
+/*
+ * 无感磁链观测器闭环构建 1024 点转子线性化 LUT（同步求方向与无静摩擦偏置电零位）：
+ * - Stage 0：d 轴预对齐并复位观测器；
+ * - Stage 1：I/F 开环升速至交接电角速度，自动判向并无扰旋转切入观测器闭环；
+ * - Stage 2：低带宽稳速 + 整电周期直流偏置归心收敛，随后冻结 b_hat 并锁定稳态 (cx, cy, W)；
+ * - Stage 3：整电周期几何修正参考（消 1p/2p 干扰且保留编码器真实 p 阶）+ 整数圈取模无浮点漂移采样 8 圈。
+ */
+static COMM_COLD CommissioningStepStatus step_calib_rotor_lut(CommissioningRunner *runner,
+                                                              float dt_s,
+                                                              float vbus_v,
+                                                              const SensorRaw *rotor_raw,
+                                                              const CommissioningObserverView *obs,
+                                                              CommissioningDriveRequest *out_drive,
+                                                              uint32_t *out_fault_bit)
 {
-    const uint32_t sweep_rev_ticks = 40000U; /* 单圈 2.0 s @ 20 kHz，每分箱 ~156 样本 */
-
-    if (runner->stage < 2U)
-    {
-        int st = step_align_and_probe_dir(runner, rotor_raw, out_drive, out_fault_bit);
-        runner->progress_pct = (uint8_t)(runner->stage == 0U ? 5U : 12U);
-        return st < 0 ? COMM_STEP_FAILED : COMM_STEP_RUNNING;
-    }
-
     if (rotor_raw == NULL || !rotor_raw->valid)
     {
         *out_fault_bit = FAULT_BIT_ROTOR_SENSOR;
         return COMM_STEP_FAILED;
     }
-
-    if (runner->stage == 3U)
+    if (obs == NULL)
     {
-        /* 正反转折返前在 θe=0 停稳 150 ms，消除换向惯性过冲与失步风险 */
-        const uint32_t turn_hold_ticks = 3000U;
-        out_drive->primitive = DRIVE_PRIM_CURRENT_DQ;
-        out_drive->phase_mask_abc = 0x7U;
-        out_drive->override_elec_angle = true;
-        out_drive->elec_angle_q15 = 0U;
-        out_drive->d_ref = runner->test_current_a;
-        out_drive->q_ref = 0.0f;
-        runner->stage_ticks++;
-        if (runner->stage_ticks >= turn_hold_ticks)
-        {
-            runner->stage = 4U;
-            runner->stage_ticks = 0U;
-        }
-        return COMM_STEP_RUNNING;
+        goto fail_calib;
     }
 
-    uint32_t pp =
-        runner->cfg_copy.electrical.pole_pairs > 0U ? runner->cfg_copy.electrical.pole_pairs : 1U;
-    uint32_t step_q15 =
-        (uint32_t)(((uint64_t)runner->stage_ticks * 65536ULL) / (uint64_t)sweep_rev_ticks);
-    uint16_t ideal_delta =
-        (runner->stage == 2U) ? (uint16_t)step_q15 : (uint16_t)(65536U - step_q15);
-    uint16_t ideal_mech = (uint16_t)(runner->angle_anchor_q15 + ideal_delta);
+    const MotorConfig *cfg = &runner->cfg_copy;
+    uint32_t pp = cfg->electrical.pole_pairs > 0U ? cfg->electrical.pole_pairs : 1U;
+    float pp_f = (float)pp;
+    float i_cl_lim = fminf(fmaxf(runner->test_current_a * 2.0f, 2.5f), cfg->limits.current_limit_a);
 
     out_drive->primitive = DRIVE_PRIM_CURRENT_DQ;
     out_drive->phase_mask_abc = 0x7U;
     out_drive->override_elec_angle = true;
-    out_drive->elec_angle_q15 = (uint16_t)((uint32_t)ideal_delta * pp);
-    out_drive->d_ref = runner->test_current_a;
-    out_drive->q_ref = 0.0f;
+
+    if (runner->stage == 0U)
+    {
+        if (runner->stage_ticks == 0U)
+        {
+            float vbus_use = (vbus_v > 6.0f && vbus_v < 120.0f) ? vbus_v : 24.0f;
+            float w_e_tgt =
+                MathFast_Clamp((0.18f * vbus_use) / fmaxf(cfg->electrical.flux_wb, 0.002f),
+                               160.0f,
+                               420.0f);
+            runner->rotor_we_tgt = MathFast_Clamp(w_e_tgt, 10.0f * pp_f, 35.0f * pp_f);
+            runner->rotor_we_open = 0.0f;
+            runner->angle_rad = 0.0f;
+            runner->angle_sum_q15 = 0;
+            out_drive->reset_observer = true;
+        }
+        const uint32_t align_ticks = 4000U; /* 0.20 s 软升流预对齐 */
+        float ramp = fminf((float)(runner->stage_ticks + 1U) * 0.0004f, 1.0f);
+        out_drive->elec_angle_q15 = 0U;
+        out_drive->d_ref = runner->test_current_a * ramp;
+        out_drive->q_ref = 0.0f;
+        runner->prev_raw_q15 = rotor_raw->angle_q15;
+        runner->progress_pct = (uint8_t)(++runner->stage_ticks >> 9U);
+        if (runner->stage_ticks >= align_ticks)
+        {
+            out_drive->reset_observer = true;
+            runner->stage = 1U;
+            runner->stage_ticks = 0U;
+            runner->sample_count = 0U;
+            runner->angle_sum_q15 = 0;
+        }
+        return COMM_STEP_RUNNING;
+    }
+
+    if (runner->stage == 1U)
+    {
+        float w_handoff = 0.50f * runner->rotor_we_tgt;
+        runner->rotor_we_open =
+            slew_toward(runner->rotor_we_open, w_handoff, (w_handoff * 2.2222222f) * dt_s);
+        runner->angle_rad = MathFast_Wrap2Pi(runner->angle_rad + runner->rotor_we_open * dt_s);
+        runner->angle_sum_q15 += (int16_t)(rotor_raw->angle_q15 - runner->prev_raw_q15);
+        runner->prev_raw_q15 = rotor_raw->angle_q15;
+
+        out_drive->run_observer = true;
+        out_drive->freeze_observer_bias = true; /* 开环升速期冻结 b_hat，避免非零均值 I/F 电流污染偏置估计 */
+        out_drive->elec_angle_q15 = (uint16_t)(runner->angle_rad * PLAT_RAD_TO_Q15);
+        out_drive->d_ref = runner->test_current_a;
+        out_drive->q_ref = 0.0f;
+        uint32_t st1 = ++runner->stage_ticks;
+        runner->progress_pct = (uint8_t)(8U + (st1 < 24576U ? (st1 >> 11U) : 12U));
+
+        if (runner->rotor_we_open >= 0.98f * w_handoff && obs->valid &&
+            obs->elec_vel_rad_s >= 0.70f * w_handoff)
+        {
+            if (++runner->sample_count >= 1000U) /* 50 ms 观测器速度锁定 */
+            {
+                if (runner->angle_sum_q15 > -512 && runner->angle_sum_q15 < 512)
+                {
+                    *out_fault_bit = FAULT_BIT_ROTOR_SENSOR;
+                    return COMM_STEP_FAILED;
+                }
+                runner->detected_dir = (runner->angle_sum_q15 >= 0) ? 1 : -1;
+                /* 无扰切入观测器坐标系：将开环 (Id, 0) 旋转换算至 (handoff_id, init_iq) */
+                float s_d = 0.0f;
+                float c_d = 1.0f;
+                uint16_t dq15 =
+                    (uint16_t)(MathFast_Wrap2Pi(runner->angle_rad - obs->elec_rad) * PLAT_RAD_TO_Q15);
+                MathFast_SinCosQ15(dq15, &s_d, &c_d);
+                runner->rotor_handoff_id_a = runner->test_current_a * c_d;
+                runner->load_vel_integral =
+                    MathFast_Clamp(runner->test_current_a * s_d, 0.0f, i_cl_lim);
+                runner->rotor_speed_ref_m = obs->elec_vel_rad_s;
+                runner->rotor_bias_frozen = false;
+                runner->rotor_freeze_block = 0U;
+                runner->stage = 2U;
+                runner->stage_ticks = 0U;
+                runner->sample_count = 0U;
+            }
+        }
+        else
+        {
+            runner->sample_count = 0U;
+        }
+        if (st1 >= 40000U) /* 2.0 s 锁定超时 */
+        {
+            goto fail_calib;
+        }
+        return COMM_STEP_RUNNING;
+    }
+
+    /* Stage 2（稳速 + 直流偏置归心 + 冻结几何锁）与 Stage 3（1024 分箱全分辨率采集）共用闭环驱动 */
+    float w_e_tgt = runner->rotor_we_tgt;
+    if (!obs->valid || obs->elec_vel_rad_s < 0.25f * w_e_tgt)
+    {
+        goto fail_calib;
+    }
+
+    runner->rotor_speed_ref_m =
+        slew_toward(runner->rotor_speed_ref_m, w_e_tgt, (w_e_tgt * 4.0f) * dt_s);
+    float v_err = runner->rotor_speed_ref_m - obs->elec_vel_rad_s;
+    runner->load_vel_integral = MathFast_Clamp(
+        runner->load_vel_integral + runner->rotor_spd_ki * v_err * dt_s, -i_cl_lim, i_cl_lim);
+    runner->rotor_handoff_id_a =
+        slew_toward(runner->rotor_handoff_id_a, 0.0f, (runner->test_current_a * 6.6666667f) * dt_s);
+
+    /* 换相直接用瞬时物理磁链角 obs->elec_rad（已由 b_hat 物理归心至 <2%），杜绝跨块延迟耦合；
+     * 标定构表参考角采用 obs->elec_rad + obs->corr_delta_rad（圆心+椭圆白化）。 */
+    out_drive->run_observer = true;
+    out_drive->elec_angle_q15 = (uint16_t)(obs->elec_rad * PLAT_RAD_TO_Q15);
+    out_drive->d_ref = runner->rotor_handoff_id_a;
+    out_drive->q_ref =
+        MathFast_Clamp(runner->rotor_spd_kp * v_err + runner->load_vel_integral, -i_cl_lim, i_cl_lim);
 
     uint16_t directed_q15 =
         (runner->detected_dir < 0) ? (uint16_t)(0U - rotor_raw->angle_q15) : rotor_raw->angle_q15;
-    int16_t err_q15 = (int16_t)(directed_q15 - ideal_mech);
-    uint32_t bin = (uint32_t)(directed_q15 >> 8U);
+    bool spd_ok = fabsf(obs->elec_vel_rad_s - w_e_tgt) <= 0.15f * w_e_tgt &&
+                  fabsf(runner->rotor_speed_ref_m - w_e_tgt) <= 0.02f * w_e_tgt;
+    /* 仅在稳速且 handoff_id 归零的 Stage 2 归心期放开 b_hat 适应，其余阶段一律冻结 */
+    bool adapt_bias = (runner->stage == 2U && !runner->rotor_bias_frozen && spd_ok &&
+                       runner->rotor_handoff_id_a == 0.0f);
+    out_drive->freeze_observer_bias = !adapt_bias;
 
     if (runner->stage == 2U)
     {
-        runner->scratch->rotor_ws.fwd_sum[bin] += (int32_t)err_q15;
-        if (runner->scratch->rotor_ws.fwd_cnt[bin] < 65535U)
+        uint32_t st2 = ++runner->stage_ticks;
+        runner->progress_pct = (uint8_t)(20U + (st2 < 30720U ? (st2 >> 11U) : 15U));
+        if (!runner->rotor_bias_frozen)
         {
-            runner->scratch->rotor_ws.fwd_cnt[bin]++;
+            if (adapt_bias && obs->geom_valid && obs->geom_blocks >= 1U &&
+                (obs->center_norm < 0.03f || obs->geom_blocks >= 8U))
+            {
+                runner->rotor_bias_frozen = true;
+                runner->rotor_freeze_block = obs->geom_blocks;
+                out_drive->freeze_observer_bias = true;
+            }
         }
-    }
-    else
-    {
-        runner->scratch->rotor_ws.rev_sum[bin] += (int32_t)err_q15;
-        if (runner->scratch->rotor_ws.rev_cnt[bin] < 65535U)
+        else if (spd_ok && obs->geom_valid &&
+                 (uint16_t)(obs->geom_blocks - runner->rotor_freeze_block) >= 1U)
         {
-            runner->scratch->rotor_ws.rev_cnt[bin]++;
-        }
-    }
-
-    runner->stage_ticks++;
-    uint32_t base_pct = (runner->stage == 2U) ? 12U : 56U;
-    runner->progress_pct = (uint8_t)(base_pct + (runner->stage_ticks * 44U) / sweep_rev_ticks);
-
-    if (runner->stage_ticks >= sweep_rev_ticks)
-    {
-        runner->stage_ticks = 0U;
-        if (runner->stage == 2U)
-        {
+            /* 冻结偏置后已完成 1 个完整 8 电周期几何锁定块，正式锚定参考起点进入采样 */
+            runner->rotor_obs_epoch = obs->epoch;
+            runner->rotor_start_turns = obs->elec_turns;
+            runner->rotor_start_theta_rad = obs->elec_rad + obs->corr_delta_rad;
+            runner->angle_anchor_q15 = directed_q15;
+            runner->prev_raw_q15 = directed_q15;
+            runner->angle_sum_q15 = 0;
             runner->stage = 3U;
+            runner->stage_ticks = 0U;
             return COMM_STEP_RUNNING;
+        }
+        if (st2 >= 70000U) /* 3.5 s 稳速/归心超时 */
+        {
+            goto fail_calib;
+        }
+        return COMM_STEP_RUNNING;
+    }
+
+    /* Stage 3：全分辨率 1024 分箱采样（采满 8 整机械圈，任一拍观测器复位或几何退化立即中止） */
+    const uint32_t target_turns = 8U;
+    if (!obs->geom_valid || obs->epoch != runner->rotor_obs_epoch)
+    {
+        goto fail_calib;
+    }
+
+    runner->angle_sum_q15 += (int16_t)(directed_q15 - runner->prev_raw_q15);
+    runner->prev_raw_q15 = directed_q15;
+    if (runner->angle_sum_q15 < -65536)
+    {
+        *out_fault_bit = FAULT_BIT_ROTOR_SENSOR;
+        return COMM_STEP_FAILED;
+    }
+
+    int32_t d_turns = obs->elec_turns - runner->rotor_start_turns;
+    if (spd_ok)
+    {
+        float rem_elec = (float)(d_turns % (int32_t)pp) * PLAT_TWO_PI +
+                         (obs->elec_rad + obs->corr_delta_rad - runner->rotor_start_theta_rad);
+        uint16_t ref_q15 =
+            (uint16_t)((int32_t)runner->angle_anchor_q15 + round_i32((rem_elec * PLAT_RAD_TO_Q15) / pp_f));
+        int32_t err_q15 = (int16_t)(directed_q15 - ref_q15);
+        uint32_t bin = (uint32_t)((uint16_t)(directed_q15 + 32U) >> 6U);
+        uint16_t cnt = runner->scratch->rotor_ws.bins.samples[bin];
+        if (cnt > 0U)
+        {
+            int32_t avg = runner->scratch->rotor_ws.error_sum[bin] / (int32_t)cnt;
+            err_q15 = avg + (int16_t)(uint16_t)((uint32_t)err_q15 - (uint32_t)avg);
+        }
+        runner->scratch->rotor_ws.error_sum[bin] += err_q15;
+        runner->scratch->rotor_ws.bins.samples[bin] = (uint16_t)(cnt + 1U);
+    }
+
+    int32_t clamped_travel = runner->angle_sum_q15 > 0 ? runner->angle_sum_q15 : 0;
+    runner->progress_pct = (uint8_t)(35U + ((uint32_t)clamped_travel >> 13U));
+
+    if (runner->angle_sum_q15 >= (int32_t)(target_turns * 65536U))
+    {
+        /* 校验整圈电周期一致性：丢失/多计电周期拒绝写表 */
+        int32_t exp_turns = (int32_t)(target_turns * pp);
+        if (d_turns < exp_turns - 1 || d_turns > exp_turns + 1)
+        {
+            goto fail_calib;
         }
         runner->completed_task = COMM_TASK_CALIB_ROTOR_LUT;
         runner->active_task = COMM_TASK_NONE;
+        runner->needs_observer = false;
         runner->progress_pct = 100U;
         out_drive->primitive = DRIVE_PRIM_FREEWHEEL;
+        out_drive->run_observer = false;
         return COMM_STEP_DONE_SAVE_CALIB;
     }
+    if (++runner->stage_ticks >= 160000U) /* 8.0 s 采样超时 */
+    {
+        goto fail_calib;
+    }
     return COMM_STEP_RUNNING;
+
+fail_calib:
+    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
+    return COMM_STEP_FAILED;
 }
 
 #if CFG_ENABLE_SENSOR_LINEAR_HALL
@@ -1223,53 +1329,93 @@ static CommissioningStepStatus step_calib_cogging(CommissioningRunner *runner,
     return COMM_STEP_RUNNING;
 }
 
-static bool finalize_rotor_lut(CommissioningRunner *runner)
+static COMM_COLD bool finalize_rotor_lut(CommissioningRunner *runner)
 {
-    int16_t *coarse = runner->scratch->rotor_ws.lut_coarse;
-    int16_t *lut_out = runner->scratch->rotor_ws.lut_out;
+    int32_t *sum_buf = runner->scratch->rotor_ws.error_sum;
+    uint16_t *cnt_buf = runner->scratch->rotor_ws.bins.samples;
+    int16_t *lut_out = runner->scratch->rotor_ws.bins.lut_out;
     uint32_t valid_bins = 0U;
-    float mean_sum = 0.0f;
+    int32_t prev_q15 = 0;
+    int32_t total_q15 = 0;
 
-    for (uint32_t i = 0U; i < COMM_ROTOR_BINS; ++i)
+    /* Pass 1：逐分箱求均值并沿圆周连续展开至 error_sum[]，不削去编码器真实 p 阶及高阶非线性 */
+    for (uint32_t i = 0U; i < COMM_LUT_OUTPUT_LEN; ++i)
     {
-        uint16_t fc = runner->scratch->rotor_ws.fwd_cnt[i];
-        uint16_t rc = runner->scratch->rotor_ws.rev_cnt[i];
-        if (fc > 0U && rc > 0U)
+        uint16_t cnt = cnt_buf[i];
+        if (cnt > 0U)
         {
-            float ef = (float)runner->scratch->rotor_ws.fwd_sum[i] / (float)fc;
-            float er = (float)runner->scratch->rotor_ws.rev_sum[i] / (float)rc;
-            if (fabsf(ef - er) > 8192.0f) /* 往返拖滞超过 45° 判为打滑/失步 */
+            int32_t corr = round_i32((float)sum_buf[i] / (float)cnt);
+            if (valid_bins > 0U)
             {
-                return false;
+                corr = prev_q15 + (int16_t)(uint16_t)((uint32_t)corr - (uint32_t)prev_q15);
             }
-            float avg = 0.5f * (ef + er);
-            coarse[i] = (int16_t)round_i32(avg);
-            mean_sum += avg;
+            sum_buf[i] = corr;
+            prev_q15 = corr;
+            total_q15 += corr;
             valid_bins++;
         }
         else
         {
-            coarse[i] = INT16_MIN;
+            sum_buf[i] = INT32_MIN;
         }
     }
-    if (valid_bins < (COMM_ROTOR_BINS - 16U))
+    if (valid_bins < (COMM_LUT_OUTPUT_LEN - 16U))
     {
         return false;
     }
 
-    int32_t mean_i = round_i32(mean_sum / (float)valid_bins);
-    if (!fill_and_zero_mean_i16(coarse, COMM_ROTOR_BINS, mean_i, 4096))
+    int32_t mean_i = round_i32((float)total_q15 / (float)valid_bins);
+    /* Pass 2：零星缺失分箱邻域填补、去均值并放大至 Q4 (×16) 供无截断圆周高斯去噪 */
+    const uint32_t mask = COMM_LUT_OUTPUT_LEN - 1U;
+    for (uint32_t i = 0U; i < COMM_LUT_OUTPUT_LEN; ++i)
     {
-        return false;
+        int32_t val = sum_buf[i];
+        if (val == INT32_MIN)
+        {
+            for (uint32_t d = 1U; d < COMM_LUT_OUTPUT_LEN; ++d)
+            {
+                int32_t cand = sum_buf[(i + d) & mask];
+                if (cand != INT32_MIN)
+                {
+                    val = cand;
+                    break;
+                }
+            }
+        }
+        int32_t centered = val - mean_i;
+        if (centered < -8192 || centered > 8192)
+        {
+            return false;
+        }
+        sum_buf[i] = centered << 4;
     }
-    /* 仅保留 1..8 阶磁编低频非线性并直接重构至 1024 点表，彻底滤除定子齿槽/齿频扰动 */
-    reconstruct_lowpass_lut(
-        coarse, COMM_ROTOR_BINS, lut_out, COMM_LUT_OUTPUT_LEN, COMM_ROTOR_LUT_MAX_HARMONIC);
+    /* 6 遍 Q4 [1,2,1]/4 圆周微平滑（σ≈1.7 bin）：滤除高频分箱采样噪防 600 Hz PLL 微分放大，
+     * 同时保留 98.9% 的 14 阶与 97.5% 的 21 阶编码器真实非线性。 */
+    for (uint32_t pass = 0U; pass < 6U; ++pass)
+    {
+        int32_t first = sum_buf[0];
+        int32_t prev = sum_buf[COMM_LUT_OUTPUT_LEN - 1U];
+        for (uint32_t i = 0U; i < COMM_LUT_OUTPUT_LEN; ++i)
+        {
+            int32_t curr = sum_buf[i];
+            int32_t next = (i + 1U < COMM_LUT_OUTPUT_LEN) ? sum_buf[i + 1U] : first;
+            sum_buf[i] = (prev + 2 * curr + next + 2) >> 2;
+            prev = curr;
+        }
+    }
+    for (uint32_t i = 0U; i < COMM_LUT_OUTPUT_LEN; ++i)
+    {
+        lut_out[i] = (int16_t)((sum_buf[i] + 8) >> 4);
+    }
 
-    uint16_t true_mech_zero = (uint16_t)((int32_t)runner->angle_anchor_q15 + mean_i);
+    /* 由精确恒等式 z_e = (start_q15 + mean_err) * p - theta_corr(t0) 一步解算无静摩擦电零位 */
+    uint16_t true_start_mech = (uint16_t)((int32_t)runner->angle_anchor_q15 + mean_i);
+    uint16_t start_elec_q15 =
+        (uint16_t)(MathFast_Wrap2Pi(runner->rotor_start_theta_rad) * PLAT_RAD_TO_Q15 + 0.5f);
     uint32_t pp =
         runner->cfg_copy.electrical.pole_pairs > 0U ? runner->cfg_copy.electrical.pole_pairs : 1U;
-    runner->result.elec_zero_q15 = (uint16_t)((uint32_t)true_mech_zero * pp);
+    runner->result.elec_zero_q15 =
+        (uint16_t)((uint32_t)true_start_mech * pp - (uint32_t)start_elec_q15);
     runner->result.rotor_direction = runner->detected_dir;
     runner->result.has_elec_zero = true;
     runner->result.has_rotor_lut = true;
@@ -1900,6 +2046,7 @@ CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
                                                const SensorRaw *rotor_raw,
                                                const SensorRaw *output_raw,
                                                const AxisFeedback *fb,
+                                               const CommissioningObserverView *obs,
                                                CommissioningDriveRequest *out_drive,
                                                uint32_t *out_fault_bit)
 {
@@ -1928,7 +2075,7 @@ CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
     }
     if (runner->active_task == COMM_TASK_CALIB_ROTOR_LUT)
     {
-        return step_calib_rotor_lut(runner, rotor_raw, out_drive, out_fault_bit);
+        return step_calib_rotor_lut(runner, dt_s, vbus_v, rotor_raw, obs, out_drive, out_fault_bit);
     }
 #if CFG_ENABLE_SENSOR_LINEAR_HALL
     if (runner->active_task == COMM_TASK_CALIB_DUAL_OUTPUT)
@@ -1955,6 +2102,7 @@ void Commissioning_Cancel(CommissioningRunner *runner)
     if (runner != NULL)
     {
         runner->active_task = COMM_TASK_NONE;
+        runner->needs_observer = false;
         runner->scratch = NULL;
     }
 }

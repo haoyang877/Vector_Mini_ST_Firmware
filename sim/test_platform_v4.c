@@ -1963,6 +1963,150 @@ static void test_18_bus_pumping_idle_offset_and_fault_blackbox(void)
     puts("[PASS] Test 18: Active Bus-Pump Clamp, Idle Offset Drift Tracking & Auto Fault Blackbox");
 }
 
+static float lut_harmonic_amp(const int16_t *lut, uint32_t n, uint32_t order)
+{
+    float c = 0.0f;
+    float s = 0.0f;
+    for (uint32_t i = 0U; i < n; ++i)
+    {
+        float ang = PLAT_TWO_PI * (float)order * (float)i / (float)n;
+        float v = (float)lut[i];
+        c += v * cosf(ang);
+        s += v * sinf(ang);
+    }
+    return (2.0f / (float)n) * sqrtf(c * c + s * s);
+}
+
+static void test_19_flux_observer_calib_anti_harmonic_and_preserve_p(void)
+{
+    /*
+     * 复现并超越 YQ-5708 14 极对技术报告测试：
+     * 在真实无感闭环标定中同时注入：
+     *  - 强直流电压偏置 (+0.024 V, -0.012 V -> 约 40% 原始磁链偏心，约为报告 14 mV 工况的 2 倍)；
+     *  - 强椭圆畸变 (凸极 Lq=1.36*Ld + A 相运放 +6% 增益误差 -> 诱发 28 阶 2p 误差)；
+     *  - 逆变器死区 (board->deadtime_ns @ 20 kHz, 启用死区补偿 -> 抑制 84 阶 6p 误差)；
+     *  - 24 槽定子齿槽力矩 (0.015 N*m)。
+     * Part A：理想编码器 -> 14 阶 (1p)、28 阶 (2p)、84 阶 (6p)、24 阶 (齿槽) 全被压制至极低水平；
+     * Part B：叠加 38.74 计数真实 14 阶编码器误差 + 200 计数 2 阶误差 -> 精准保留 38.74 计数不被抹除！
+     */
+    const float true_14th_counts = 38.74f;
+    const float true_2nd_counts = 200.0f;
+    float part_a_h14 = 0.0f;
+    float part_a_h28 = 0.0f;
+    float part_a_h84 = 0.0f;
+    float part_a_h24 = 0.0f;
+    float part_b_h14 = 0.0f;
+    float part_b_h28 = 0.0f;
+    float part_b_h2 = 0.0f;
+    float learned_ba = 0.0f;
+    float learned_bb = 0.0f;
+
+    for (unsigned part = 0U; part < 2U; ++part)
+    {
+        SimMcu_ResetAll();
+        static AxisRuntime axis;
+        const BoardSpec *board = Board_GetSpec();
+        SimAxisPlant *p = SimMcu_GetPlant(0U);
+        p->pole_pairs = 14U;
+        p->rs_ohm = 0.55f;
+        p->ls_h = 0.00022f;
+        p->lq_h = 0.00030f; /* 1.36x 凸极椭圆源 */
+        p->flux_wb = 0.00435f;
+        p->inertia_kg_m2 = 0.00035f;
+        p->damping_nm_s_per_rad = 0.0012f;
+        p->coulomb_friction_nm = 0.015f;
+        p->cogging_torque_nm = 0.015f;
+        p->vbus_v = 28.0f;
+        p->elec_zero_offset_q15 = 23456U;
+        p->inject_v_bias_alpha_v = 0.024f; /* 约 40% 原始磁链偏心，原算法诱发 >250 计数 14 阶误差 */
+        p->inject_v_bias_beta_v = -0.012f;
+        p->inject_ia_gain_err = 0.06f;
+        p->inverter_deadtime_duty = (float)board->deadtime_ns * 1e-9f * 20000.0f;
+        if (part == 1U)
+        {
+            p->rotor_nonlinear_amp_rad = true_2nd_counts * PLAT_Q15_TO_RAD;
+            p->rotor_p_harm_amp_rad = true_14th_counts * PLAT_Q15_TO_RAD;
+        }
+
+        AxisInitOptions opt = {
+            .axis_index = 0U,
+            .pwm_freq_hz = 20000U,
+            .outer_freq_hz = 4000U,
+            .rotor_sensor = SENSOR_KIND_SPI_ABS,
+            .output_sensor = SENSOR_KIND_NONE,
+            .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+            .preset_fn = NULL,
+            .spi_profile = SensorFusion_GetMt6835Profile(),
+        };
+        assert(Axis_Init(&axis, &opt) == PLAT_OK);
+        assert(Axis_WriteParam(&axis, 0x0201U, PARAM_TYPE_U32, 14U) == PLAT_OK);
+        assert(Axis_WriteParam(&axis, 0x0202U, PARAM_TYPE_F32, f32_to_bits(0.55f)) == PLAT_OK);
+        assert(Axis_WriteParam(&axis, 0x0203U, PARAM_TYPE_F32, f32_to_bits(0.00022f)) == PLAT_OK);
+        assert(Axis_WriteParam(&axis, 0x0204U, PARAM_TYPE_F32, f32_to_bits(0.00030f)) == PLAT_OK);
+        assert(Axis_WriteParam(&axis, 0x0205U, PARAM_TYPE_F32, f32_to_bits(0.00435f)) == PLAT_OK);
+        assert(Axis_WriteParam(&axis, 0x0411U, PARAM_TYPE_F32, f32_to_bits(800000.0f)) == PLAT_OK);
+        assert(Axis_WriteParam(&axis, 0x0412U, PARAM_TYPE_F32, f32_to_bits(1.0f)) == PLAT_OK);
+        run_sim_ticks(&axis, 1U, 100U);
+
+        AxisCommand cmd;
+        memset(&cmd, 0, sizeof(cmd));
+        cmd.op = CMD_OP_START_COMMISSIONING;
+        cmd.payload.commissioning.task_id = (uint8_t)COMM_TASK_CALIB_ROTOR_LUT;
+        assert(Axis_PostCommand(&axis, &cmd));
+        run_sim_ticks(&axis, 1U, 140000U); /* 7.0 s 充裕时间完成归心 + 8 圈 1024 分箱并落盘 Page A */
+
+        AxisTelemetry tel;
+        Axis_ReadTelemetry(&axis, &tel);
+        assert(tel.state == AXIS_STATE_OFF && tel.fault_bits == 0U);
+        assert(axis.fusion.calib.lut_size == 1024U && axis.fusion.calib.rotor_lut_q15_xip != NULL);
+        const int16_t *lut = axis.fusion.calib.rotor_lut_q15_xip;
+        float h2 = lut_harmonic_amp(lut, 1024U, 2U);
+        float h14 = lut_harmonic_amp(lut, 1024U, 14U);
+        float h24 = lut_harmonic_amp(lut, 1024U, 24U);
+        float h28 = lut_harmonic_amp(lut, 1024U, 28U);
+        float h84 = lut_harmonic_amp(lut, 1024U, 84U);
+        int16_t ez_err = (int16_t)(axis.fusion.calib.elec_zero_q15 - 23456U);
+        assert(ez_err > -600 && ez_err < 600);
+
+        if (part == 0U)
+        {
+            part_a_h14 = h14;
+            part_a_h28 = h28;
+            part_a_h84 = h84;
+            part_a_h24 = h24;
+            learned_ba = axis.foc.observer_bias_alpha_v;
+            learned_bb = axis.foc.observer_bias_beta_v;
+            /* 内部偏置应主动抵消大部分直流偏移 (+0.024/-0.012 V -> b_hat ≈ -0.024/+0.012 V) */
+            assert(fabsf(learned_ba + 0.024f) < 0.010f && fabsf(learned_bb - 0.012f) < 0.010f);
+            assert(h14 < 3.5f && h28 < 2.0f && h84 < 1.5f && h24 < 3.0f);
+        }
+        else
+        {
+            part_b_h14 = h14;
+            part_b_h28 = h28;
+            part_b_h2 = h2;
+            /* 真实 14 阶 38.74 计数与 2 阶 200 计数均被精确保留，同时 2p/6p 仍保持极低 */
+            assert(fabsf(h14 - true_14th_counts) < 3.5f);
+            assert(fabsf(h2 - true_2nd_counts) < 8.0f);
+            assert(h28 < 3.5f && h84 < 3.0f);
+        }
+    }
+    printf("  Flux-Obs 14pp Calib (DC bias +0.024/-0.012V, 1.36x IPM+6%% gain, %uns DT):\n"
+           "    Ideal Enc -> 1p(14th)=%.2f, 2p(28th)=%.2f, 6p(84th)=%.2f, Cog(24th)=%.2f cts | b_hat=(%.3f, %.3f)V\n"
+           "    Real 14th(38.74) -> captured 14th=%.2f cts, 2nd=%.1f (true 200), 2p(28th)=%.2f cts\n",
+           (unsigned)Board_GetSpec()->deadtime_ns,
+           part_a_h14,
+           part_a_h28,
+           part_a_h84,
+           part_a_h24,
+           learned_ba,
+           learned_bb,
+           part_b_h14,
+           part_b_h2,
+           part_b_h28);
+    puts("[PASS] Test 19: Sensorless Flux-Observer LUT Calib (1p/2p/6p Suppressed, Genuine p-th Preserved)");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -1984,6 +2128,7 @@ int main(void)
     test_16_field_weakening_overmod_and_ipm_mtpa();
     test_17_abz_quad_and_hall_switch_closed_loop();
     test_18_bus_pumping_idle_offset_and_fault_blackbox();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (18/18)");
+    test_19_flux_observer_calib_anti_harmonic_and_preserve_p();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (19/19)");
     return 0;
 }

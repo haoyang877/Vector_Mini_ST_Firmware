@@ -169,14 +169,14 @@ void SimMcu_StepPhysics(uint8_t axis, float dt_s)
             float acc_free = (-p->damping_nm_s_per_rad * p->rotor_vel_rad_s - p->load_torque_nm) /
                              p->inertia_kg_m2;
             p->rotor_vel_rad_s += acc_free * sub_dt;
-            p->rotor_angle_rad += p->rotor_vel_rad_s * sub_dt;
+            p->rotor_angle_rad += (double)p->rotor_vel_rad_s * (double)sub_dt;
             continue;
         }
 
-        float v_alpha = (2.0f / 3.0f) * (va - 0.5f * (vb + vc));
-        float v_beta = 0.5773502692f * (vb - vc);
+        float v_alpha = (2.0f / 3.0f) * (va - 0.5f * (vb + vc)) + p->inject_v_bias_alpha_v;
+        float v_beta = 0.5773502692f * (vb - vc) + p->inject_v_bias_beta_v;
 
-        float theta_e = p->rotor_angle_rad * (float)p->pole_pairs;
+        float theta_e = (float)fmod(p->rotor_angle_rad * (double)p->pole_pairs, (double)PLAT_TWO_PI);
         float we = p->rotor_vel_rad_s * (float)p->pole_pairs;
         float sin_e = sinf(theta_e);
         float cos_e = cosf(theta_e);
@@ -227,20 +227,21 @@ void SimMcu_StepPhysics(uint8_t axis, float dt_s)
                 p->coulomb_friction_nm * (p->rotor_vel_rad_s / (fabsf(p->rotor_vel_rad_s) + 0.05f));
         }
         float cog_tau = (p->cogging_torque_nm != 0.0f)
-                            ? (p->cogging_torque_nm * sinf(24.0f * p->rotor_angle_rad))
+                            ? (p->cogging_torque_nm *
+                               sinf((float)fmod(24.0 * p->rotor_angle_rad, (double)PLAT_TWO_PI)))
                             : 0.0f;
         float acc = (torque_em - p->damping_nm_s_per_rad * p->rotor_vel_rad_s - fric_tau - cog_tau -
                      p->load_torque_nm) /
                     p->inertia_kg_m2;
         p->rotor_vel_rad_s += acc * sub_dt;
-        p->rotor_angle_rad += p->rotor_vel_rad_s * sub_dt;
+        p->rotor_angle_rad += (double)p->rotor_vel_rad_s * (double)sub_dt;
     }
 
     s_cycles += (uint32_t)(dt_s * 1e6f * (float)Mcu_CyclesPerUs() + 0.5f);
 
     /* 更新 ABZ Z 相过零锁存与 120° 开关霍尔 6 扇区边沿时间戳 */
     uint32_t cpr = p->abz_cpr >= 64U ? p->abz_cpr : 4096U;
-    int32_t cur_rev = (int32_t)floorf(p->rotor_angle_rad / PLAT_TWO_PI);
+    int32_t cur_rev = (int32_t)floor(p->rotor_angle_rad / (double)PLAT_TWO_PI);
     if (cur_rev != p->abz_prev_rev)
     {
         p->abz_prev_rev = cur_rev;
@@ -249,7 +250,9 @@ void SimMcu_StepPhysics(uint8_t axis, float dt_s)
     }
 
     static const uint8_t s_sector_to_hall[6] = {1U, 3U, 2U, 6U, 4U, 5U};
-    float te = MathFast_Wrap2Pi(p->rotor_angle_rad * (float)p->pole_pairs + (PLAT_PI / 6.0f));
+    float te = MathFast_Wrap2Pi(
+        (float)fmod(p->rotor_angle_rad * (double)p->pole_pairs, (double)PLAT_TWO_PI) +
+        (PLAT_PI / 6.0f));
     unsigned sec = (unsigned)(te / (PLAT_PI / 3.0f)) % 6U;
     uint8_t h_state = s_sector_to_hall[sec];
     if (h_state != p->hall_last_state)
@@ -478,8 +481,10 @@ void Mcu_AdcReadFast(uint8_t axis, uint16_t raw_out[MCU_ADC_CH_COUNT])
         ((float)board->adc_full_scale * board->phase_shunt_ohm * board->phase_amp_gain) /
         board->adc_vref_v;
     float mid = 0.5f * (float)board->adc_full_scale;
-    raw_out[MCU_ADC_IA] = clamp_adc_max(mid + p->ia_a * lsb_per_a * (float)board->phase_sign[0],
-                                        board->adc_full_scale);
+    raw_out[MCU_ADC_IA] =
+        clamp_adc_max(mid + p->ia_a * (1.0f + p->inject_ia_gain_err) * lsb_per_a *
+                                (float)board->phase_sign[0],
+                      board->adc_full_scale);
     raw_out[MCU_ADC_IB] = clamp_adc_max(mid + p->ib_a * lsb_per_a * (float)board->phase_sign[1],
                                         board->adc_full_scale);
     raw_out[MCU_ADC_IC] = clamp_adc_max(mid + p->ic_a * lsb_per_a * (float)board->phase_sign[2],
@@ -501,8 +506,9 @@ void Mcu_AdcReadFast(uint8_t axis, uint16_t raw_out[MCU_ADC_CH_COUNT])
     }
 
     /* 模拟输出轴正余弦线性霍尔（由减速比后的真实输出轴角 + 极性翻转 + 2倍频非线性 + 可选双向迟滞生成） */
-    float output_rad =
-        MathFast_Wrap2Pi((p->rotor_angle_rad - p->dual_phase_offset_rad) / p->gear_ratio);
+    float output_rad = MathFast_Wrap2Pi(
+        (float)fmod((p->rotor_angle_rad - (double)p->dual_phase_offset_rad) / (double)p->gear_ratio,
+                    (double)PLAT_TWO_PI));
     float hyst_bias = 0.0f;
     if (p->hall_hyst_amp_rad > 0.0f && fabsf(p->rotor_vel_rad_s) > 0.1f)
     {
@@ -539,10 +545,15 @@ bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
     {
         return false;
     }
-    float mech_rad =
-        MathFast_Wrap2Pi(p->rotor_angle_rad +
-                         ((float)p->elec_zero_offset_q15 * PLAT_Q15_TO_RAD) / (float)p->pole_pairs);
-    mech_rad = MathFast_Wrap2Pi(mech_rad + p->rotor_nonlinear_amp_rad * sinf(2.0f * mech_rad));
+    float mech_rad = MathFast_Wrap2Pi(
+        (float)fmod(p->rotor_angle_rad, (double)PLAT_TWO_PI) +
+        ((float)p->elec_zero_offset_q15 * PLAT_Q15_TO_RAD) / (float)p->pole_pairs);
+    float enc_err = p->rotor_nonlinear_amp_rad * sinf(2.0f * mech_rad);
+    if (p->rotor_p_harm_amp_rad != 0.0f)
+    {
+        enc_err += p->rotor_p_harm_amp_rad * cosf((float)p->pole_pairs * mech_rad);
+    }
+    mech_rad = MathFast_Wrap2Pi(mech_rad + enc_err);
     if (p->rotor_invert_dir)
     {
         mech_rad = MathFast_Wrap2Pi(-mech_rad);
@@ -593,7 +604,8 @@ uint32_t Mcu_AbzReadCounter(uint8_t axis)
         return 0U;
     }
     uint32_t cpr = p->abz_cpr >= 64U ? p->abz_cpr : 4096U;
-    int32_t counts = p->abz_offset_counts + (int32_t)floorf(p->rotor_angle_rad * ((float)cpr / PLAT_TWO_PI) + 0.5f);
+    int32_t counts = p->abz_offset_counts +
+                     (int32_t)floor(p->rotor_angle_rad * ((double)cpr / (double)PLAT_TWO_PI) + 0.5);
     return (uint32_t)counts;
 }
 

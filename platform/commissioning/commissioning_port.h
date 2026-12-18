@@ -55,13 +55,12 @@ typedef union
 {
     struct
     {
-        int32_t fwd_sum[COMM_ROTOR_BINS];
-        uint16_t fwd_cnt[COMM_ROTOR_BINS];
-        int32_t rev_sum[COMM_ROTOR_BINS];
-        uint16_t rev_cnt[COMM_ROTOR_BINS];
-        int16_t lut_coarse[COMM_ROTOR_BINS];
-        int16_t reserved_pad[256];
-        int16_t lut_out[COMM_LUT_OUTPUT_LEN]; /* 固定尾段 [4096..6143]，供 Page A 原地拼装 */
+        int32_t error_sum[COMM_LUT_OUTPUT_LEN]; /* [0..4095] = 4096 B，全分辨率 1024 分箱误差和 */
+        union
+        {
+            uint16_t samples[COMM_LUT_OUTPUT_LEN]; /* [4096..6143] = 2048 B，采样期分箱计数 */
+            int16_t lut_out[COMM_LUT_OUTPUT_LEN];  /* [4096..6143] = 2048 B，后处理就地写表供 Page A 零重叠拼装 */
+        } bins;
     } rotor_ws;
     struct
     {
@@ -84,9 +83,25 @@ typedef char service_scratch_size_check[(sizeof(ServiceScratch) == 6144U) ? 1 : 
 
 typedef struct
 {
+    bool valid;
+    bool geom_valid;
+    uint16_t geom_blocks;
+    uint32_t epoch;
+    int32_t elec_turns;
+    float elec_rad;
+    float corr_delta_rad;
+    float elec_vel_rad_s;
+    float center_norm;
+} CommissioningObserverView;
+
+typedef struct
+{
     uint8_t primitive;
     uint8_t phase_mask_abc;
     bool override_elec_angle;
+    bool run_observer;
+    bool reset_observer;
+    bool freeze_observer_bias;
     uint16_t elec_angle_q15;
     float d_ref;
     float q_ref;
@@ -148,7 +163,7 @@ typedef struct
     float prev_i_a;
     float angle_rad;
     uint32_t sample_count;
-    int64_t angle_sum_q15;
+    int32_t angle_sum_q15;
     uint16_t angle_anchor_q15;
     uint16_t prev_raw_q15;
     int8_t detected_dir;
@@ -186,11 +201,25 @@ typedef struct
     float flux_id1;
     float flux_iq1;
     float flux_pp1;
-    int64_t flux_mech_sum1;
+    int32_t flux_mech_sum1;
 
     /* 齿槽标定极点配置增益（启动时算一次，避免 20 kHz ISR 内调用 sqrtf） */
     float cog_kp_i;
     float cog_kd_i;
+
+    /* 无感磁链观测器 1024 点转子 LUT 标定状态（抗 1p/2p/6p 电周期干扰） */
+    bool needs_observer;
+    bool rotor_bias_frozen;
+    uint16_t rotor_freeze_block;
+    uint32_t rotor_obs_epoch;
+    int32_t rotor_start_turns;
+    float rotor_we_tgt;
+    float rotor_we_open;
+    float rotor_speed_ref_m;
+    float rotor_handoff_id_a;
+    float rotor_start_theta_rad;
+    float rotor_spd_kp;
+    float rotor_spd_ki;
 
     /* 首板安全自检暂存（复用主运行器，零额外常驻缓冲） */
     int16_t hw_rotor_min_rel;
@@ -250,6 +279,7 @@ CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
                                                const SensorRaw *rotor_raw,
                                                const SensorRaw *output_raw,
                                                const AxisFeedback *fb,
+                                               const CommissioningObserverView *obs,
                                                CommissioningDriveRequest *out_drive,
                                                uint32_t *out_fault_bit); /* [FAST_ISR] */
 

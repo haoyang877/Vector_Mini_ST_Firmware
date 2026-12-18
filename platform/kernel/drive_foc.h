@@ -22,6 +22,16 @@ typedef struct
 
 void DriveFoc_Reset(FocKernelState *foc); /* [INIT/FAST_ISR] */
 
+void DriveFoc_ResetObserver(FocKernelState *foc,
+                            float init_elec_rad,
+                            float init_elec_vel_rad_s,
+                            float flux_wb); /* [CTRL_ISR/FAST_ISR] */
+
+void DriveFoc_StepObserver(FocKernelState *foc,
+                           const MotorConfig *cfg,
+                           const BoardElectricalSample *elec,
+                           float dt_s); /* [FAST_ISR] */
+
 void DriveFoc_StepFast(FocKernelState *foc,
                        const MotorConfig *cfg,
                        const BoardSpec *board,

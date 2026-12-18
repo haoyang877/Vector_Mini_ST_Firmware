@@ -30,7 +30,7 @@ typedef struct
     float i_alpha_a;
     float i_beta_a;
     float ia_a, ib_a, ic_a;
-    float rotor_angle_rad;
+    double rotor_angle_rad; /* 双精度积分机械角，避免长行程 (>64 rad) 12.5us 子步 ULP 量化阶跃 */
     float rotor_vel_rad_s;
     float vbus_v;
     float mosfet_temp_c;
@@ -50,6 +50,10 @@ typedef struct
     float dual_phase_offset_rad;
     bool rotor_invert_dir;
     float rotor_nonlinear_amp_rad;
+    float rotor_p_harm_amp_rad;  /* 模拟磁编自身真实的 p 阶余弦非线性 (rad)，验证不被误抹除 */
+    float inject_v_bias_alpha_v; /* 模拟未建模逆变器/桥臂 α 轴直流电压偏置 (V) */
+    float inject_v_bias_beta_v;  /* 模拟未建模逆变器/桥臂 β 轴直流电压偏置 (V) */
+    float inject_ia_gain_err;    /* 模拟 A 相运放/分流电阻增益误差 (如 +0.08 = +8%，诱发 2p 椭圆) */
     bool hall_invert_polarity;
     float hall_nonlinear_amp_rad;
     float hall_hyst_amp_rad; /* 模拟正/反转大转角 2 倍频方向迟滞 (rad)，供双向双编标定仿真验证 */

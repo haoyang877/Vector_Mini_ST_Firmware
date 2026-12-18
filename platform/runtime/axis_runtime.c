@@ -264,6 +264,16 @@ static AXIS_COLD uint32_t step_commissioning_fast(AxisRuntime *axis,
     SensorRaw output_raw;
     SensorFusion_ReadLastRaw(&axis->fusion, &rotor_raw, &output_raw);
     const FastStatusSnap *prev_fast = &axis->fast_status_buf[axis->fast_status_idx];
+    CommissioningObserverView obs;
+    obs.valid = axis->foc.observer_valid;
+    obs.geom_valid = axis->foc.observer_geom.valid;
+    obs.geom_blocks = axis->foc.observer_geom.valid_blocks;
+    obs.epoch = axis->foc.observer_epoch;
+    obs.elec_turns = axis->foc.observer_elec_turns;
+    obs.elec_rad = axis->foc.observer_elec_rad;
+    obs.corr_delta_rad = axis->foc.observer_corr_delta_rad;
+    obs.elec_vel_rad_s = axis->foc.observer_elec_vel_rad_s;
+    obs.center_norm = axis->foc.observer_geom.center_norm;
     CommissioningDriveRequest req;
     memset(&req, 0, sizeof(req));
     uint32_t comm_fault = FAULT_BIT_NONE;
@@ -280,10 +290,16 @@ static AXIS_COLD uint32_t step_commissioning_fast(AxisRuntime *axis,
                                                              &rotor_raw,
                                                              &output_raw,
                                                              fb,
+                                                             &obs,
                                                              &req,
                                                              &comm_fault);
     if (step_st == COMM_STEP_RUNNING)
     {
+        if (req.reset_observer)
+        {
+            DriveFoc_ResetObserver(&axis->foc, 0.0f, 0.0f, axis->active_cfg.electrical.flux_wb);
+        }
+        axis->foc.observer_bias_freeze = req.freeze_observer_bias;
         cmd->primitive = (DrivePrimitiveKind)req.primitive;
         cmd->phase_mask_abc = req.phase_mask_abc;
         cmd->override_elec_angle = req.override_elec_angle;
@@ -292,9 +308,12 @@ static AXIS_COLD uint32_t step_commissioning_fast(AxisRuntime *axis,
         cmd->q_ref = req.q_ref;
         cmd->current_limit_a = axis->active_cfg.limits.current_limit_a;
         cmd->reset_integrators = false;
+        cmd->run_observer = req.run_observer;
     }
     else
     {
+        axis->foc.observer_bias_freeze = false;
+        cmd->run_observer = false;
         cmd->primitive = DRIVE_PRIM_FREEWHEEL;
         if (step_st == COMM_STEP_DONE_SAVE_USER)
         {
@@ -428,18 +447,14 @@ static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, 
         if (axis->fusion.mode == FUSION_MODE_SENSORLESS ||
             axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK)
         {
-            float s0 = 0.0f;
-            float c0 = 1.0f;
             uint16_t init_q15 =
                 (axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK) ? fb->elec_angle_q15 : 0U;
-            MathFast_SinCosQ15(init_q15, &s0, &c0);
-            float psi = axis->active_cfg.electrical.flux_wb;
-            axis->foc.observer_psi_alpha_wb = psi * c0;
-            axis->foc.observer_psi_beta_wb = psi * s0;
-            axis->foc.observer_elec_rad = (float)init_q15 * PLAT_Q15_TO_RAD;
-            axis->foc.observer_elec_vel_rad_s =
+            float init_vel =
                 (axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK) ? fb->elec_vel_rad_s : 0.0f;
-            axis->foc.observer_valid = true;
+            DriveFoc_ResetObserver(&axis->foc,
+                                   (float)init_q15 * PLAT_Q15_TO_RAD,
+                                   init_vel,
+                                   axis->active_cfg.electrical.flux_wb);
             axis->sensorless_open_loop = (axis->fusion.mode == FUSION_MODE_SENSORLESS);
             axis->sensorless_align_ticks = 0U;
             axis->sensorless_open_elec_rad = 0.0f;
@@ -595,6 +610,19 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
     BoardElectricalSample elec;
     Board_ConvertElectrical(axis->axis_index, raw_adc, axis->foc.last_duty, &axis->offsets, &elec);
 
+    /* 在传感器融合与标定前以 prev_v[k-1]+i[k] 推进磁链观测器，实现观测器与编码器同拍零时差对齐 */
+    bool run_obs = cmd.run_observer;
+#if CFG_ENABLE_COMMISSIONING
+    if (axis->state == AXIS_STATE_CALIBRATE && axis->commissioning.needs_observer)
+    {
+        run_obs = true;
+    }
+#endif
+    if (run_obs && axis->offsets.ready)
+    {
+        DriveFoc_StepObserver(&axis->foc, &axis->active_cfg, &elec, axis->fast_dt_s);
+    }
+
     /* 直接写入双缓冲后台槽，省去每拍 48 B AxisFeedback 栈拷贝 */
     uint8_t next_s = axis->fast_status_idx ^ 1U;
     FastStatusSnap *snap = &axis->fast_status_buf[next_s];
@@ -604,7 +632,7 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
                           axis->fast_dt_s,
                           raw_adc,
                           axis->foc.observer_valid,
-                          axis->foc.observer_elec_rad,
+                          axis->foc.observer_corr_elec_rad,
                           axis->foc.observer_elec_vel_rad_s,
                           fb);
     uint32_t sensor_elapsed = Mcu_CyclesNow() - start_cycles;
@@ -1553,11 +1581,13 @@ static AXIS_COLD bool save_factory_calib_merged(AxisRuntime *axis, const Commiss
     hdr.elec_zero_q15 = prev.elec_zero_q15;
     hdr.rotor_direction = prev.direction == -1 ? -1 : 1;
     hdr.calib_flags = prev.calib_flags;
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
     hdr.hall_sin_offset = prev.hall_sin_offset;
     hdr.hall_cos_offset = prev.hall_cos_offset;
     hdr.hall_sin_amp = prev.hall_sin_amp > 1e-3f ? prev.hall_sin_amp : 1.0f;
     hdr.hall_cos_amp = prev.hall_cos_amp > 1e-3f ? prev.hall_cos_amp : 1.0f;
     hdr.dual_phase_offset_rad = prev.dual_phase_offset_rad;
+#endif
     hdr.joint_zero_rad = axis->factory_joint_zero_rad;
     hdr.output_direction = prev.output_direction == -1 ? -1 : 1;
 
@@ -1636,11 +1666,13 @@ static AXIS_COLD bool save_factory_calib_merged(AxisRuntime *axis, const Commiss
 
     uint8_t *buf = axis->scratch.raw_bytes;
     const int16_t *rotor_src = res->has_rotor_lut ? res->rotor_lut_ptr : prev.rotor_lut_q15_xip;
-    const int16_t *out_src = res->has_dual_output ? res->output_lut_ptr : prev.output_lut_q15_xip;
     const int16_t *cog_src = res->has_cogging_lut ? res->cogging_lut_ptr : prev.cogging_lut_ma_xip;
     /* 三段 dst 均严格 <= src（Flash 或 scratch[4096/5120]），正向搬运零重叠且免引入 memmove */
     copy_bytes_fwd(buf + sizeof(hdr), rotor_src, rotor_bytes);
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
+    const int16_t *out_src = res->has_dual_output ? res->output_lut_ptr : prev.output_lut_q15_xip;
     copy_bytes_fwd(buf + sizeof(hdr) + rotor_bytes, out_src, out_bytes);
+#endif
     copy_bytes_fwd(buf + sizeof(hdr) + rotor_bytes + out_bytes, cog_src, cog_bytes);
 
     hdr.cogging_lut_count = cog_cnt;

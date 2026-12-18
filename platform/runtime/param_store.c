@@ -7,6 +7,18 @@
 #include <stddef.h>
 #include <string.h>
 
+#ifndef CFG_ENABLE_LEGACY_HOST_COMPAT
+#define CFG_ENABLE_LEGACY_HOST_COMPAT 0
+#endif
+
+#ifndef CFG_ENABLE_SENSOR_LINEAR_HALL
+#define CFG_ENABLE_SENSOR_LINEAR_HALL 1
+#endif
+
+#ifndef CFG_ENABLE_LEGACY_S14
+#define CFG_ENABLE_LEGACY_S14 (CFG_ENABLE_LEGACY_HOST_COMPAT || CFG_ENABLE_SENSOR_LINEAR_HALL)
+#endif
+
 #define SCALAR_PARAM_TYPE_U32(v) {.u32 = (uint32_t)(v)}
 #define SCALAR_PARAM_TYPE_I32(v) {.i32 = (int32_t)(v)}
 #define SCALAR_PARAM_TYPE_F32(v) {.f32 = (float)(v)}
@@ -128,6 +140,7 @@ static bool validate_user_page(uint32_t page_addr,
     return true;
 }
 
+#if CFG_ENABLE_LEGACY_S14
 /* 现役 schema14 (MotorAxisRecord = 2288 B InterfaceParam + 2084 B OEN3) 只读 XIP 兼容布局常量 */
 #define LEGACY_S14_MAGIC 0x454E4332U /* "ENC2" */
 #define LEGACY_S14_VERSION 14U
@@ -389,10 +402,15 @@ static bool try_load_legacy_s14_xip(const uint8_t *base,
     }
     return true;
 }
+#endif /* CFG_ENABLE_LEGACY_S14 */
 
 static bool load_factory_calib_xip(uint8_t axis,
                                    SensorCalibView *out_calib,
+#if CFG_ENABLE_LEGACY_S14
                                    LegacyS14Seed *out_legacy_seed,
+#else
+                                   void *out_legacy_seed,
+#endif
                                    bool *out_is_legacy)
 {
     (void)axis;
@@ -401,10 +419,14 @@ static bool load_factory_calib_xip(uint8_t axis,
     out_calib->output_direction = 1;
     out_calib->hall_sin_amp = 1.0f;
     out_calib->hall_cos_amp = 1.0f;
+#if CFG_ENABLE_LEGACY_S14
     if (out_legacy_seed != NULL)
     {
         memset(out_legacy_seed, 0, sizeof(*out_legacy_seed));
     }
+#else
+    (void)out_legacy_seed;
+#endif
     if (out_is_legacy != NULL)
     {
         *out_is_legacy = false;
@@ -421,6 +443,7 @@ static bool load_factory_calib_xip(uint8_t axis,
     memcpy(&hdr, base, sizeof(hdr));
     if (hdr.magic != FACTORY_CALIB_MAGIC || hdr.version != FACTORY_CALIB_VERSION)
     {
+#if CFG_ENABLE_LEGACY_S14
         /* 自动降级识别现役 schema14 (+OEN3) 已标定产线表，保证老关节免重标即插即用 */
         bool legacy_ok =
             try_load_legacy_s14_xip(base, layout->factory_page_bytes, out_calib, out_legacy_seed);
@@ -429,6 +452,9 @@ static bool load_factory_calib_xip(uint8_t axis,
             *out_is_legacy = legacy_ok;
         }
         return legacy_ok;
+#else
+        return false;
+#endif
     }
     size_t lut_bytes = ((size_t)hdr.rotor_lut_count + (size_t)hdr.output_lut_count +
                         (size_t)hdr.cogging_lut_count) *
@@ -454,6 +480,7 @@ static bool load_factory_calib_xip(uint8_t axis,
     out_calib->calib_flags = hdr.calib_flags;
     out_calib->lut_size = hdr.rotor_lut_count;
     out_calib->rotor_lut_q15_xip = hdr.rotor_lut_count > 0U ? (const int16_t *)lut_raw : NULL;
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
     out_calib->hall_sin_offset = hdr.hall_sin_offset;
     out_calib->hall_cos_offset = hdr.hall_cos_offset;
     out_calib->hall_sin_amp = hdr.hall_sin_amp > 1e-3f ? hdr.hall_sin_amp : 1.0f;
@@ -463,6 +490,8 @@ static bool load_factory_calib_xip(uint8_t axis,
         hdr.output_lut_count > 0U
             ? (const int16_t *)(lut_raw + (size_t)hdr.rotor_lut_count * sizeof(int16_t))
             : NULL;
+    out_calib->dual_phase_offset_rad = hdr.dual_phase_offset_rad;
+#endif
     out_calib->cogging_lut_size = hdr.cogging_lut_count;
     out_calib->cogging_lut_ma_xip =
         hdr.cogging_lut_count > 0U
@@ -470,7 +499,6 @@ static bool load_factory_calib_xip(uint8_t axis,
                                 ((size_t)hdr.rotor_lut_count + (size_t)hdr.output_lut_count) *
                                     sizeof(int16_t))
             : NULL;
-    out_calib->dual_phase_offset_rad = hdr.dual_phase_offset_rad;
     out_calib->joint_zero_rad = hdr.joint_zero_rad;
     out_calib->output_direction = hdr.output_direction == -1 ? -1 : 1;
     return true;
@@ -636,6 +664,7 @@ PlatformStatus ParamStore_ExportModels(const ParamStoreContext *store,
     return MotorModel_ResolveAndClamp(out_cfg, board->abs_max_phase_current_a, max_load_motor_i_a);
 }
 
+#if CFG_ENABLE_LEGACY_S14
 static float pick_s14_min(const uint8_t *base, uint16_t oa, uint16_t ob, float gear)
 {
     float a = read_le_f32(base + oa);
@@ -745,6 +774,7 @@ static void apply_legacy_seed(UserParamRam *ram,
         ram->max_jerk = out_acc * 10.0f;
     }
 }
+#endif /* CFG_ENABLE_LEGACY_S14 */
 
 PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
                                   uint8_t axis,
@@ -766,6 +796,7 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
         (void)preset_fn(store->ram.motor_preset_id, &store->ram);
     }
 
+#if CFG_ENABLE_LEGACY_S14
     LegacyS14Seed legacy_seed;
     store->factory_calib_valid =
         load_factory_calib_xip(axis, out_calib, &legacy_seed, &store->legacy_calib_loaded);
@@ -777,6 +808,10 @@ PlatformStatus ParamStore_LoadAll(ParamStoreContext *store,
         store->legacy_mech_zero_q15 = legacy_seed.mech_zero_q15;
         store->legacy_oen3_valid = legacy_seed.has_oen3;
     }
+#else
+    store->factory_calib_valid =
+        load_factory_calib_xip(axis, out_calib, NULL, &store->legacy_calib_loaded);
+#endif
 
     const McuFlashLayout *layout = Mcu_FlashGetLayout();
     UserParamPageHeader hdr_a;
@@ -1100,6 +1135,7 @@ PlatformStatus ParamStore_ReadSaved(const ParamStoreContext *store,
     }
 
     /* 尚未写过 Page B 但存在有效现役 schema14 产线记录：从 Page A XIP + 预设重构真实落盘值，绝不回传未保存 RAM */
+#if CFG_ENABLE_LEGACY_S14
     if (!store->legacy_calib_loaded)
     {
         return PLAT_ERR_IO;
@@ -1123,6 +1159,10 @@ PlatformStatus ParamStore_ReadSaved(const ParamStoreContext *store,
     *out_type = (ParamType)meta->type;
     *out_raw_bits = read_field_bits(&tmp, meta);
     return PLAT_OK;
+#else
+    (void)preset_fn;
+    return PLAT_ERR_IO;
+#endif
 }
 
 bool ParamStore_ComputeCoordinateCrc(const ParamStoreContext *store,
@@ -1134,6 +1174,7 @@ bool ParamStore_ComputeCoordinateCrc(const ParamStoreContext *store,
     {
         return false;
     }
+#if CFG_ENABLE_LEGACY_S14
     const McuFlashLayout *layout = Mcu_FlashGetLayout();
     const uint8_t *base = (const uint8_t *)Mcu_FlashXipPtr(layout->factory_page_addr);
 
@@ -1184,6 +1225,7 @@ bool ParamStore_ComputeCoordinateCrc(const ParamStoreContext *store,
         *out_crc = ~crc;
         return true;
     }
+#endif
 
     if (!store->factory_calib_valid)
     {

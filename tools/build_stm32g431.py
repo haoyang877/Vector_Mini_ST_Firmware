@@ -323,7 +323,7 @@ def build_all(out_root: pathlib.Path | None = None) -> dict[str, Any]:
             common_defs,
             strict_warnings=True,
             force_include="generated_product_config.h",
-            opt_flag="-O2" if is_hot else "-Oz",
+            opt_flag="-Os" if is_hot else "-Oz",
             use_lto=is_hot,
         )
         common_objs.append(obj)

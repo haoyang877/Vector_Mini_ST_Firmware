@@ -6,16 +6,18 @@
 
 #if defined(__clang__)
 #define MATH_NOINLINE __attribute__((noinline))
+#define MATH_COLD __attribute__((noinline, minsize))
 #else
 #define MATH_NOINLINE
+#define MATH_COLD
 #endif
 
-float MathFast_Clamp(float value, float lower, float upper)
+MATH_COLD float MathFast_Clamp(float value, float lower, float upper)
 {
     return MathFast_ClampFast(value, lower, upper);
 }
 
-float MathFast_Wrap2Pi(float angle_rad)
+MATH_COLD float MathFast_Wrap2Pi(float angle_rad)
 {
     if (!isfinite(angle_rad))
     {
@@ -34,7 +36,7 @@ float MathFast_Wrap2Pi(float angle_rad)
     return wrapped;
 }
 
-float MathFast_WrapPi(float angle_rad)
+MATH_COLD float MathFast_WrapPi(float angle_rad)
 {
     return MathFast_Wrap2Pi(angle_rad + PLAT_PI) - PLAT_PI;
 }
@@ -62,7 +64,7 @@ MathFast_SinCosQ15(uint16_t angle_q15, float *out_sin, float *out_cos)
 }
 
 /* 定周期无 libm 依赖单精度四象限 Atan2（7 阶 minimax 多项式，全象限最大误差 < 1.7e-6 rad） */
-MATH_NOINLINE float MathFast_Atan2(float y, float x)
+MATH_COLD float MathFast_Atan2(float y, float x)
 {
     if (!isfinite(x) || !isfinite(y))
     {

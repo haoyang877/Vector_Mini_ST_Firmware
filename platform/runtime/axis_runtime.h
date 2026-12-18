@@ -59,6 +59,26 @@ typedef struct
 
 typedef struct
 {
+    float sum_px;
+    float sum_py;
+    float sum_px2;
+    float sum_pxy;
+    float sum_py2;
+    uint32_t sample_cnt;
+    int32_t start_turns;
+    uint16_t valid_blocks;
+    uint16_t settle_wait_ticks;
+    float cx;
+    float cy;
+    float w_xx;
+    float w_xy;
+    float w_yy;
+    float center_norm; /* |c|/R 残余偏心占比，用于判定内部偏置已收敛 */
+    bool valid;
+} FluxGeomState;
+
+typedef struct
+{
     float id_integral_v;
     float iq_integral_v;
     float fw_id_ref_a;
@@ -66,11 +86,22 @@ typedef struct
     float iq_filtered_a;
     float vbus_filtered_v;
     float last_duty[3];
+    float prev_v_alpha_v;
+    float prev_v_beta_v;
+    bool prev_v_valid;
     float observer_psi_alpha_wb;
     float observer_psi_beta_wb;
+    float observer_bias_alpha_v;
+    float observer_bias_beta_v;
     float observer_elec_rad;
+    float observer_corr_elec_rad;
+    float observer_corr_delta_rad;
     float observer_elec_vel_rad_s;
+    int32_t observer_elec_turns;
+    uint32_t observer_epoch;
+    FluxGeomState observer_geom;
     bool observer_valid;
+    bool observer_bias_freeze;
 } FocKernelState;
 
 #define CYCLIC_STREAM_CAPACITY 8U

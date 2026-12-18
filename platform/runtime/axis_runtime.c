@@ -1,5 +1,6 @@
 #include "axis_runtime_internal.h"
 #include "drive_foc.h"
+#include "flux_observer.h"
 #include "motion_ctrl.h"
 #include "math_fast.h"
 #include "mcu_hal.h"
@@ -126,15 +127,15 @@ static AXIS_COLD uint32_t step_commissioning_fast(AxisRuntime *axis,
     SensorFusion_ReadLastRaw(&axis->fusion, &rotor_raw, &output_raw);
     const FastStatusSnap *prev_fast = &axis->fast_status_buf[axis->fast_status_idx];
     CommissioningObserverView obs;
-    obs.valid = axis->foc.observer_valid;
-    obs.geom_valid = axis->foc.observer_geom.valid;
-    obs.geom_blocks = axis->foc.observer_geom.valid_blocks;
-    obs.epoch = axis->foc.observer_epoch;
-    obs.elec_turns = axis->foc.observer_elec_turns;
-    obs.elec_rad = axis->foc.observer_elec_rad;
-    obs.corr_delta_rad = axis->foc.observer_corr_delta_rad;
-    obs.elec_vel_rad_s = axis->foc.observer_elec_vel_rad_s;
-    obs.center_norm = axis->foc.observer_geom.center_norm;
+    obs.valid = axis->observer.valid;
+    obs.geom_valid = axis->observer.geom.valid;
+    obs.geom_blocks = axis->observer.geom.valid_blocks;
+    obs.epoch = axis->observer.epoch;
+    obs.elec_turns = axis->observer.elec_turns;
+    obs.elec_rad = axis->observer.elec_rad;
+    obs.corr_delta_rad = axis->observer.corr_delta_rad;
+    obs.elec_vel_rad_s = axis->observer.elec_vel_rad_s;
+    obs.center_norm = axis->observer.geom.center_norm;
     CommissioningDriveRequest req;
     memset(&req, 0, sizeof(req));
     uint32_t comm_fault = FAULT_BIT_NONE;
@@ -159,12 +160,13 @@ static AXIS_COLD uint32_t step_commissioning_fast(AxisRuntime *axis,
     {
         if (req.reset_observer)
         {
-            DriveFoc_ResetObserver(&axis->foc, 0.0f, 0.0f, axis->active_cfg.electrical.flux_wb);
+            FluxObserver_Reset(&axis->observer, 0.0f, 0.0f, axis->active_cfg.electrical.flux_wb, false);
         }
-        axis->foc.observer_geom_mode = req.observer_geom_mode;
+        axis->observer.geom_mode = req.observer_geom_mode;
         cmd->primitive = (DrivePrimitiveKind)req.primitive;
         cmd->phase_mask_abc = req.phase_mask_abc;
         cmd->override_elec_angle = req.override_elec_angle;
+        cmd->direct_dq_raw = req.override_elec_angle;
         cmd->elec_angle_q15 = req.elec_angle_q15;
         cmd->d_ref = req.d_ref;
         cmd->q_ref = req.q_ref;
@@ -174,7 +176,7 @@ static AXIS_COLD uint32_t step_commissioning_fast(AxisRuntime *axis,
     }
     else
     {
-        axis->foc.observer_geom_mode = (uint8_t)OBS_GEOM_ADAPT_ALL;
+        axis->observer.geom_mode = (uint8_t)OBS_GEOM_ADAPT_ALL;
         cmd->run_observer = false;
         cmd->primitive = DRIVE_PRIM_FREEWHEEL;
         if (step_st == COMM_STEP_DONE_SAVE_USER)
@@ -266,18 +268,15 @@ static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, 
                 (axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK) ? fb->elec_angle_q15 : 0U;
             float init_vel =
                 (axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK) ? fb->elec_vel_rad_s : 0.0f;
-            DriveFoc_ResetObserver(&axis->foc,
-                                   (float)init_q15 * PLAT_Q15_TO_RAD,
-                                   init_vel,
-                                   axis->active_cfg.electrical.flux_wb);
-            axis->sensorless_open_loop = (axis->fusion.mode == FUSION_MODE_SENSORLESS);
-            axis->sensorless_align_ticks = 0U;
-            axis->sensorless_open_elec_rad = 0.0f;
-            axis->sensorless_open_elec_vel = 0.0f;
+            FluxObserver_Reset(&axis->observer,
+                               (float)init_q15 * PLAT_Q15_TO_RAD,
+                               init_vel,
+                               axis->active_cfg.electrical.flux_wb,
+                               axis->fusion.mode == FUSION_MODE_SENSORLESS);
         }
         else
         {
-            axis->sensorless_open_loop = false;
+            axis->observer.open_loop = false;
         }
     }
 }
@@ -331,7 +330,15 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
 #endif
     if (run_obs && axis->offsets.ready)
     {
-        DriveFoc_StepObserver(&axis->foc, &axis->active_cfg, &elec, axis->fast_dt_s);
+        float obs_va_v = 0.0f;
+        float obs_vb_v = 0.0f;
+        DriveFoc_GetPrevVoltageAB(&axis->foc, &obs_va_v, &obs_vb_v);
+        FluxObserver_StepFast(&axis->observer,
+                              &axis->active_cfg,
+                              obs_va_v,
+                              obs_vb_v,
+                              &elec,
+                              axis->fast_dt_s);
     }
 
     /* 直接写入双缓冲后台槽，省去每拍 48 B AxisFeedback 栈拷贝 */
@@ -342,9 +349,9 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
                           axis->axis_index,
                           axis->fast_dt_s,
                           raw_adc,
-                          axis->foc.observer_valid,
-                          axis->foc.observer_corr_elec_rad,
-                          axis->foc.observer_elec_vel_rad_s,
+                          axis->observer.valid,
+                          axis->observer.corr_elec_rad,
+                          axis->observer.elec_vel_rad_s,
                           fb);
     uint32_t sensor_elapsed = Mcu_CyclesNow() - start_cycles;
     axis->fast_sensor_cycles_last =
@@ -610,16 +617,9 @@ static AXIS_COLD void handle_outer_command(AxisRuntime *axis,
                                                  fb->joint_pos_rad);
                 uint32_t primask = Mcu_CriticalEnter();
                 axis->param_store.ram.joint_zero_offset_rad = new_off;
-                axis->fusion.calib.joint_zero_rad =
-                    MathFast_Wrap2Pi(axis->factory_joint_zero_rad + new_off);
-                axis->fusion.calib.calib_flags |= SENSOR_CALIB_FLAG_JOINT_ZERO;
-                axis->fusion.joint_anchor_rad = 0.0f;
-                axis->fusion.joint_anchor_rotor_q15 = axis->fusion.rotor_accum_q15;
-                axis->fusion.multiturn_locked = true;
-                axis->fusion.dual_mismatch_streak = 0U;
+                SensorFusion_SetJointZero(
+                    &axis->fusion, axis->factory_joint_zero_rad + new_off, fb);
                 Mcu_CriticalExit(primask);
-                fb->joint_pos_rad = 0.0f;
-                fb->health_flags |= SENSOR_HEALTH_ZERO_SET | SENSOR_HEALTH_MULTITURN_READY;
                 MotionCtrl_Reset(&axis->motion, 0.0f, fb->joint_vel_rad_s);
                 axis->comm_epoch++;
                 axis->last_comm_result = (uint8_t)COMM_RES_RUNNING;
@@ -688,42 +688,18 @@ static AXIS_COLD void step_sensorless_open_loop(AxisRuntime *axis,
     }
     float dir_sign = (target_hint < 0.0f ? -1.0f : 1.0f) *
                      (float)axis->active_load.transmission.output_direction;
-    float pp_f = (float)axis->active_cfg.electrical.pole_pairs;
-    float w_handoff_elec =
-        fminf(axis->active_cfg.tuning.sensorless_handoff_speed_rad_s * pp_f, 120.0f);
-    float i_open = fminf(axis->active_cfg.tuning.sensorless_open_current_a, eff_limit_a);
-
-    if (axis->sensorless_align_ticks < 400U)
+    if (FluxObserver_StepOpenLoopStartup(&axis->observer,
+                                         &axis->active_cfg,
+                                         dir_sign,
+                                         eff_limit_a,
+                                         axis->outer_dt_s,
+                                         &run_cmd->d_ref,
+                                         &run_cmd->elec_angle_q15))
     {
-        axis->sensorless_align_ticks++;
-        run_cmd->d_ref = i_open * ((float)axis->sensorless_align_ticks / 400.0f);
-    }
-    else
-    {
-        if (axis->sensorless_align_ticks < 60000U)
-        {
-            axis->sensorless_align_ticks++;
-        }
-        float target_w = dir_sign * w_handoff_elec;
-        float step_w = 400.0f * axis->outer_dt_s;
-        axis->sensorless_open_elec_vel =
-            (axis->sensorless_open_elec_vel < target_w)
-                ? fminf(axis->sensorless_open_elec_vel + step_w, target_w)
-                : fmaxf(axis->sensorless_open_elec_vel - step_w, target_w);
-        axis->sensorless_open_elec_rad = MathFast_Wrap2Pi(
-            axis->sensorless_open_elec_rad + axis->sensorless_open_elec_vel * axis->outer_dt_s);
-        run_cmd->d_ref = i_open;
-        if (axis->sensorless_align_ticks >= 900U &&
-            fabsf(axis->sensorless_open_elec_vel) >= 0.99f * w_handoff_elec &&
-            fabsf(axis->foc.observer_elec_vel_rad_s) >= 0.60f * w_handoff_elec)
-        {
-            axis->sensorless_open_loop = false;
-            MotionCtrl_Reset(&axis->motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
-        }
+        MotionCtrl_Reset(&axis->motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
     }
     run_cmd->override_elec_angle = true;
-    run_cmd->elec_angle_q15 =
-        (uint16_t)(MathFast_Wrap2Pi(axis->sensorless_open_elec_rad) * PLAT_RAD_TO_Q15);
+    run_cmd->direct_dq_raw = true;
     run_cmd->q_ref = 0.0f;
 }
 
@@ -1019,7 +995,7 @@ AXIS_MINSIZE void Axis_ControlTickOuter(AxisRuntime *axis)
         run_cmd.run_observer = (axis->fusion.mode == FUSION_MODE_SENSORLESS ||
                                 axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK);
 
-        if (axis->fusion.mode == FUSION_MODE_SENSORLESS && axis->sensorless_open_loop)
+        if (axis->fusion.mode == FUSION_MODE_SENSORLESS && axis->observer.open_loop)
         {
             step_sensorless_open_loop(axis, &fb, eff_limit_a, &run_cmd);
         }

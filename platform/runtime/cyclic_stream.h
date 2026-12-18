@@ -1,6 +1,7 @@
 #ifndef CYCLIC_STREAM_H
 #define CYCLIC_STREAM_H
 
+#include "cyclic_mit_ctrl.h"
 #include "motion_ctrl.h"
 #include "platform_types.h"
 

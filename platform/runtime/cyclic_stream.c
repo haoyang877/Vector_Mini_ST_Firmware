@@ -215,14 +215,14 @@ PLAT_FAST_FUNC bool CyclicStream_TryStepRun(AxisRuntime *axis,
     if (cs->mode == CYCLIC_OP_ARM_MIT && !cs->braking)
     {
         float prev_iq = isfinite(axis->last_iq_ref_a) ? axis->last_iq_ref_a : 0.0f;
-        *out_iq_ref_a = MotionCtrl_StepCyclicMit(&cs->mit,
-                                                 &axis->motion,
-                                                 &axis->active_cfg,
-                                                 &axis->active_load,
-                                                 fb,
-                                                 prev_iq,
-                                                 axis->outer_dt_s,
-                                                 eff_limit_a);
+        *out_iq_ref_a = CyclicMitCtrl_Step(&cs->mit,
+                                           &axis->motion,
+                                           &axis->active_cfg,
+                                           &axis->active_load,
+                                           fb,
+                                           prev_iq,
+                                           axis->outer_dt_s,
+                                           eff_limit_a);
         return true;
     }
 

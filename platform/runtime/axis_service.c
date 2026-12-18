@@ -322,16 +322,7 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
             MathFast_Wrap2Pi(new_calib.joint_zero_rad + axis->param_store.ram.joint_zero_offset_rad);
         new_calib.calib_flags |= SENSOR_CALIB_FLAG_JOINT_ZERO;
     }
-    axis->fusion.calib = new_calib;
-    axis->fusion.multiturn_locked = false;
-    axis->fusion.lock_sin_sum = 0U;
-    axis->fusion.lock_cos_sum = 0U;
-    axis->fusion.lock_sample_cnt = 0U;
-    axis->fusion.dual_mismatch_streak = 0U;
-    if (res->has_elec_zero || res->has_rotor_lut)
-    {
-        axis->fusion.initialized = false;
-    }
+    SensorFusion_ApplyCalib(&axis->fusion, &new_calib, res->has_elec_zero || res->has_rotor_lut);
     Mcu_CriticalExit(primask);
     return true;
 }

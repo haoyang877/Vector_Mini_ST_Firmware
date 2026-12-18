@@ -39,18 +39,19 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibElecZero(CommissioningRunner *ru
         (uint16_t)((uint32_t)directed_q15 * (uint32_t)runner->cfg_copy.electrical.pole_pairs);
     if (runner->sample_count == 0U)
     {
-        runner->angle_anchor_q15 = elec_q15;
-        runner->angle_sum_q15 = 0;
+        runner->task.elec_zero.anchor_q15 = elec_q15;
+        runner->task.elec_zero.sum_q15 = 0;
     }
-    runner->angle_sum_q15 += (int16_t)(elec_q15 - runner->angle_anchor_q15);
+    runner->task.elec_zero.sum_q15 += (int16_t)(elec_q15 - runner->task.elec_zero.anchor_q15);
     runner->sample_count++;
     runner->stage_ticks++;
     runner->progress_pct = (uint8_t)(60U + (runner->stage_ticks * 40U) / sample_ticks);
 
     if (runner->stage_ticks >= sample_ticks)
     {
-        int32_t avg_offset = runner->angle_sum_q15 / (int32_t)runner->sample_count;
-        runner->result.elec_zero_q15 = (uint16_t)((int32_t)runner->angle_anchor_q15 + avg_offset);
+        int32_t avg_offset = runner->task.elec_zero.sum_q15 / (int32_t)runner->sample_count;
+        runner->result.elec_zero_q15 =
+            (uint16_t)((int32_t)runner->task.elec_zero.anchor_q15 + avg_offset);
         runner->result.rotor_direction = runner->detected_dir;
         runner->result.has_elec_zero = true;
         runner->completed_task = COMM_TASK_CALIB_ELEC_ZERO;
@@ -101,11 +102,12 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
             float vbus_use = (vbus_v > 6.0f && vbus_v < 120.0f) ? vbus_v : 24.0f;
             float w_e_tgt = MathFast_Clamp(
                 (0.18f * vbus_use) / fmaxf(cfg->electrical.flux_wb, 0.002f), 160.0f, 420.0f);
-            runner->rotor_we_tgt = MathFast_Clamp(w_e_tgt, 10.0f * pp_f, 35.0f * pp_f);
-            runner->rotor_we_enc = 0.0f;
-            runner->rotor_speed_ref_e = 0.0f;
-            runner->load_vel_integral = 0.0f;
-            runner->prev_raw_q15 = runner->angle_anchor_q15;
+            runner->task.rotor.we_tgt = MathFast_Clamp(w_e_tgt, 10.0f * pp_f, 35.0f * pp_f);
+            runner->task.rotor.we_enc = 0.0f;
+            runner->task.rotor.speed_ref_e = 0.0f;
+            runner->task.rotor.spd_integral = 0.0f;
+            runner->task.rotor.start_anchor_q15 = runner->align_anchor_q15;
+            runner->task.rotor.prev_dir_q15 = runner->align_anchor_q15;
             out_drive->reset_observer = true;
             out_drive->observer_geom_mode = OBS_GEOM_FREEZE_ALL;
         }
@@ -115,7 +117,7 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
     const MotorConfig *cfg = &runner->cfg_copy;
     uint32_t pp = cfg->electrical.pole_pairs > 0U ? cfg->electrical.pole_pairs : 1U;
     float pp_f = (float)pp;
-    float w_e_tgt = runner->rotor_we_tgt;
+    float w_e_tgt = runner->task.rotor.we_tgt;
     float i_cl_lim = fminf(fmaxf(runner->test_current_a * 2.0f, 2.5f), cfg->limits.current_limit_a);
     uint16_t directed_q15 =
         (runner->detected_dir < 0) ? (uint16_t)(0U - rotor_raw->angle_q15) : rotor_raw->angle_q15;
@@ -129,32 +131,36 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
     /* Stage 2：粗电零位 Id=0 闭环平滑升速至满速 w_e_tgt，等观测器在满反电势下零扰锁相 */
     if (runner->stage == 2U)
     {
-        int16_t d_dir = (int16_t)(directed_q15 - runner->prev_raw_q15);
-        runner->prev_raw_q15 = directed_q15;
+        int16_t d_dir = (int16_t)(directed_q15 - runner->task.rotor.prev_dir_q15);
+        runner->task.rotor.prev_dir_q15 = directed_q15;
         float raw_we = ((float)d_dir * PLAT_Q15_TO_RAD * pp_f) / dt_s;
-        runner->rotor_we_enc += 0.025f * (raw_we - runner->rotor_we_enc);
-        runner->rotor_speed_ref_e =
-            Comm_SlewToward(runner->rotor_speed_ref_e, w_e_tgt, (w_e_tgt * 1.3333333f) * dt_s);
-        float v_err = runner->rotor_speed_ref_e - runner->rotor_we_enc;
-        runner->load_vel_integral = MathFast_Clamp(
-            runner->load_vel_integral + runner->rotor_spd_ki * v_err * dt_s, -i_cl_lim, i_cl_lim);
+        runner->task.rotor.we_enc += 0.025f * (raw_we - runner->task.rotor.we_enc);
+        runner->task.rotor.speed_ref_e =
+            Comm_SlewToward(runner->task.rotor.speed_ref_e, w_e_tgt, (w_e_tgt * 1.3333333f) * dt_s);
+        float v_err = runner->task.rotor.speed_ref_e - runner->task.rotor.we_enc;
+        runner->task.rotor.spd_integral = MathFast_Clamp(
+            runner->task.rotor.spd_integral + runner->task.rotor.spd_ki * v_err * dt_s,
+            -i_cl_lim,
+            i_cl_lim);
 
-        uint16_t coarse_ez = (uint16_t)((uint32_t)runner->angle_anchor_q15 * pp);
+        uint16_t coarse_ez = (uint16_t)((uint32_t)runner->task.rotor.start_anchor_q15 * pp);
         out_drive->elec_angle_q15 = (uint16_t)((uint32_t)directed_q15 * pp - (uint32_t)coarse_ez);
         out_drive->q_ref = MathFast_Clamp(
-            runner->rotor_spd_kp * v_err + runner->load_vel_integral, -i_cl_lim, i_cl_lim);
+            runner->task.rotor.spd_kp * v_err + runner->task.rotor.spd_integral,
+            -i_cl_lim,
+            i_cl_lim);
         out_drive->observer_geom_mode = OBS_GEOM_FREEZE_ALL;
 
         uint32_t st2 = ++runner->stage_ticks;
         runner->progress_pct = (uint8_t)(10U + (st2 < 30720U ? (st2 >> 11U) : 15U));
-        if (runner->rotor_speed_ref_e >= 0.98f * w_e_tgt && obs->valid &&
-            fabsf(runner->rotor_we_enc - w_e_tgt) <= 0.12f * w_e_tgt &&
+        if (runner->task.rotor.speed_ref_e >= 0.98f * w_e_tgt && obs->valid &&
+            fabsf(runner->task.rotor.we_enc - w_e_tgt) <= 0.12f * w_e_tgt &&
             obs->elec_vel_rad_s >= 0.45f * w_e_tgt)
         {
             if (++runner->sample_count >= 1000U) /* 50 ms 满速观测器零扰锁相 */
             {
-                runner->rotor_bias_frozen = false;
-                runner->rotor_freeze_block = obs->geom_blocks;
+                runner->task.rotor.bias_frozen = false;
+                runner->task.rotor.freeze_block = obs->geom_blocks;
                 runner->stage = 3U;
                 runner->stage_ticks = 0U;
                 runner->sample_count = 0U;
@@ -178,11 +184,13 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
     }
 
     float v_err = w_e_tgt - obs->elec_vel_rad_s;
-    runner->load_vel_integral = MathFast_Clamp(
-        runner->load_vel_integral + runner->rotor_spd_ki * v_err * dt_s, -i_cl_lim, i_cl_lim);
+    runner->task.rotor.spd_integral = MathFast_Clamp(
+        runner->task.rotor.spd_integral + runner->task.rotor.spd_ki * v_err * dt_s,
+        -i_cl_lim,
+        i_cl_lim);
     out_drive->elec_angle_q15 = (uint16_t)(obs->elec_rad * PLAT_RAD_TO_Q15);
-    out_drive->q_ref =
-        MathFast_Clamp(runner->rotor_spd_kp * v_err + runner->load_vel_integral, -i_cl_lim, i_cl_lim);
+    out_drive->q_ref = MathFast_Clamp(
+        runner->task.rotor.spd_kp * v_err + runner->task.rotor.spd_integral, -i_cl_lim, i_cl_lim);
 
     bool spd_ok = fabsf(obs->elec_vel_rad_s - w_e_tgt) <= 0.12f * w_e_tgt;
 
@@ -190,15 +198,15 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
     {
         uint32_t st3 = ++runner->stage_ticks;
         runner->progress_pct = (uint8_t)(25U + (st3 < 20480U ? (st3 >> 11U) : 10U));
-        if (!runner->rotor_bias_frozen)
+        if (!runner->task.rotor.bias_frozen)
         {
             out_drive->observer_geom_mode = OBS_GEOM_ADAPT_ALL;
-            uint16_t done_blks = (uint16_t)(obs->geom_blocks - runner->rotor_freeze_block);
+            uint16_t done_blks = (uint16_t)(obs->geom_blocks - runner->task.rotor.freeze_block);
             if (spd_ok && obs->geom_valid && done_blks >= 1U &&
                 (obs->center_norm < 0.02f || done_blks >= 6U))
             {
-                runner->rotor_bias_frozen = true;
-                runner->rotor_freeze_block = obs->geom_blocks;
+                runner->task.rotor.bias_frozen = true;
+                runner->task.rotor.freeze_block = obs->geom_blocks;
                 out_drive->observer_geom_mode = OBS_GEOM_FREEZE_BIAS;
             }
         }
@@ -206,15 +214,15 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
         {
             out_drive->observer_geom_mode = OBS_GEOM_FREEZE_BIAS;
             if (spd_ok && obs->geom_valid &&
-                (uint16_t)(obs->geom_blocks - runner->rotor_freeze_block) >= 2U)
+                (uint16_t)(obs->geom_blocks - runner->task.rotor.freeze_block) >= 2U)
             {
                 /* 冻结偏置后先冲刷 1 块再锁定 1 个整数机械圈(≥2圈)稳态块，随后在 Stage 4 锁死 (cx,cy,W) */
-                runner->rotor_obs_epoch = obs->epoch;
-                runner->rotor_start_turns = obs->elec_turns;
-                runner->rotor_start_theta_rad = obs->elec_rad + obs->corr_delta_rad;
-                runner->angle_anchor_q15 = directed_q15;
-                runner->prev_raw_q15 = directed_q15;
-                runner->angle_sum_q15 = 0;
+                runner->task.rotor.obs_epoch = obs->epoch;
+                runner->task.rotor.start_turns = obs->elec_turns;
+                runner->task.rotor.start_theta_rad = obs->elec_rad + obs->corr_delta_rad;
+                runner->task.rotor.start_anchor_q15 = directed_q15;
+                runner->task.rotor.prev_dir_q15 = directed_q15;
+                runner->task.rotor.travel_q15 = 0;
                 runner->stage = 4U;
                 runner->stage_ticks = 0U;
                 out_drive->observer_geom_mode = OBS_GEOM_FREEZE_ALL;
@@ -231,26 +239,27 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
     /* Stage 4：全分辨率 1024 分箱采样（全程锁定 b_hat 与 (cx,cy,W) 消除块边界跳变） */
     out_drive->observer_geom_mode = OBS_GEOM_FREEZE_ALL;
     const uint32_t target_turns = 8U;
-    if (!obs->geom_valid || obs->epoch != runner->rotor_obs_epoch)
+    if (!obs->geom_valid || obs->epoch != runner->task.rotor.obs_epoch)
     {
         goto fail_calib;
     }
 
-    runner->angle_sum_q15 += (int16_t)(directed_q15 - runner->prev_raw_q15);
-    runner->prev_raw_q15 = directed_q15;
-    if (runner->angle_sum_q15 < -65536)
+    runner->task.rotor.travel_q15 += (int16_t)(directed_q15 - runner->task.rotor.prev_dir_q15);
+    runner->task.rotor.prev_dir_q15 = directed_q15;
+    if (runner->task.rotor.travel_q15 < -65536)
     {
         *out_fault_bit = FAULT_BIT_ROTOR_SENSOR;
         return COMM_STEP_FAILED;
     }
 
-    int32_t d_turns = obs->elec_turns - runner->rotor_start_turns;
+    int32_t d_turns = obs->elec_turns - runner->task.rotor.start_turns;
     if (spd_ok)
     {
         float rem_elec = (float)(d_turns % (int32_t)pp) * PLAT_TWO_PI +
-                         (obs->elec_rad + obs->corr_delta_rad - runner->rotor_start_theta_rad);
+                         (obs->elec_rad + obs->corr_delta_rad - runner->task.rotor.start_theta_rad);
         uint16_t ref_q15 =
-            (uint16_t)((int32_t)runner->angle_anchor_q15 + Comm_RoundI32((rem_elec * PLAT_RAD_TO_Q15) / pp_f));
+            (uint16_t)((int32_t)runner->task.rotor.start_anchor_q15 +
+                       Comm_RoundI32((rem_elec * PLAT_RAD_TO_Q15) / pp_f));
         int32_t err_q15 = (int16_t)(directed_q15 - ref_q15);
         uint32_t bin = (uint32_t)((uint16_t)(directed_q15 + 32U) >> 6U);
         uint16_t cnt = runner->scratch->rotor_ws.bins.samples[bin];
@@ -263,10 +272,10 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
         runner->scratch->rotor_ws.bins.samples[bin] = (uint16_t)(cnt + 1U);
     }
 
-    int32_t clamped_travel = runner->angle_sum_q15 > 0 ? runner->angle_sum_q15 : 0;
+    int32_t clamped_travel = runner->task.rotor.travel_q15 > 0 ? runner->task.rotor.travel_q15 : 0;
     runner->progress_pct = (uint8_t)(35U + ((uint32_t)clamped_travel >> 13U));
 
-    if (runner->angle_sum_q15 >= (int32_t)(target_turns * 65536U))
+    if (runner->task.rotor.travel_q15 >= (int32_t)(target_turns * 65536U))
     {
         /* 校验整圈电周期一致性：丢失/多计电周期拒绝写表 */
         int32_t exp_turns = (int32_t)(target_turns * pp);
@@ -374,9 +383,9 @@ COMM_COLD bool Comm_FinalizeRotorLut(CommissioningRunner *runner)
     }
 
     /* 由精确恒等式 z_e = (start_q15 + mean_err) * p - theta_corr(t0) 一步解算无静摩擦电零位 */
-    uint16_t true_start_mech = (uint16_t)((int32_t)runner->angle_anchor_q15 + mean_i);
+    uint16_t true_start_mech = (uint16_t)((int32_t)runner->task.rotor.start_anchor_q15 + mean_i);
     uint16_t start_elec_q15 =
-        (uint16_t)(MathFast_Wrap2Pi(runner->rotor_start_theta_rad) * PLAT_RAD_TO_Q15 + 0.5f);
+        (uint16_t)(MathFast_Wrap2Pi(runner->task.rotor.start_theta_rad) * PLAT_RAD_TO_Q15 + 0.5f);
     uint32_t pp =
         runner->cfg_copy.electrical.pole_pairs > 0U ? runner->cfg_copy.electrical.pole_pairs : 1U;
     runner->result.elec_zero_q15 =

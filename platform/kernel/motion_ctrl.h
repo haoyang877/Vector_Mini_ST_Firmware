@@ -29,24 +29,6 @@ typedef struct
     bool otg_initialized;
 } MotionKernelState;
 
-/* 4 kHz 周期 MIT 阻抗 + 末端积分纯控制状态（由外层周期队列喂点并嵌入，核内零队列/协议概念） */
-typedef struct
-{
-    float ref_pos_rad;
-    float ref_vel_rad_s;
-    float ref_ff_nm;
-    float kp_nm_per_rad;
-    float kd_nm_per_rad_s;
-    float iq_per_nm;
-    float slew_a_per_tick;
-    float ki_a_per_out_rad_s;
-    float integral_limit_a;
-    float integral_a;
-    float out_vel_lpf_rad_s;
-    bool terminal_integral;
-    bool settled;
-} CyclicMitCtrl;
-
 void MotionCtrl_Reset(MotionKernelState *motion, float current_pos, float current_vel);
 
 float MotionCtrl_StepOuter(MotionKernelState *motion,
@@ -86,14 +68,12 @@ float MotionCtrl_StepCyclicCascade(MotionKernelState *motion,
                                    float dob_comp_effort,
                                    float dt_s,
                                    float effective_current_limit_a);
-float MotionCtrl_StepCyclicMit(CyclicMitCtrl *mit,
-                               MotionKernelState *motion,
-                               const MotorConfig *cfg,
-                               const LoadModel *load,
-                               const AxisFeedback *fb,
-                               float prev_iq_a,
-                               float dt_s,
-                               float effective_current_limit_a);
+/* 外部控制器（如周期 MIT）单拍执行后同步跟踪状态，使缺流或 DISARM 无扰交还普通位置环 */
+void MotionCtrl_SyncFromExternalEffort(MotionKernelState *motion,
+                                       float tracked_effort_nm,
+                                       float ref_pos_rad,
+                                       float ref_vel_rad_s,
+                                       float fb_vel_rad_s);
 #endif
 
 #endif /* MOTION_CTRL_H */

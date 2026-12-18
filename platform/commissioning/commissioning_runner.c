@@ -49,8 +49,9 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
             float inv_pp = 1.0f / (float)(cfg->electrical.pole_pairs > 0U ? cfg->electrical.pole_pairs : 1U);
             /* 按电机侧等效惯量极点配置的临界阻尼低带宽稳速 PI（~3 Hz，远低于电频率防反激与 50 Hz 振荡） */
             const float w_spd = PLAT_TWO_PI * 3.0f;
-            runner->rotor_spd_kp = MathFast_Clamp((1.6f * w_spd * j_rot) / kt, 0.003f, 1.5f) * inv_pp;
-            runner->rotor_spd_ki =
+            runner->task.rotor.spd_kp =
+                MathFast_Clamp((1.6f * w_spd * j_rot) / kt, 0.003f, 1.5f) * inv_pp;
+            runner->task.rotor.spd_ki =
                 MathFast_Clamp((0.64f * w_spd * w_spd * j_rot) / kt, 0.03f, 12.0f) * inv_pp;
         }
         else
@@ -58,17 +59,17 @@ PlatformStatus Commissioning_Start(CommissioningRunner *runner,
             memset(&scratch->cog_ws, 0, sizeof(scratch->cog_ws));
             float j_rotor = load->dynamics.inertia_eq > 1e-6f ? fmaxf(j_in, 5e-5f) : 8e-5f;
             const float wn = PLAT_TWO_PI * 22.0f;
-            runner->cog_kp_i = MathFast_Clamp((j_rotor * wn * wn) / kt, 15.0f, 90.0f);
-            runner->cog_kd_i =
-                MathFast_Clamp((1.8f * sqrtf(j_rotor * runner->cog_kp_i * kt)) / kt, 0.12f, 1.8f);
+            runner->task.cog.kp_i = MathFast_Clamp((j_rotor * wn * wn) / kt, 15.0f, 90.0f);
+            runner->task.cog.kd_i =
+                MathFast_Clamp((1.8f * sqrtf(j_rotor * runner->task.cog.kp_i * kt)) / kt, 0.12f, 1.8f);
         }
     }
     else if (task_id == COMM_TASK_IDENTIFY_FLUX_PP)
     {
         float i_by_r = 4.5f / fmaxf(cfg->electrical.rs_ohm, 0.2f);
         runner->test_current_a = MathFast_Clamp(fminf(runner->test_current_a, i_by_r), 0.5f, 2.0f);
-        runner->flux_freq1_hz = 15.0f;
-        runner->flux_freq2_hz = 35.0f;
+        runner->task.flux.freq1_hz = 15.0f;
+        runner->task.flux.freq2_hz = 35.0f;
     }
     else if (task_id == COMM_TASK_FACTORY_HW_CHECK)
     {
@@ -93,15 +94,15 @@ COMM_COLD void Comm_DriveOutputVelPi(CommissioningRunner *runner,
     float kp_i = 0.50f * g;
     float ki_i = 8.0f * g;
     float i_lim = fminf(cfg->limits.current_limit_a, 6.0f);
-    runner->load_vel_integral =
-        MathFast_Clamp(runner->load_vel_integral + ki_i * v_err * dt_s, -i_lim, i_lim);
+    runner->vel_pi_integral =
+        MathFast_Clamp(runner->vel_pi_integral + ki_i * v_err * dt_s, -i_lim, i_lim);
     float dir = (float)load->transmission.output_direction;
     out_drive->primitive = DRIVE_PRIM_CURRENT_DQ;
     out_drive->phase_mask_abc = 0x7U;
     out_drive->override_elec_angle = false;
     out_drive->d_ref = 0.0f;
     out_drive->q_ref =
-        MathFast_Clamp((kp_i * v_err + runner->load_vel_integral) * dir, -i_lim, i_lim);
+        MathFast_Clamp((kp_i * v_err + runner->vel_pi_integral) * dir, -i_lim, i_lim);
 }
 
 /* 原地 3 点圆周平滑 [1, 2, 1]/4（仅占 6 B 栈，供霍尔 LUT 尾段微平滑） */
@@ -179,8 +180,8 @@ COMM_COLD int Comm_StepAlignAndProbeDir(CommissioningRunner *runner,
         runner->stage_ticks++;
         if (runner->stage_ticks >= align_ticks)
         {
-            runner->prev_raw_q15 = rotor_raw->angle_q15;
-            runner->angle_sum_q15 = 0;
+            runner->align_prev_raw_q15 = rotor_raw->angle_q15;
+            runner->align_sum_q15 = 0;
             runner->stage = 1U;
             runner->stage_ticks = 0U;
         }
@@ -191,9 +192,9 @@ COMM_COLD int Comm_StepAlignAndProbeDir(CommissioningRunner *runner,
     {
         out_drive->elec_angle_q15 =
             (uint16_t)(((uint32_t)runner->stage_ticks * 65536U) / sweep_ticks);
-        int16_t d = (int16_t)(rotor_raw->angle_q15 - runner->prev_raw_q15);
-        runner->prev_raw_q15 = rotor_raw->angle_q15;
-        runner->angle_sum_q15 += (int32_t)d;
+        int16_t d = (int16_t)(rotor_raw->angle_q15 - runner->align_prev_raw_q15);
+        runner->align_prev_raw_q15 = rotor_raw->angle_q15;
+        runner->align_sum_q15 += (int32_t)d;
     }
     else
     {
@@ -207,17 +208,17 @@ COMM_COLD int Comm_StepAlignAndProbeDir(CommissioningRunner *runner,
                           ? runner->cfg_copy.electrical.pole_pairs
                           : 1U;
         int32_t abs_move =
-            runner->angle_sum_q15 >= 0 ? runner->angle_sum_q15 : -runner->angle_sum_q15;
+            runner->align_sum_q15 >= 0 ? runner->align_sum_q15 : -runner->align_sum_q15;
         if (abs_move < (int32_t)(32768U / pp))
         {
             *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
             return -1;
         }
-        runner->detected_dir = (runner->angle_sum_q15 >= 0) ? 1 : -1;
+        runner->detected_dir = (runner->align_sum_q15 >= 0) ? 1 : -1;
         uint16_t raw_q15 = rotor_raw->angle_q15;
-        runner->angle_anchor_q15 =
+        runner->align_anchor_q15 =
             (runner->detected_dir < 0) ? (uint16_t)(0U - raw_q15) : raw_q15;
-        runner->angle_sum_q15 = 0;
+        runner->align_sum_q15 = 0;
         runner->sample_count = 0U;
         runner->stage = 2U;
         runner->stage_ticks = 0U;

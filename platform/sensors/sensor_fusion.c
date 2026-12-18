@@ -117,6 +117,47 @@ SENSOR_COLD void SensorFusion_SetAbzCpr(SensorFusionContext *ctx, uint32_t abz_c
     ctx->abz_q15_per_count = 65536.0f / (float)cpr;
 }
 
+SENSOR_COLD void SensorFusion_SetJointZero(SensorFusionContext *ctx,
+                                           float joint_zero_rad,
+                                           AxisFeedback *inout_fb)
+{
+    if (ctx == NULL)
+    {
+        return;
+    }
+    ctx->calib.joint_zero_rad = MathFast_Wrap2Pi(joint_zero_rad);
+    ctx->calib.calib_flags |= SENSOR_CALIB_FLAG_JOINT_ZERO;
+    ctx->joint_anchor_rad = 0.0f;
+    ctx->joint_anchor_rotor_q15 = ctx->rotor_accum_q15;
+    ctx->multiturn_locked = true;
+    ctx->dual_mismatch_streak = 0U;
+    if (inout_fb != NULL)
+    {
+        inout_fb->joint_pos_rad = 0.0f;
+        inout_fb->health_flags |= SENSOR_HEALTH_ZERO_SET | SENSOR_HEALTH_MULTITURN_READY;
+    }
+}
+
+SENSOR_COLD void SensorFusion_ApplyCalib(SensorFusionContext *ctx,
+                                         const SensorCalibView *new_calib,
+                                         bool reset_rotor_tracking)
+{
+    if (ctx == NULL || new_calib == NULL)
+    {
+        return;
+    }
+    ctx->calib = *new_calib;
+    ctx->multiturn_locked = false;
+    ctx->lock_sin_sum = 0U;
+    ctx->lock_cos_sum = 0U;
+    ctx->lock_sample_cnt = 0U;
+    ctx->dual_mismatch_streak = 0U;
+    if (reset_rotor_tracking)
+    {
+        ctx->initialized = false;
+    }
+}
+
 #if CFG_ENABLE_SENSOR_HALL_SWITCH
 /* 3 路开关霍尔扇区中心角与 Gray 序号查表（1..6 有效：1->3->2->6->4->5） */
 static const uint16_t s_hall_sector_q15[8] = {
@@ -630,7 +671,7 @@ PLAT_FAST_NOINLINE void SensorFusion_StepFast(SensorFusionContext *ctx,
     out_fb->health_flags = health;
 }
 
-SENSOR_COLD SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
+SENSOR_COLD void SensorFusion_StepOuter(SensorFusionContext *ctx,
                             uint8_t axis,
                             float dt_s,
                             AxisFeedback *inout_fb)

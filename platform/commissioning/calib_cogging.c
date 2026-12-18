@@ -33,8 +33,8 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibCogging(CommissioningRunner *run
 
     if (runner->stage == 0U && runner->stage_ticks == 0U)
     {
-        runner->angle_rad = fb->rotor_pos_rad;
-        runner->load_vel_integral = 0.0f;
+        runner->task.cog.ref_angle_rad = fb->rotor_pos_rad;
+        runner->task.cog.pos_integral = 0.0f;
     }
 
     float vel_ref = 0.0f;
@@ -46,30 +46,30 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibCogging(CommissioningRunner *run
     {
         vel_ref = -omega_cal;
     }
-    runner->angle_rad += vel_ref * dt_s;
+    runner->task.cog.ref_angle_rad += vel_ref * dt_s;
 
     const MotorConfig *cfg = &runner->cfg_copy;
-    float kp_i = runner->cog_kp_i;
-    float kd_i = runner->cog_kd_i;
+    float kp_i = runner->task.cog.kp_i;
+    float kd_i = runner->task.cog.kd_i;
     float ki_i = 2.0f * kp_i;
     float i_lim = fminf(cfg->limits.current_limit_a, 6.0f);
 
-    float pos_err = runner->angle_rad - fb->rotor_pos_rad;
+    float pos_err = runner->task.cog.ref_angle_rad - fb->rotor_pos_rad;
     if (fabsf(pos_err) > 0.50f) /* 位置跟随误差 >28° 判为堵转/失步，立即安全终止 */
     {
         *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
         return COMM_STEP_FAILED;
     }
     float vel_err = vel_ref - fb->rotor_vel_rad_s;
-    runner->load_vel_integral =
-        MathFast_Clamp(runner->load_vel_integral + ki_i * pos_err * dt_s, -i_lim, i_lim);
+    runner->task.cog.pos_integral =
+        MathFast_Clamp(runner->task.cog.pos_integral + ki_i * pos_err * dt_s, -i_lim, i_lim);
 
     out_drive->primitive = DRIVE_PRIM_CURRENT_DQ;
     out_drive->phase_mask_abc = 0x7U;
     out_drive->override_elec_angle = false;
     out_drive->d_ref = 0.0f;
-    out_drive->q_ref =
-        MathFast_Clamp(kp_i * pos_err + kd_i * vel_err + runner->load_vel_integral, -i_lim, i_lim);
+    out_drive->q_ref = MathFast_Clamp(
+        kp_i * pos_err + kd_i * vel_err + runner->task.cog.pos_integral, -i_lim, i_lim);
 
     /* 每 2 拍（10 kHz）采样一次，每分箱 ~98 点 < 255；+64 Q15 中心对齐查表节点消除半箱相移 */
     if ((runner->stage == 1U || runner->stage == 4U) && ((runner->stage_ticks & 1U) == 0U))

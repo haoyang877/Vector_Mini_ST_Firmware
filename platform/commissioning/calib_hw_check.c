@@ -32,47 +32,47 @@ COMM_COLD CommissioningStepStatus Comm_StepFactoryHwCheck(CommissioningRunner *r
 
     if (runner->stage == 0U)
     {
-        runner->accum_v += vbus_v;
+        runner->task.hw.vbus_sum += vbus_v;
         for (uint8_t k = 0U; k < 3U; ++k)
         {
             float a = fabsf(i_abc[k]);
-            if (a > runner->accum_i)
+            if (a > runner->task.hw.noise_peak_a)
             {
-                runner->accum_i = a;
+                runner->task.hw.noise_peak_a = a;
             }
         }
         if (rotor_raw != NULL && rotor_raw->valid)
         {
             int16_t rel = (runner->sample_count == 0U)
                               ? 0
-                              : (int16_t)(rotor_raw->angle_q15 - runner->angle_anchor_q15);
+                              : (int16_t)(rotor_raw->angle_q15 - runner->task.hw.rotor_anchor_q15);
             if (runner->sample_count == 0U)
             {
-                runner->angle_anchor_q15 = rotor_raw->angle_q15;
-                runner->hw_rotor_min_rel = 0;
-                runner->hw_rotor_max_rel = 0;
+                runner->task.hw.rotor_anchor_q15 = rotor_raw->angle_q15;
+                runner->task.hw.rotor_min_rel = 0;
+                runner->task.hw.rotor_max_rel = 0;
             }
-            if (rel < runner->hw_rotor_min_rel)
+            if (rel < runner->task.hw.rotor_min_rel)
             {
-                runner->hw_rotor_min_rel = rel;
+                runner->task.hw.rotor_min_rel = rel;
             }
-            if (rel > runner->hw_rotor_max_rel)
+            if (rel > runner->task.hw.rotor_max_rel)
             {
-                runner->hw_rotor_max_rel = rel;
+                runner->task.hw.rotor_max_rel = rel;
             }
             runner->sample_count++;
         }
 
         if (++runner->stage_ticks >= 2000U)
         {
-            float vbus = runner->accum_v * 0.0005f;
+            float vbus = runner->task.hw.vbus_sum * 0.0005f;
             uint16_t valid_pm = (uint16_t)(runner->sample_count >> 1U);
             uint16_t span = (runner->sample_count > 0U)
-                                ? (uint16_t)((int32_t)runner->hw_rotor_max_rel -
-                                             (int32_t)runner->hw_rotor_min_rel)
+                                ? (uint16_t)((int32_t)runner->task.hw.rotor_max_rel -
+                                             (int32_t)runner->task.hw.rotor_min_rel)
                                 : 65535U;
             rep->vbus_10mv = Comm_ClampU16Pos(vbus * 100.0f);
-            rep->noise_peak_ma = Comm_ClampU16Pos(runner->accum_i * 1000.0f);
+            rep->noise_peak_ma = Comm_ClampU16Pos(runner->task.hw.noise_peak_a * 1000.0f);
             rep->rotor_valid_permille = valid_pm;
             rep->rotor_span_q15 = span;
             uint16_t mask = 0U;
@@ -95,9 +95,9 @@ COMM_COLD CommissioningStepStatus Comm_StepFactoryHwCheck(CommissioningRunner *r
             rep->pass_mask = mask;
             runner->stage = 1U;
             runner->stage_ticks = 0U;
-            runner->accum_v = 0.0f;
+            runner->task.hw.kcl_max = 0.0f;
             runner->sample_count = 0U;
-            memset(runner->hw_accum_abc, 0, sizeof(runner->hw_accum_abc));
+            memset(runner->task.hw.phase_accum_abc, 0, sizeof(runner->task.hw.phase_accum_abc));
         }
         runner->progress_pct = (uint8_t)(runner->stage_ticks / 50U);
         return COMM_STEP_RUNNING;
@@ -115,7 +115,7 @@ COMM_COLD CommissioningStepStatus Comm_StepFactoryHwCheck(CommissioningRunner *r
         {
             for (uint8_t k = 0U; k < 3U; ++k)
             {
-                runner->hw_accum_abc[k] += i_abc[k];
+                runner->task.hw.phase_accum_abc[k] += i_abc[k];
             }
             runner->sample_count++;
         }
@@ -124,20 +124,20 @@ COMM_COLD CommissioningStepStatus Comm_StepFactoryHwCheck(CommissioningRunner *r
     if (++runner->stage_ticks >= 160U)
     {
         float inv_n = runner->sample_count > 0U ? (1.0f / (float)runner->sample_count) : 0.0f;
-        float main_i = runner->hw_accum_abc[p] * inv_n;
+        float main_i = runner->task.hw.phase_accum_abc[p] * inv_n;
         float kcl_sum = 0.0f;
         float other_sum = 0.0f;
         bool phase_ok = (main_i > 0.25f);
         for (uint8_t k = 0U; k < 3U; ++k)
         {
-            float mk = runner->hw_accum_abc[k] * inv_n;
+            float mk = runner->task.hw.phase_accum_abc[k] * inv_n;
             kcl_sum += mk;
             if (k != p)
             {
                 other_sum += mk;
                 phase_ok = phase_ok && (mk < 0.20f * main_i);
             }
-            runner->hw_accum_abc[k] = 0.0f;
+            runner->task.hw.phase_accum_abc[k] = 0.0f;
         }
         rep->phase_resp_ma[p] =
             (int16_t)Comm_RoundI32(MathFast_Clamp(main_i * 1000.0f, -32000.0f, 32000.0f));
@@ -146,15 +146,15 @@ COMM_COLD CommissioningStepStatus Comm_StepFactoryHwCheck(CommissioningRunner *r
             rep->pass_mask |= (uint16_t)(HW_CHECK_BIT_PHASE_A << p);
         }
         float kcl = fabsf(kcl_sum);
-        if (kcl > runner->accum_v)
+        if (kcl > runner->task.hw.kcl_max)
         {
-            runner->accum_v = kcl;
+            runner->task.hw.kcl_max = kcl;
         }
         runner->sample_count = 0U;
         runner->stage_ticks = 0U;
         if (++runner->stage >= 4U)
         {
-            rep->kcl_err_ma = Comm_ClampU16Pos(runner->accum_v * 1000.0f);
+            rep->kcl_err_ma = Comm_ClampU16Pos(runner->task.hw.kcl_max * 1000.0f);
             if ((rep->pass_mask & 0x70U) != 0U && rep->kcl_err_ma <= 350U)
             {
                 rep->pass_mask |= HW_CHECK_BIT_KCL_BALANCE;

@@ -7,6 +7,7 @@
 #include "motor_model.h"
 #include "load_model.h"
 #include "drive_foc.h"
+#include "flux_observer.h"
 #include "motion_ctrl.h"
 #include "safety_guard.h"
 #include "commissioning_port.h"
@@ -61,6 +62,7 @@ typedef struct AxisRuntime
     BoardOffsetState offsets;
     SensorFusionContext fusion;
     FocKernelState foc;
+    FluxObserverState observer;
     MotionKernelState motion;
     LoadFilterBank load_filters;
     LoadDobState load_dob;
@@ -72,10 +74,6 @@ typedef struct AxisRuntime
     AxisState state;
     ControlMode active_mode;
     AxisCommand active_target;
-    bool sensorless_open_loop;
-    uint16_t sensorless_align_ticks;
-    float sensorless_open_elec_rad;
-    float sensorless_open_elec_vel;
     float last_expected_effort;
     float cog_lead_q15_per_rad_s; /* 1.5*dt_fast + 1/(2pi*bw) 预计算相位超前系数 */
     float cog_taper_start_rad_s;  /* 齿槽补偿高速渐出起始转子角速度 (rad/s) */

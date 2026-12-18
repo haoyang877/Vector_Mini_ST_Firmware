@@ -1409,10 +1409,10 @@ static void test_13_auto_identify_flux_and_pole_pairs(void)
            "pp=%u (true 21), flux=%.6f Wb (true 0.017500, err=%.2f%%)\n",
            axis.active_cfg.electrical.rs_ohm,
            axis.active_cfg.electrical.ld_h,
-           axis.commissioning.flux_vd1,
-           axis.commissioning.flux_vq1,
-           axis.commissioning.flux_id1,
-           axis.commissioning.flux_iq1,
+           axis.commissioning.task.flux.vd1,
+           axis.commissioning.task.flux.vq1,
+           axis.commissioning.task.flux.id1,
+           axis.commissioning.task.flux.iq1,
            res->pole_pairs,
            res->flux_wb,
            fabsf(res->flux_wb - 0.0175f) / 0.0175f * 100.0f);
@@ -1482,10 +1482,10 @@ static void test_14_sensorless_startup_and_hybrid_fallback(void)
     printf("  Sensorless Closed-Loop: vel=%.3f rad/s (true %.3f), open_loop=%d, faults=0x%X\n",
            tel.joint_vel_rad_s,
            p->rotor_vel_rad_s,
-           (int)axis.sensorless_open_loop,
+           (int)axis.observer.open_loop,
            tel.fault_bits);
     assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == 0U);
-    assert(!axis.sensorless_open_loop);
+    assert(!axis.observer.open_loop);
     assert(fabsf(p->rotor_vel_rad_s - 10.0f) < 0.4f);
 
     /* Part B: 切入热降级模式 (0x0301=3)，带编运行至 10 rad/s 后中途注入编码器断线，验证零跳闸热接管 */
@@ -2075,8 +2075,8 @@ static void test_19_flux_observer_calib_anti_harmonic_and_preserve_p(void)
             part_a_h28 = h28;
             part_a_h84 = h84;
             part_a_h24 = h24;
-            learned_ba = axis.foc.observer_bias_alpha_v;
-            learned_bb = axis.foc.observer_bias_beta_v;
+            learned_ba = axis.observer.bias_alpha_v;
+            learned_bb = axis.observer.bias_beta_v;
             /* 内部偏置应主动抵消大部分直流偏移 (+0.024/-0.012 V -> b_hat ≈ -0.024/+0.012 V) */
             assert(fabsf(learned_ba + 0.024f) < 0.010f && fabsf(learned_bb - 0.012f) < 0.010f);
             assert(h14 < 3.5f && h28 < 2.0f && h84 < 1.5f && h24 < 3.0f);

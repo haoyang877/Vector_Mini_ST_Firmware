@@ -160,8 +160,15 @@ def resolve_sources(manifest: dict[str, Any]) -> list[str]:
         "platform/runtime/axis_runtime.c",
         "platform/runtime/axis_service.c",
     ]
+    if features.get("observer", False):
+        sources.append("platform/kernel/flux_observer.c")
     if en_cyclic_stream:
-        sources.append("platform/runtime/cyclic_stream.c")
+        sources.extend(
+            [
+                "platform/kernel/cyclic_mit_ctrl.c",
+                "platform/runtime/cyclic_stream.c",
+            ]
+        )
     if en_legacy_s14:
         sources.append("compat/yg_legacy/legacy_schema14_xip.c")
     if features.get("load_notch", False):

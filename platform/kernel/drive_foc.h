@@ -6,8 +6,8 @@
 #include "platform_types.h"
 
 /*
- * 底层 3 原语 FOC 执行内核（纯物理计算，零 MCU 寄存器调用、零 runtime 反向依赖）：
- * - 统一承担正常闭环控制与自辨识/标定任务，全仓只有这一份电流环与过调制限幅。
+ * 底层 3 原语纯 FOC 电流环执行内核（纯物理计算，零观测器、零 MCU、零 runtime 依赖）：
+ * - 统一承担正常闭环控制与自辨识/标定任务，全仓只有这一份电流环、SVPWM 与过调制限幅。
  */
 
 typedef struct
@@ -16,6 +16,7 @@ typedef struct
     DrivePrimitiveKind primitive;
     uint8_t phase_mask_abc;
     bool override_elec_angle;
+    bool direct_dq_raw; /* true=标定/开环原语直通原始 dq，绕过 MTPA/弱磁/泵升钳位与超前补偿 */
     uint16_t elec_angle_q15;
     float d_ref;
     float q_ref;
@@ -24,26 +25,6 @@ typedef struct
     bool clear_hw_fault;
     bool run_observer;
 } FastCommandSnap;
-
-typedef struct
-{
-    float sum_px;
-    float sum_py;
-    float sum_px2;
-    float sum_pxy;
-    float sum_py2;
-    uint32_t sample_cnt;
-    int32_t start_turns;
-    uint16_t valid_blocks;
-    uint16_t settle_wait_ticks;
-    float cx;
-    float cy;
-    float w_xx;
-    float w_xy;
-    float w_yy;
-    float center_norm; /* |c|/R 残余偏心占比，用于判定内部偏置已收敛 */
-    bool valid;
-} FluxGeomState;
 
 typedef struct
 {
@@ -57,19 +38,6 @@ typedef struct
     float prev_v_alpha_v;
     float prev_v_beta_v;
     bool prev_v_valid;
-    float observer_psi_alpha_wb;
-    float observer_psi_beta_wb;
-    float observer_bias_alpha_v;
-    float observer_bias_beta_v;
-    float observer_elec_rad;
-    float observer_corr_elec_rad;
-    float observer_corr_delta_rad;
-    float observer_elec_vel_rad_s;
-    int32_t observer_elec_turns;
-    uint32_t observer_epoch;
-    FluxGeomState observer_geom;
-    bool observer_valid;
-    uint8_t observer_geom_mode; /* 0=自适应偏置与几何, 1=冻结偏置仅更新几何, 2=冻结偏置与几何 */
 } FocKernelState;
 
 typedef struct
@@ -84,17 +52,15 @@ typedef struct
     uint8_t phase_mask_abc;
 } FocStepOutput;
 
+static inline void
+DriveFoc_GetPrevVoltageAB(const FocKernelState *foc, float *out_v_alpha_v, float *out_v_beta_v)
+{
+    bool valid = (foc != NULL && foc->prev_v_valid);
+    *out_v_alpha_v = valid ? foc->prev_v_alpha_v : 0.0f;
+    *out_v_beta_v = valid ? foc->prev_v_beta_v : 0.0f;
+}
+
 void DriveFoc_Reset(FocKernelState *foc); /* [INIT/FAST_ISR] */
-
-void DriveFoc_ResetObserver(FocKernelState *foc,
-                            float init_elec_rad,
-                            float init_elec_vel_rad_s,
-                            float flux_wb); /* [CTRL_ISR/FAST_ISR] */
-
-void DriveFoc_StepObserver(FocKernelState *foc,
-                           const MotorConfig *cfg,
-                           const BoardElectricalSample *elec,
-                           float dt_s); /* [FAST_ISR] */
 
 void DriveFoc_StepFast(FocKernelState *foc,
                        const MotorConfig *cfg,

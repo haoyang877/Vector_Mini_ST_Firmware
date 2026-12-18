@@ -115,6 +115,13 @@ float LoadModel_MotorTorqueToOutputEffort(const LoadModel *load,
 
 float LoadModel_MaxMotorTorqueNm(const LoadModel *load); /* [INIT/SERVICE] 用于三重硬钳位 */
 
+/* 显式直驱传动判定：仅旋转机构且传动比 < 2.0 视为直驱（消除控制内核内散落的隐式魔数判断） */
+static inline bool LoadModel_IsDirectDrive(const LoadModel *load)
+{
+    return load != NULL && load->transmission.motion_kind == LOAD_MOTION_ROTARY_RAD &&
+           load->transmission.trans_ratio_rad_per_unit < 2.0f;
+}
+
 /* ─── 双二阶滤波器组（机械谐振陷波 + 指令低通） ─── */
 void Biquad_Reset(BiquadFilterState *filter);
 void Biquad_ConfigureNotch(BiquadFilterState *filter,

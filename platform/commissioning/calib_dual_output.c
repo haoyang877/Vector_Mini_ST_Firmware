@@ -42,10 +42,10 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibDualOutput(CommissioningRunner *
     {
         if (runner->stage_ticks == 0U)
         {
-            runner->dual_stage_start_rad = fb->rotor_pos_rad;
+            runner->task.dual.stage_start_rad = fb->rotor_pos_rad;
         }
         runner->stage_ticks++;
-        float moved = fabsf(fb->rotor_pos_rad - runner->dual_stage_start_rad);
+        float moved = fabsf(fb->rotor_pos_rad - runner->task.dual.stage_start_rad);
         float frac = MathFast_Clamp(moved / fmaxf(preload_rotor_rad, 0.5f), 0.0f, 1.0f);
         uint32_t base_pct = (runner->stage == 0U) ? 0U : 50U;
         runner->progress_pct = (uint8_t)(base_pct + (uint32_t)(frac * 8.0f));
@@ -54,16 +54,16 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibDualOutput(CommissioningRunner *
         {
             if (runner->stage == 0U)
             {
-                runner->dual_start_rotor_rad = fb->rotor_pos_rad;
-                runner->dual_start_rotor_q15 =
+                runner->task.dual.start_rotor_rad = fb->rotor_pos_rad;
+                runner->task.dual.start_rotor_q15 =
                     (uint16_t)(MathFast_Wrap2Pi(fb->rotor_pos_rad) * PLAT_RAD_TO_Q15);
-                runner->dual_sample_idx = 0U;
+                runner->task.dual.sample_idx = 0U;
             }
-            runner->dual_stage_start_rad = fb->rotor_pos_rad;
-            runner->dual_sin_sum = 0U;
-            runner->dual_cos_sum = 0U;
-            runner->dual_motor_sum = 0;
-            runner->dual_bucket_cnt = 0U;
+            runner->task.dual.stage_start_rad = fb->rotor_pos_rad;
+            runner->task.dual.sin_sum = 0U;
+            runner->task.dual.cos_sum = 0U;
+            runner->task.dual.motor_sum = 0;
+            runner->task.dual.bucket_cnt = 0U;
             runner->stage = (runner->stage == 0U) ? 1U : 3U;
             runner->stage_ticks = 0U;
         }
@@ -76,32 +76,32 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibDualOutput(CommissioningRunner *
     }
 
     int32_t rel_from_origin_q15 =
-        Comm_RoundI32((fb->rotor_pos_rad - runner->dual_start_rotor_rad) * PLAT_RAD_TO_Q15);
-    runner->dual_sin_sum += (uint32_t)output_raw->sin_raw;
-    runner->dual_cos_sum += (uint32_t)output_raw->cos_raw;
-    runner->dual_motor_sum += (int64_t)rel_from_origin_q15;
-    runner->dual_bucket_cnt++;
+        Comm_RoundI32((fb->rotor_pos_rad - runner->task.dual.start_rotor_rad) * PLAT_RAD_TO_Q15);
+    runner->task.dual.sin_sum += (uint32_t)output_raw->sin_raw;
+    runner->task.dual.cos_sum += (uint32_t)output_raw->cos_raw;
+    runner->task.dual.motor_sum += (int64_t)rel_from_origin_q15;
+    runner->task.dual.bucket_cnt++;
 
     /* 单向扫 1.05 圈均匀分 256 桶，CW 填 [0..255]、CCW 填 [256..511] */
     uint16_t half_start = is_ccw ? COMM_DUAL_HALF_SAMPLES : 0U;
-    uint16_t local_idx = (uint16_t)(runner->dual_sample_idx - half_start);
+    uint16_t local_idx = (uint16_t)(runner->task.dual.sample_idx - half_start);
     float total_stage_rad = g_safe * PLAT_TWO_PI * 1.05f;
-    float abs_stage_moved = fabsf(fb->rotor_pos_rad - runner->dual_stage_start_rad);
+    float abs_stage_moved = fabsf(fb->rotor_pos_rad - runner->task.dual.stage_start_rad);
     float target_moved =
         ((float)(local_idx + 1U) * total_stage_rad) / (float)COMM_DUAL_HALF_SAMPLES;
 
-    if (abs_stage_moved >= target_moved && runner->dual_bucket_cnt > 0U)
+    if (abs_stage_moved >= target_moved && runner->task.dual.bucket_cnt > 0U)
     {
-        uint32_t n = runner->dual_bucket_cnt;
-        DualCalibSample *dst = &runner->scratch->dual_ws.samples[runner->dual_sample_idx];
-        dst->motor_rel_q15 = (int32_t)(runner->dual_motor_sum / (int64_t)n);
-        dst->sin_raw = (uint16_t)((runner->dual_sin_sum + (n >> 1U)) / n);
-        dst->cos_raw = (uint16_t)((runner->dual_cos_sum + (n >> 1U)) / n);
-        runner->dual_sin_sum = 0U;
-        runner->dual_cos_sum = 0U;
-        runner->dual_motor_sum = 0;
-        runner->dual_bucket_cnt = 0U;
-        runner->dual_sample_idx++;
+        uint32_t n = runner->task.dual.bucket_cnt;
+        DualCalibSample *dst = &runner->scratch->dual_ws.samples[runner->task.dual.sample_idx];
+        dst->motor_rel_q15 = (int32_t)(runner->task.dual.motor_sum / (int64_t)n);
+        dst->sin_raw = (uint16_t)((runner->task.dual.sin_sum + (n >> 1U)) / n);
+        dst->cos_raw = (uint16_t)((runner->task.dual.cos_sum + (n >> 1U)) / n);
+        runner->task.dual.sin_sum = 0U;
+        runner->task.dual.cos_sum = 0U;
+        runner->task.dual.motor_sum = 0;
+        runner->task.dual.bucket_cnt = 0U;
+        runner->task.dual.sample_idx++;
         local_idx++;
     }
 
@@ -110,14 +110,14 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibDualOutput(CommissioningRunner *
     runner->progress_pct =
         (uint8_t)(base_pct + ((uint32_t)local_idx * 42U) / COMM_DUAL_HALF_SAMPLES);
 
-    if (!is_ccw && runner->dual_sample_idx >= COMM_DUAL_HALF_SAMPLES)
+    if (!is_ccw && runner->task.dual.sample_idx >= COMM_DUAL_HALF_SAMPLES)
     {
-        runner->load_vel_integral = 0.0f;
+        runner->vel_pi_integral = 0.0f;
         runner->stage = 2U;
         runner->stage_ticks = 0U;
         return COMM_STEP_RUNNING;
     }
-    if (is_ccw && runner->dual_sample_idx >= COMM_DUAL_SAMPLES)
+    if (is_ccw && runner->task.dual.sample_idx >= COMM_DUAL_SAMPLES)
     {
         runner->completed_task = COMM_TASK_CALIB_DUAL_OUTPUT;
         runner->active_task = COMM_TASK_NONE;
@@ -447,8 +447,12 @@ COMM_COLD bool Comm_FinalizeDualOutput(CommissioningRunner *runner)
 
     /* Pass 2: 先建 CW LUT 与相位 phi_cw，复用已用完的 cw_samples[0..255] 槽 (2048 B) 零 RAM 暂存 */
     float phi_cw = 0.0f;
-    if (!build_one_dir_dual_lut(
-            cw_samples, COMM_DUAL_HALF_SAMPLES, runner->dual_start_rotor_q15, &hp, lut_out, &phi_cw))
+    if (!build_one_dir_dual_lut(cw_samples,
+                                COMM_DUAL_HALF_SAMPLES,
+                                runner->task.dual.start_rotor_q15,
+                                &hp,
+                                lut_out,
+                                &phi_cw))
     {
         return false;
     }
@@ -459,7 +463,7 @@ COMM_COLD bool Comm_FinalizeDualOutput(CommissioningRunner *runner)
     float phi_ccw = 0.0f;
     if (!build_one_dir_dual_lut(ccw_samples,
                                 COMM_DUAL_HALF_SAMPLES,
-                                runner->dual_start_rotor_q15,
+                                runner->task.dual.start_rotor_q15,
                                 &hp,
                                 lut_out,
                                 &phi_ccw))

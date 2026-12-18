@@ -177,6 +177,14 @@ void SensorFusion_SetPllBandwidth(SensorFusionContext *ctx,
 
 void SensorFusion_SetAbzCpr(SensorFusionContext *ctx, uint32_t abz_cpr); /* [INIT/CTRL_ISR] */
 
+void SensorFusion_SetJointZero(SensorFusionContext *ctx,
+                               float joint_zero_rad,
+                               AxisFeedback *inout_fb); /* [CTRL_ISR/CRITICAL] 原子设零并锁多圈 */
+
+void SensorFusion_ApplyCalib(SensorFusionContext *ctx,
+                             const SensorCalibView *new_calib,
+                             bool reset_rotor_tracking); /* [SERVICE/CRITICAL] 热切换标定视图 */
+
 void SensorFusion_Init(SensorFusionContext *ctx,
                        SensorFusionMode mode,
                        SensorKind rotor_kind,

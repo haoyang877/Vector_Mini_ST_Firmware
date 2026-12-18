@@ -146,84 +146,125 @@ typedef struct
 
 typedef struct
 {
+    /* 公共运行控制头（高频字段集中置前，确保 ARM Thumb-16 短偏移零额外指令） */
     CommissioningTaskId active_task;
     CommissioningTaskId completed_task;
     ServiceScratch *scratch;
     uint8_t stage;
     uint8_t progress_pct;
+    int8_t detected_dir;
+    bool needs_observer;
     uint32_t stage_ticks;
+    uint32_t sample_count;
     float test_voltage_v;
     float test_current_a;
-    float v_low_v;
-    float i_low_a;
-    float v_dead_v;
-    float accum_v;
-    float accum_i;
-    float accum_di_dt;
-    float prev_i_a;
-    float angle_rad;
-    uint32_t sample_count;
-    int32_t angle_sum_q15;
-    uint16_t angle_anchor_q15;
-    uint16_t prev_raw_q15;
-    int8_t detected_dir;
 
-    /* 双编输出轴双向联合标定采样状态 */
-    float dual_start_rotor_rad;
-    float dual_stage_start_rad;
-    uint16_t dual_start_rotor_q15;
-    uint32_t dual_sin_sum;
-    uint32_t dual_cos_sum;
-    int64_t dual_motor_sum;
-    uint32_t dual_bucket_cnt;
-    uint16_t dual_sample_idx;
+    /* 公共标定原语共享状态：Comm_DriveOutputVelPi + Comm_StepAlignAndProbeDir */
+    float vel_pi_integral;
+    int32_t align_sum_q15;
+    uint16_t align_anchor_q15;
+    uint16_t align_prev_raw_q15;
 
-    /* ID_LOAD 专用状态（恒速正反转 + 正弦加速回归） */
-    float load_vel_integral;
-    float load_steady_effort[4]; /* +v1, +v2, -v1, -v2 四档稳态出力均值 */
-    float load_prev_vel;
-    float load_acc_num; /* sum(tau_net * alpha) */
-    float load_acc_den; /* sum(alpha^2) */
+    /* 各任务严格互斥的私有工作态联合体（消除跨任务字段借用并大幅压缩常驻 SRAM） */
+    union
+    {
+        struct
+        {
+            float v_low_v;
+            float i_low_a;
+            float v_dead_v;
+            float accum_v;
+            float accum_i;
+            float accum_di_dt;
+            float prev_i_a;
+        } rl;
 
-    /* ID_FLUX_PP 专用状态（两档同步拖转测极对数与死区自抵消永磁磁链） */
-    uint32_t flux_phase_u32;
-    uint32_t flux_phase_start_u32;
-    uint32_t flux_elec_wraps;
-    float flux_freq1_hz;
-    float flux_freq2_hz;
-    float flux_elec_revs1;
-    float flux_vd_sum;
-    float flux_vq_sum;
-    float flux_id_sum;
-    float flux_iq_sum;
-    float flux_vd1;
-    float flux_vq1;
-    float flux_id1;
-    float flux_iq1;
-    float flux_pp1;
-    int32_t flux_mech_sum1;
+        struct
+        {
+            uint32_t phase_u32;
+            uint32_t phase_start_u32;
+            uint32_t elec_wraps;
+            float freq1_hz;
+            float freq2_hz;
+            float elec_revs1;
+            float vd_sum;
+            float vq_sum;
+            float id_sum;
+            float iq_sum;
+            float vd1;
+            float vq1;
+            float id1;
+            float iq1;
+            float pp1;
+            int32_t mech_sum1;
+            int32_t mech_sum;
+            uint16_t prev_raw_q15;
+        } flux;
 
-    /* 齿槽标定极点配置增益（启动时算一次，避免 20 kHz ISR 内调用 sqrtf） */
-    float cog_kp_i;
-    float cog_kd_i;
+        struct
+        {
+            float steady_effort[4]; /* +v1, +v2, -v1, -v2 四档稳态出力均值 */
+            float accum_effort;
+            float prev_vel;
+            float acc_num; /* sum(tau_net * alpha) */
+            float acc_den; /* sum(alpha^2) */
+        } load;
 
-    /* 无感磁链观测器 1024 点转子 LUT 标定状态（抗 1p/2p/6p 电周期干扰） */
-    bool needs_observer;
-    bool rotor_bias_frozen;
-    uint16_t rotor_freeze_block;
-    uint32_t rotor_obs_epoch;
-    int32_t rotor_start_turns;
-    float rotor_we_tgt;
-    float rotor_we_enc;
-    float rotor_speed_ref_e;
-    float rotor_start_theta_rad;
-    float rotor_spd_kp;
-    float rotor_spd_ki;
+        struct
+        {
+            int32_t sum_q15;
+            uint16_t anchor_q15;
+        } elec_zero;
 
-    /* 首板安全自检暂存（复用主运行器，零额外常驻缓冲） */
-    int16_t hw_rotor_min_rel;
-    int16_t hw_rotor_max_rel;
-    float hw_accum_abc[3];
+        struct
+        {
+            bool bias_frozen;
+            uint16_t freeze_block;
+            uint32_t obs_epoch;
+            int32_t start_turns;
+            float we_tgt;
+            float we_enc;
+            float speed_ref_e;
+            float start_theta_rad;
+            float spd_kp;
+            float spd_ki;
+            float spd_integral;
+            int32_t travel_q15;
+            uint16_t start_anchor_q15;
+            uint16_t prev_dir_q15;
+        } rotor;
+
+        struct
+        {
+            float start_rotor_rad;
+            float stage_start_rad;
+            uint16_t start_rotor_q15;
+            uint16_t sample_idx;
+            uint32_t sin_sum;
+            uint32_t cos_sum;
+            int64_t motor_sum;
+            uint32_t bucket_cnt;
+        } dual;
+
+        struct
+        {
+            float kp_i;
+            float kd_i;
+            float ref_angle_rad;
+            float pos_integral;
+        } cog;
+
+        struct
+        {
+            float vbus_sum;
+            float kcl_max;
+            float noise_peak_a;
+            float phase_accum_abc[3];
+            uint16_t rotor_anchor_q15;
+            int16_t rotor_min_rel;
+            int16_t rotor_max_rel;
+        } hw;
+    } task;
 
     MotorConfig cfg_copy;
     LoadModel load_copy;

@@ -122,7 +122,8 @@ static inline bool LoadModel_IsDirectDrive(const LoadModel *load)
            load->transmission.trans_ratio_rad_per_unit < 2.0f;
 }
 
-/* ─── 双二阶滤波器组（机械谐振陷波 + 指令低通） ─── */
+/* ─── 双二阶滤波器组（机械谐振陷波 + 指令低通；未启用时编译期折叠为零字节空桩） ─── */
+#if CFG_ENABLE_LOAD_NOTCH
 void Biquad_Reset(BiquadFilterState *filter);
 void Biquad_ConfigureNotch(BiquadFilterState *filter,
                            const BiquadStageConfig *cfg,
@@ -135,8 +136,30 @@ float Biquad_Step(BiquadFilterState *filter, float input);
 void LoadFilterBank_Configure(LoadFilterBank *bank, const LoadModel *load, float sample_hz);
 void LoadFilterBank_Reset(LoadFilterBank *bank);
 float LoadFilterBank_Step(LoadFilterBank *bank, float input);
+#else
+static inline void LoadFilterBank_Configure(LoadFilterBank *bank,
+                                            const LoadModel *load,
+                                            float sample_hz)
+{
+    (void)bank;
+    (void)load;
+    (void)sample_hz;
+}
 
-/* ─── 负载扰动观测器（DOB/ESO）与无传感碰撞/堵转保护 ─── */
+static inline void LoadFilterBank_Reset(LoadFilterBank *bank)
+{
+    (void)bank;
+}
+
+static inline float LoadFilterBank_Step(LoadFilterBank *bank, float input)
+{
+    (void)bank;
+    return input;
+}
+#endif
+
+/* ─── 负载扰动观测器（DOB/ESO）与无传感碰撞/堵转保护（未启用时编译期折叠为零字节空桩） ─── */
+#if CFG_ENABLE_LOAD_DOB
 void LoadDob_Reset(LoadDobState *dob, float current_vel);
 uint32_t LoadDob_Step(LoadDobState *dob,
                       const LoadModel *load,
@@ -145,5 +168,33 @@ uint32_t LoadDob_Step(LoadDobState *dob,
                       float expected_model_effort,
                       float dt_s,
                       float *out_comp_effort); /* [CTRL_ISR] 返回碰撞/堵转故障位 */
+#else
+static inline void LoadDob_Reset(LoadDobState *dob, float current_vel)
+{
+    (void)dob;
+    (void)current_vel;
+}
+
+static inline uint32_t LoadDob_Step(LoadDobState *dob,
+                                    const LoadModel *load,
+                                    float measured_vel,
+                                    float applied_output_effort,
+                                    float expected_model_effort,
+                                    float dt_s,
+                                    float *out_comp_effort)
+{
+    (void)dob;
+    (void)load;
+    (void)measured_vel;
+    (void)applied_output_effort;
+    (void)expected_model_effort;
+    (void)dt_s;
+    if (out_comp_effort != NULL)
+    {
+        *out_comp_effort = 0.0f;
+    }
+    return 0U;
+}
+#endif
 
 #endif /* LOAD_MODEL_H */

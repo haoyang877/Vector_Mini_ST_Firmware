@@ -7,22 +7,6 @@
 #include <stddef.h>
 #include <string.h>
 
-#ifndef CFG_ENABLE_COMMISSIONING
-#define CFG_ENABLE_COMMISSIONING 1
-#endif
-
-#ifndef CFG_ENABLE_LOAD_NOTCH
-#define CFG_ENABLE_LOAD_NOTCH 1
-#endif
-
-#ifndef CFG_ENABLE_LOAD_DOB
-#define CFG_ENABLE_LOAD_DOB 1
-#endif
-
-#ifndef CFG_ENABLE_SENSOR_LINEAR_HALL
-#define CFG_ENABLE_SENSOR_LINEAR_HALL 1
-#endif
-
 /*
  * 轴运行时前台服务域（纯冷路径 -Oz 非 LTO，与 20 kHz / 4 kHz 实时热域解耦）：
  * - 负责冷启动初始化 Axis_Init、安全与滤波器重算同步、Page A 三表合并落盘、
@@ -71,9 +55,7 @@ void Axis_SyncSafetyAndFilters(AxisRuntime *axis)
     axis->cog_taper_start_rad_s = 40.0f * bw_scale;
     axis->cog_taper_inv_span = 1.0f / (80.0f * bw_scale);
 
-#if CFG_ENABLE_LOAD_NOTCH
     LoadFilterBank_Configure(&axis->load_filters, &axis->active_load, 1.0f / axis->outer_dt_s);
-#endif
 }
 
 PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
@@ -151,9 +133,7 @@ PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
     memset(&lim, 0, sizeof(lim));
     Safety_Init(&axis->safety, &lim);
     Axis_SyncSafetyAndFilters(axis);
-#if CFG_ENABLE_LOAD_DOB
     LoadDob_Reset(&axis->load_dob, 0.0f);
-#endif
 
     if (param_st != PLAT_OK)
     {
@@ -333,13 +313,8 @@ static void write_f32_param(AxisRuntime *axis, uint16_t param_id, float value)
     memcpy(&bits, &value, 4U);
     (void)Axis_WriteParam(axis, param_id, PARAM_TYPE_F32, bits);
 }
-#endif
-
-void Axis_ServicePoll(AxisRuntime *axis)
+static void poll_commissioning_save(AxisRuntime *axis)
 {
-    Mcu_WatchdogKick();
-
-#if CFG_ENABLE_COMMISSIONING
     if (axis->pending_comm_save != (uint8_t)COMM_SAVE_NONE && Axis_IsSafeForFlash(axis))
     {
         const CommissioningResult *res = Commissioning_GetResult(&axis->commissioning);
@@ -404,7 +379,18 @@ void Axis_ServicePoll(AxisRuntime *axis)
             axis->last_comm_committed = (st_save == PLAT_OK) ? 1U : 0U;
         }
     }
+}
+#else
+static inline void poll_commissioning_save(AxisRuntime *axis)
+{
+    (void)axis;
+}
 #endif
+
+void Axis_ServicePoll(AxisRuntime *axis)
+{
+    Mcu_WatchdogKick();
+    poll_commissioning_save(axis);
 
     if (axis->bootload_requested && Axis_IsSafeForFlash(axis))
     {

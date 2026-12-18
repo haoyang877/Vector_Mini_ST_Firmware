@@ -1,6 +1,8 @@
 #ifndef PLATFORM_TYPES_H
 #define PLATFORM_TYPES_H
 
+#include "platform_config.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>

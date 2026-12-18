@@ -4,14 +4,6 @@
 #include <math.h>
 #include <string.h>
 
-#ifndef CFG_ENABLE_MIT_MODE
-#define CFG_ENABLE_MIT_MODE 1
-#endif
-
-#ifndef CFG_ENABLE_LOAD_NOTCH
-#define CFG_ENABLE_LOAD_NOTCH 1
-#endif
-
 static float otg_stop_pos_after_step(
     float pos, float vel, float acc, float next_acc, float dt_s, float max_accel, float max_jerk)
 {
@@ -94,10 +86,6 @@ static void step_position_otg(MotionKernelState *motion,
     motion->otg_acc = next_acc;
     motion->otg_target = target_pos;
 }
-
-#ifndef CFG_ENABLE_DIRECT_DRIVE_HOLD
-#define CFG_ENABLE_DIRECT_DRIVE_HOLD 0
-#endif
 
 #if CFG_ENABLE_DIRECT_DRIVE_HOLD
 #define DD_POS_VEL_LPF_HZ 35.0f
@@ -262,6 +250,50 @@ static float run_speed_pi_effort(MotionKernelState *motion,
     return clamped;
 }
 
+#if CFG_ENABLE_MIT_MODE
+static inline float compute_mit_effort(const MotorConfig *cfg,
+                                       const LoadModel *load,
+                                       const AxisCommand *target,
+                                       const AxisFeedback *fb,
+                                       float dob_comp_effort,
+                                       float max_out_effort)
+{
+    float pos_ref = target->payload.mit.pos_rad;
+    if (cfg->limits.pos_limit_enabled)
+    {
+        pos_ref = MathFast_Clamp(pos_ref, cfg->limits.pos_min, cfg->limits.pos_max);
+    }
+    float kp = MathFast_Clamp(target->payload.mit.kp, 0.0f, cfg->tuning.mit_kp_max);
+    float kd = MathFast_Clamp(target->payload.mit.kd, 0.0f, cfg->tuning.mit_kd_max);
+    float eff_ff = MathFast_Clamp(target->payload.mit.torque_ff_nm,
+                                  -cfg->tuning.mit_effort_max,
+                                  cfg->tuning.mit_effort_max);
+    float load_ff = LoadModel_ComputeFeedforwardEffort(
+        load, fb->joint_pos_rad, target->payload.mit.vel_rad_s, 0.0f);
+    float total = kp * (pos_ref - fb->joint_pos_rad) +
+                  kd * (target->payload.mit.vel_rad_s - fb->joint_vel_rad_s) + eff_ff + load_ff +
+                  dob_comp_effort;
+    float lim = fminf(cfg->tuning.mit_effort_max, max_out_effort);
+    return MathFast_Clamp(total, -lim, lim);
+}
+#else
+static inline float compute_mit_effort(const MotorConfig *cfg,
+                                       const LoadModel *load,
+                                       const AxisCommand *target,
+                                       const AxisFeedback *fb,
+                                       float dob_comp_effort,
+                                       float max_out_effort)
+{
+    (void)cfg;
+    (void)load;
+    (void)target;
+    (void)fb;
+    (void)dob_comp_effort;
+    (void)max_out_effort;
+    return 0.0f;
+}
+#endif
+
 void MotionCtrl_Reset(MotionKernelState *motion, float current_pos, float current_vel)
 {
     memset(motion, 0, sizeof(*motion));
@@ -411,30 +443,13 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
         break;
     }
 
-#if CFG_ENABLE_MIT_MODE
     case CTRL_MODE_MIT_IMPEDANCE:
-    {
-        float pos_ref = target->payload.mit.pos_rad;
-        if (cfg->limits.pos_limit_enabled)
+        if (!CFG_ENABLE_MIT_MODE)
         {
-            pos_ref = MathFast_Clamp(pos_ref, cfg->limits.pos_min, cfg->limits.pos_max);
+            return 0.0f;
         }
-        float kp = MathFast_Clamp(target->payload.mit.kp, 0.0f, cfg->tuning.mit_kp_max);
-        float kd = MathFast_Clamp(target->payload.mit.kd, 0.0f, cfg->tuning.mit_kd_max);
-        float eff_ff = MathFast_Clamp(target->payload.mit.torque_ff_nm,
-                                      -cfg->tuning.mit_effort_max,
-                                      cfg->tuning.mit_effort_max);
-        float load_ff = LoadModel_ComputeFeedforwardEffort(
-            load, fb->joint_pos_rad, target->payload.mit.vel_rad_s, 0.0f);
-        float total = kp * (pos_ref - fb->joint_pos_rad) +
-                      kd * (target->payload.mit.vel_rad_s - fb->joint_vel_rad_s) + eff_ff +
-                      load_ff + dob_comp_effort;
-        effort_cmd = MathFast_Clamp(total,
-                                    -fminf(cfg->tuning.mit_effort_max, max_out_effort),
-                                    fminf(cfg->tuning.mit_effort_max, max_out_effort));
+        effort_cmd = compute_mit_effort(cfg, load, target, fb, dob_comp_effort, max_out_effort);
         break;
-    }
-#endif
 
     default:
         return 0.0f;
@@ -443,14 +458,10 @@ float MotionCtrl_StepOuter(MotionKernelState *motion,
     /* 广义传动逆变换（区分正驱/反驱效率） → 电机轴 Iq → Biquad 陷波/低通滤波 → 最终电流硬钳位 */
     float motor_tau_nm = LoadModel_OutputEffortToMotorTorque(load, effort_cmd, fb->joint_vel_rad_s);
     float iq_raw_a = motor_tau_nm / kt;
-#if CFG_ENABLE_LOAD_NOTCH
     if (filters != NULL)
     {
         iq_raw_a = LoadFilterBank_Step(filters, iq_raw_a);
     }
-#else
-    (void)filters;
-#endif
     return MathFast_Clamp(iq_raw_a, -i_lim_a, i_lim_a);
 }
 
@@ -535,14 +546,10 @@ float MotionCtrl_StepCyclicCascade(MotionKernelState *motion,
                                            max_out_effort);
     float motor_tau_nm = LoadModel_OutputEffortToMotorTorque(load, effort_cmd, fb->joint_vel_rad_s);
     float iq_raw_a = motor_tau_nm / kt;
-#if CFG_ENABLE_LOAD_NOTCH
     if (filters != NULL)
     {
         iq_raw_a = LoadFilterBank_Step(filters, iq_raw_a);
     }
-#else
-    (void)filters;
-#endif
     return MathFast_Clamp(iq_raw_a, -i_lim_a, i_lim_a);
 }
 

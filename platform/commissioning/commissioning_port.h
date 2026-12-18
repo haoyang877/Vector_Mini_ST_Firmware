@@ -281,12 +281,6 @@ typedef struct
  * @return PLAT_OK 或错误码。
  * @note 仅在 OFF 态由 Control 域调用。
  */
-PlatformStatus Commissioning_Start(CommissioningRunner *runner,
-                                   CommissioningTaskId task_id,
-                                   ServiceScratch *scratch,
-                                   const MotorConfig *cfg,
-                                   const LoadModel *load); /* [CTRL_ISR] */
-
 /* 快环标定/辨识单拍输入快照（替代 16 参数列表，实现 4 寄存器零栈传递） */
 typedef struct
 {
@@ -305,39 +299,71 @@ typedef struct
     const CommissioningObserverView *obs;
 } CommissioningFastInput;
 
-/**
- * @brief 在 20 kHz Fast 域推进当前标定/辨识单拍并输出 3 原语驱动请求。
- * @param runner 任务运行器实例。
- * @param in 本拍电流/电压/传感器与观测器快照。
- * @param out_drive 输出 3 原语驱动请求。
- * @param out_fault_bit 失败时输出故障位。
- * @return 单拍执行状态。
- */
+#if CFG_ENABLE_COMMISSIONING
+PlatformStatus Commissioning_Start(CommissioningRunner *runner,
+                                   CommissioningTaskId task_id,
+                                   ServiceScratch *scratch,
+                                   const MotorConfig *cfg,
+                                   const LoadModel *load); /* [CTRL_ISR] */
+
 CommissioningStepStatus Commissioning_StepFast(CommissioningRunner *runner,
                                                const CommissioningFastInput *in,
                                                CommissioningDriveRequest *out_drive,
                                                uint32_t *out_fault_bit); /* [FAST_ISR] */
 
-/**
- * @brief 在关波后的 Service 主循环完成标定后处理（LUT 拟合、平滑与相位解算）。
- * @param runner 已完成采样的任务运行器实例。
- * @return true 表示结果合法可落盘，false 表示数据异常拒绝覆盖 Flash。
- * @note 仅在 PWM 确认关断后由 Service 域调用，绝不占用 20 kHz ISR 预算。
- */
 bool Commissioning_Finalize(CommissioningRunner *runner); /* [SERVICE] */
 
-/**
- * @brief 取消当前标定任务并释放暂存区借用。
- * @param runner 任务运行器实例。
- */
 void Commissioning_Cancel(CommissioningRunner *runner); /* [CTRL_ISR] */
 
-/**
- * @brief 只读获取标定/辨识结果视图。
- * @param runner 任务运行器实例。
- * @return 结果结构只读指针。
- */
 const CommissioningResult *
 Commissioning_GetResult(const CommissioningRunner *runner); /* [SERVICE] */
+#else
+static inline PlatformStatus Commissioning_Start(CommissioningRunner *runner,
+                                                 CommissioningTaskId task_id,
+                                                 ServiceScratch *scratch,
+                                                 const MotorConfig *cfg,
+                                                 const LoadModel *load)
+{
+    (void)runner;
+    (void)task_id;
+    (void)scratch;
+    (void)cfg;
+    (void)load;
+    return PLAT_ERR_UNSUPPORTED;
+}
+
+static inline CommissioningStepStatus
+Commissioning_StepFast(CommissioningRunner *runner,
+                       const CommissioningFastInput *in,
+                       CommissioningDriveRequest *out_drive,
+                       uint32_t *out_fault_bit)
+{
+    (void)runner;
+    (void)in;
+    (void)out_drive;
+    if (out_fault_bit != NULL)
+    {
+        *out_fault_bit = 0U;
+    }
+    return COMM_STEP_FAILED;
+}
+
+static inline bool Commissioning_Finalize(CommissioningRunner *runner)
+{
+    (void)runner;
+    return false;
+}
+
+static inline void Commissioning_Cancel(CommissioningRunner *runner)
+{
+    (void)runner;
+}
+
+static inline const CommissioningResult *Commissioning_GetResult(const CommissioningRunner *runner)
+{
+    (void)runner;
+    return NULL;
+}
+#endif
 
 #endif /* COMMISSIONING_PORT_H */

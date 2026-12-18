@@ -9,22 +9,6 @@
 #include <stddef.h>
 #include <string.h>
 
-#ifndef CFG_ENABLE_COMMISSIONING
-#define CFG_ENABLE_COMMISSIONING 1
-#endif
-
-#ifndef CFG_ENABLE_LOAD_NOTCH
-#define CFG_ENABLE_LOAD_NOTCH 1
-#endif
-
-#ifndef CFG_ENABLE_LOAD_DOB
-#define CFG_ENABLE_LOAD_DOB 1
-#endif
-
-#ifndef CFG_ENABLE_SENSOR_LINEAR_HALL
-#define CFG_ENABLE_SENSOR_LINEAR_HALL 1
-#endif
-
 #define AXIS_COLD PLAT_COLD_FUNC
 #define AXIS_MINSIZE PLAT_MINSIZE_FUNC
 
@@ -201,6 +185,102 @@ static AXIS_COLD uint32_t step_commissioning_fast(AxisRuntime *axis,
 }
 #endif
 
+#if CFG_ENABLE_COMMISSIONING
+static inline bool commissioning_needs_observer(const AxisRuntime *axis)
+{
+    return axis->state == AXIS_STATE_CALIBRATE && axis->commissioning.needs_observer;
+}
+
+static inline uint32_t try_step_commissioning_fast(AxisRuntime *axis,
+                                                   const BoardElectricalSample *elec,
+                                                   const AxisFeedback *fb,
+                                                   FastCommandSnap *cmd)
+{
+    if (axis->state == AXIS_STATE_CALIBRATE && axis->commissioning.active_task != COMM_TASK_NONE &&
+        axis->offsets.ready)
+    {
+        return step_commissioning_fast(axis, elec, fb, cmd);
+    }
+    return FAULT_BIT_NONE;
+}
+#else
+static inline bool commissioning_needs_observer(const AxisRuntime *axis)
+{
+    (void)axis;
+    return false;
+}
+
+static inline uint32_t try_step_commissioning_fast(AxisRuntime *axis,
+                                                   const BoardElectricalSample *elec,
+                                                   const AxisFeedback *fb,
+                                                   FastCommandSnap *cmd)
+{
+    (void)axis;
+    (void)elec;
+    (void)fb;
+    (void)cmd;
+    return FAULT_BIT_NONE;
+}
+#endif
+
+static inline uint8_t populate_output_hall_telemetry(const AxisRuntime *axis, AxisTelemetry *tel)
+{
+#if CFG_ENABLE_SENSOR_LINEAR_HALL
+    bool has_hall = (axis->fusion.mode == FUSION_MODE_DUAL_MULTITURN &&
+                     axis->fusion.output_kind == SENSOR_KIND_LINEAR_HALL);
+    bool hall_fresh = has_hall && axis->fusion.last_output_valid && tel->output_age_ms <= 10U;
+    tel->output_hall_rad =
+        hall_fresh
+            ? MathFast_Wrap2Pi(axis->fusion.last_output_angle_rad - axis->fusion.calib.joint_zero_rad)
+            : NAN;
+    uint8_t flags = 0U;
+    if (hall_fresh)
+    {
+        flags |= AXIS_OUT_FLAG_HALL_FRESH;
+    }
+    if (has_hall)
+    {
+        flags |= AXIS_OUT_FLAG_HAS_HALL;
+    }
+    return flags;
+#else
+    (void)axis;
+    tel->output_hall_rad = NAN;
+    return 0U;
+#endif
+}
+
+static inline uint32_t step_outer_dob(AxisRuntime *axis,
+                                      const AxisFeedback *fb,
+                                      float applied_out_effort,
+                                      float *out_comp_effort)
+{
+#if CFG_ENABLE_LOAD_DOB
+    bool dob_enabled = (axis->active_load.protection.dob_bandwidth_hz > 0.0f ||
+                        axis->active_load.protection.collision_effort_thr > 0.0f ||
+                        axis->active_load.protection.stall_effort_thr > 0.0f);
+    if (axis->state == AXIS_STATE_RUN && dob_enabled)
+    {
+        float expected_drag = LoadModel_ComputeFeedforwardEffort(
+            &axis->active_load, fb->joint_pos_rad, fb->joint_vel_rad_s, 0.0f);
+        return LoadDob_Step(&axis->load_dob,
+                            &axis->active_load,
+                            fb->joint_vel_rad_s,
+                            applied_out_effort,
+                            expected_drag,
+                            axis->outer_dt_s,
+                            out_comp_effort);
+    }
+    LoadDob_Reset(&axis->load_dob, fb->joint_vel_rad_s);
+#else
+    (void)axis;
+    (void)fb;
+    (void)applied_out_effort;
+#endif
+    *out_comp_effort = 0.0f;
+    return FAULT_BIT_NONE;
+}
+
 static void publish_fast_cmd(AxisRuntime *axis, const FastCommandSnap *cmd)
 {
     uint8_t next_idx = axis->fast_cmd_idx ^ 1U;
@@ -219,9 +299,7 @@ static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, 
 
     if (axis->state == AXIS_STATE_CALIBRATE && axis->pending_comm_save == (uint8_t)COMM_SAVE_NONE)
     {
-#if CFG_ENABLE_COMMISSIONING
         Commissioning_Cancel(&axis->commissioning);
-#endif
     }
 
     axis->state = next_state;
@@ -237,12 +315,8 @@ static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, 
         axis->host_pos_unlimited = false;
         axis->last_iq_ref_a = NAN;
         MotionCtrl_Reset(&axis->motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
-#if CFG_ENABLE_LOAD_NOTCH
         LoadFilterBank_Reset(&axis->load_filters);
-#endif
-#if CFG_ENABLE_LOAD_DOB
         LoadDob_Reset(&axis->load_dob, fb->joint_vel_rad_s);
-#endif
         FastCommandSnap stop_cmd;
         memset(&stop_cmd, 0, sizeof(stop_cmd));
         stop_cmd.primitive = DRIVE_PRIM_FREEWHEEL;
@@ -255,12 +329,8 @@ static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, 
         axis->session_epoch++;
         axis->last_iq_ref_a = 0.0f;
         MotionCtrl_Reset(&axis->motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
-#if CFG_ENABLE_LOAD_NOTCH
         LoadFilterBank_Reset(&axis->load_filters);
-#endif
-#if CFG_ENABLE_LOAD_DOB
         LoadDob_Reset(&axis->load_dob, fb->joint_vel_rad_s);
-#endif
         if (axis->fusion.mode == FUSION_MODE_SENSORLESS ||
             axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK)
         {
@@ -321,13 +391,7 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
     Board_ConvertElectrical(axis->axis_index, raw_adc, axis->foc.last_duty, &axis->offsets, &elec);
 
     /* 在传感器融合与标定前以 prev_v[k-1]+i[k] 推进磁链观测器，实现观测器与编码器同拍零时差对齐 */
-    bool run_obs = cmd.run_observer;
-#if CFG_ENABLE_COMMISSIONING
-    if (axis->state == AXIS_STATE_CALIBRATE && axis->commissioning.needs_observer)
-    {
-        run_obs = true;
-    }
-#endif
+    bool run_obs = cmd.run_observer || commissioning_needs_observer(axis);
     if (run_obs && axis->offsets.ready)
     {
         float obs_va_v = 0.0f;
@@ -362,16 +426,7 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
         Mcu_PwmHwFaultClear(axis->axis_index);
     }
 
-    uint32_t comm_fault = FAULT_BIT_NONE;
-#if CFG_ENABLE_COMMISSIONING
-    if (axis->state == AXIS_STATE_CALIBRATE && axis->commissioning.active_task != COMM_TASK_NONE &&
-        axis->offsets.ready)
-    {
-        FastCommandSnap comm_cmd = cmd;
-        comm_fault = step_commissioning_fast(axis, &elec, fb, &comm_cmd);
-        cmd = comm_cmd;
-    }
-#endif
+    uint32_t comm_fault = try_step_commissioning_fast(axis, &elec, fb, &cmd);
 
     bool hw_bkin = Mcu_PwmHwFaultActive(axis->axis_index);
     bool need_rotor_sensor = (cmd.primitive == DRIVE_PRIM_CURRENT_DQ && !cmd.override_elec_angle);
@@ -609,8 +664,8 @@ static AXIS_COLD void handle_outer_command(AxisRuntime *axis,
         break;
 
     case CMD_OP_START_COMMISSIONING:
-#if CFG_ENABLE_COMMISSIONING
-        if (axis->state == AXIS_STATE_OFF && st->offsets_ready && st->pwm_actually_off)
+        if (CFG_ENABLE_COMMISSIONING && axis->state == AXIS_STATE_OFF && st->offsets_ready &&
+            st->pwm_actually_off)
         {
             if (cmd->payload.commissioning.task_id == (uint8_t)COMM_TASK_SET_JOINT_ZERO)
             {
@@ -640,7 +695,6 @@ static AXIS_COLD void handle_outer_command(AxisRuntime *axis,
                 transition_state(axis, AXIS_STATE_CALIBRATE, fb);
             }
         }
-#endif
         break;
 
     case CMD_OP_CANCEL_COMMISSIONING:
@@ -787,26 +841,7 @@ static AXIS_COLD void publish_outer_telemetry(AxisRuntime *axis,
     tel->comm_epoch = axis->comm_epoch;
     bool tracked_fresh =
         ((fb->health_flags & SENSOR_HEALTH_MULTITURN_READY) != 0U) && tel->output_age_ms <= 10U;
-    uint8_t oflags = 0U;
-#if CFG_ENABLE_SENSOR_LINEAR_HALL
-    bool has_hall = (axis->fusion.mode == FUSION_MODE_DUAL_MULTITURN &&
-                     axis->fusion.output_kind == SENSOR_KIND_LINEAR_HALL);
-    bool hall_fresh = has_hall && axis->fusion.last_output_valid && tel->output_age_ms <= 10U;
-    tel->output_hall_rad =
-        hall_fresh
-            ? MathFast_Wrap2Pi(axis->fusion.last_output_angle_rad - axis->fusion.calib.joint_zero_rad)
-            : NAN;
-    if (hall_fresh)
-    {
-        oflags |= AXIS_OUT_FLAG_HALL_FRESH;
-    }
-    if (has_hall)
-    {
-        oflags |= AXIS_OUT_FLAG_HAS_HALL;
-    }
-#else
-    tel->output_hall_rad = NAN;
-#endif
+    uint8_t oflags = populate_output_hall_telemetry(axis, tel);
     if (tracked_fresh)
     {
         oflags |= AXIS_OUT_FLAG_TRACKED_FRESH;
@@ -905,29 +940,7 @@ AXIS_MINSIZE void Axis_ControlTickOuter(AxisRuntime *axis)
     float applied_out_effort = LoadModel_MotorTorqueToOutputEffort(
         &axis->active_load, applied_motor_tau, fb.joint_vel_rad_s);
     float dob_comp_effort = 0.0f;
-    uint32_t load_faults = FAULT_BIT_NONE;
-
-#if CFG_ENABLE_LOAD_DOB
-    bool dob_enabled = (axis->active_load.protection.dob_bandwidth_hz > 0.0f ||
-                        axis->active_load.protection.collision_effort_thr > 0.0f ||
-                        axis->active_load.protection.stall_effort_thr > 0.0f);
-    if (axis->state == AXIS_STATE_RUN && dob_enabled)
-    {
-        float expected_drag = LoadModel_ComputeFeedforwardEffort(
-            &axis->active_load, fb.joint_pos_rad, fb.joint_vel_rad_s, 0.0f);
-        load_faults = LoadDob_Step(&axis->load_dob,
-                                   &axis->active_load,
-                                   fb.joint_vel_rad_s,
-                                   applied_out_effort,
-                                   expected_drag,
-                                   axis->outer_dt_s,
-                                   &dob_comp_effort);
-    }
-    else
-    {
-        LoadDob_Reset(&axis->load_dob, fb.joint_vel_rad_s);
-    }
-#endif
+    uint32_t load_faults = step_outer_dob(axis, &fb, applied_out_effort, &dob_comp_effort);
 
     /* 5. 慢环正交保护（I^2*t 直收 id^2+iq^2 零 sqrtf + 双温降额 + 通信看门狗 + 栅驱 + 负载保护） */
     float derate_ratio = 1.0f;

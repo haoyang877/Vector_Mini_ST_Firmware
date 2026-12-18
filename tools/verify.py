@@ -350,6 +350,51 @@ def _check_no_goto() -> int:
     return checked
 
 
+def _check_core_main_flows_no_ifdef() -> int:
+    """强制核心控制主函数体内零 #if/#ifdef/#ifndef，条件裁剪统一收口到头文件/模块边界空桩。"""
+    targets = [
+        ("platform/kernel/drive_foc.c", "DriveFoc_StepFast"),
+        ("platform/kernel/motion_ctrl.c", "MotionCtrl_StepOuter"),
+        ("platform/kernel/motion_ctrl.c", "MotionCtrl_StepCyclicCascade"),
+        ("platform/sensors/sensor_fusion.c", "SensorFusion_StepFast"),
+        ("platform/runtime/axis_runtime.c", "Axis_FastTick20kHz"),
+        ("platform/runtime/axis_runtime.c", "Axis_ControlTickOuter"),
+        ("platform/runtime/axis_service.c", "Axis_Init"),
+        ("platform/runtime/axis_service.c", "Axis_ServicePoll"),
+    ]
+    preproc_if_re = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef|elif)\b", re.M)
+    violations: list[str] = []
+    for rel, fn_name in targets:
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        m = re.search(rf"\b{re.escape(fn_name)}\s*\(", text)
+        if not m:
+            violations.append(f"{rel}: missing function {fn_name}")
+            continue
+        brace_open = text.find("{", m.end())
+        if brace_open < 0:
+            violations.append(f"{rel}: missing body for {fn_name}")
+            continue
+        depth = 0
+        pos = brace_open
+        end = len(text)
+        while pos < end:
+            ch = text[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            pos += 1
+        body = text[brace_open : pos + 1]
+        hits = preproc_if_re.findall(body)
+        if hits:
+            violations.append(f"{rel}::{fn_name} contains {len(hits)} #if directive(s)")
+    if violations:
+        raise AssertionError("Core main flow #if violations:\n  " + "\n  ".join(violations))
+    return len(targets)
+
+
 def gate_architecture_boundaries() -> None:
     """Gate 1：核心零 MCU/BOARD 条件编译、零 goto、严格层间 DAG、契约/工程同步与 26 头独立编译。"""
     print("=== Gate 1: Architecture & Dependency Boundaries ===")
@@ -371,11 +416,13 @@ def gate_architecture_boundaries() -> None:
             raise AssertionError(f"Forbidden hardware/core include in protocol: {path}")
 
     checked_no_goto = _check_no_goto()
+    checked_core_no_if = _check_core_main_flows_no_ifdef()
     checked_files = _check_full_layer_dag()
     checked_contracts = _check_target_contracts_sync()
     checked_uv_targets = _check_keil_uvprojx_sync()
 
     headers = [
+        "platform/base/platform_config.h",
         "platform/base/platform_types.h",
         "platform/base/critical_section.h",
         "platform/base/math_fast.h",
@@ -424,8 +471,9 @@ def gate_architecture_boundaries() -> None:
         )
     print(
         f"  PASS: {len(headers)}/{len(headers)} strict header DAG checks + "
-        f"{checked_files} .h/.c layer checks + {checked_no_goto} zero-goto checks + "
-        f"{checked_contracts} target contracts + {checked_uv_targets} Keil .uvprojx targets synced"
+        f"{checked_files} .h/.c layer checks + {checked_no_goto} zero-goto + "
+        f"{checked_core_no_if} core-flow zero-#if + {checked_contracts} contracts + "
+        f"{checked_uv_targets} Keil .uvprojx targets synced"
     )
 
 

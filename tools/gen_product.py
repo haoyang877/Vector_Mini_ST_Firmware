@@ -150,13 +150,17 @@ def resolve_sources(manifest: dict[str, Any]) -> list[str]:
         f"platform/boards/{board}/board_{board}.c",
         "platform/motors/motor_model.c",
         "platform/load/load_model.c",
+        "platform/sensors/encoder_frontend.c",
         "platform/sensors/sensor_fusion.c",
         "platform/base/math_fast.c",
         "platform/kernel/drive_foc.c",
+        "platform/kernel/foc_modulation.c",
         "platform/kernel/motion_ctrl.c",
+        "platform/kernel/motion_otg.c",
         "platform/kernel/safety_guard.c",
         "platform/runtime/param_store.c",
         "platform/runtime/diag_scope.c",
+        "platform/runtime/axis_fast_isr.c",
         "platform/runtime/axis_runtime.c",
         "platform/runtime/axis_service.c",
     ]
@@ -193,6 +197,7 @@ def resolve_sources(manifest: dict[str, Any]) -> list[str]:
         sources.extend(
             [
                 "platform/protocol/proto_yg_ext.c",
+                "platform/protocol/proto_yg_v5_handlers.c",
                 "shared/protocol/yg_protocol_can_id.c",
                 "shared/protocol/yg_protocol_crc.c",
                 "shared/protocol/yg_protocol_frame_codec.c",

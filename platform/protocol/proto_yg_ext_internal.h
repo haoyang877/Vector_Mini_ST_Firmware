@@ -106,6 +106,7 @@ uint32_t YgExt_MapFaultsToWire(uint32_t f);
 uint8_t YgExt_MapStateToWire(AxisState st);
 uint8_t YgExt_MapModeToWire(ControlMode m);
 
+void YgExt_EnqueueRawFrame(const ProtocolBusLink *link, const CanFrame *tx);
 void YgExt_SendFramePrio(const ProtocolBusLink *link,
                          uint8_t priority,
                          uint8_t flags,
@@ -125,5 +126,14 @@ void YgExt_SendReply(const ProtocolBusLink *link,
                      const yg_protocol_frame_view_t *req,
                      const uint8_t *payload,
                      uint32_t payload_len);
+
+/* v5 原生 5D 业务消息统一处理器（实现于 proto_yg_v5_handlers.c） */
+bool YgExt_HandleV5Message(const DriveService *svc,
+                           const ProtocolBusLink *link,
+                           const yg_protocol_frame_view_t *req,
+                           uint32_t now_ms,
+                           uint8_t rep[YG_PROTOCOL_MAX_PAYLOAD_SIZE],
+                           uint32_t *out_rep_len,
+                           bool *out_consumed);
 
 #endif /* PROTO_YG_EXT_INTERNAL_H */

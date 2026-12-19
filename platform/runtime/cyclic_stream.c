@@ -74,7 +74,7 @@ PLAT_COLD_FUNC void CyclicStream_Init(AxisRuntime *axis)
     axis->cyclic.vel_lpf_alpha = lpf_r / (1.0f + lpf_r);
 }
 
-PLAT_FAST_FUNC void CyclicStream_UpdateVelLpf(AxisRuntime *axis, float joint_vel_rad_s)
+void CyclicStream_UpdateVelLpf(AxisRuntime *axis, float joint_vel_rad_s)
 {
     CyclicStreamState *cs = &axis->cyclic;
     cs->mit.out_vel_lpf_rad_s += cs->vel_lpf_alpha * (joint_vel_rad_s - cs->mit.out_vel_lpf_rad_s);
@@ -158,7 +158,7 @@ static void cyclic_advance_queue(CyclicStreamState *cs, uint32_t outer_tick)
     }
 }
 
-PLAT_FAST_FUNC void CyclicStream_StepOuter(AxisRuntime *axis, const AxisFeedback *fb)
+void CyclicStream_StepOuter(AxisRuntime *axis, const AxisFeedback *fb)
 {
     CyclicStreamState *cs = &axis->cyclic;
     if (cs->mode == 0U)
@@ -198,7 +198,7 @@ PLAT_FAST_FUNC void CyclicStream_StepOuter(AxisRuntime *axis, const AxisFeedback
     }
 }
 
-PLAT_FAST_FUNC bool CyclicStream_TryStepRun(AxisRuntime *axis,
+bool CyclicStream_TryStepRun(AxisRuntime *axis,
                                                const AxisFeedback *fb,
                                                float dob_comp_effort,
                                                float eff_limit_a,

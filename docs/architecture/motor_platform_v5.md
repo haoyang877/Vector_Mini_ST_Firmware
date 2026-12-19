@@ -1,10 +1,10 @@
 # 5D 通用电机驱动平台架构设计（v5 · `v2.0.2` 基线）
 
-核对日期：2026-12-18。本页维护 `platform/`、`compat/`、`products/`、`sim/` 与 `tools/` 的 5D 通用电机驱动平台稳定架构契约。
+核对日期：2026-12-19。本页维护 `platform/`、`compat/`、`products/`、`sim/` 与 `tools/` 的 5D 通用电机驱动平台稳定架构契约。
 
 ## 严格 5 层单向无环 DAG 与历史兼容隔离
 
-平台在五维正交领域模型（功率板 / 芯片 / 电机本体 / 多传感 / 机械负载）的基础上，强制执行 **Layer 0 → Layer 4 严格无环分层 + `compat/` 独立历史兼容隔离层**。所有跨层 `#include`、8 条核心控制主路径零 `#if`、目标契约同步与 Keil `.uvprojx` 同步均由 [verify.py](../../tools/verify.py) Gate 1 全仓静态扫描与 27 份核心头严苛编译实时护航：
+平台在五维正交领域模型（功率板 / 芯片 / 电机本体 / 多传感 / 机械负载）的基础上，强制执行 **Layer 0 → Layer 4 严格无环分层 + `compat/` 独立历史兼容隔离层**。所有跨层 `#include`、8 条核心控制主路径零 `#if`、目标契约同步、Keil `.uvprojx` 同步及 20 kHz 热点反汇编自动门禁（`HotAudit`）均由 [verify.py](../../tools/verify.py) Gate 1/5/6 与 32 份核心头严苛编译实时护航：
 
 ```mermaid
 flowchart TD
@@ -42,16 +42,16 @@ flowchart TD
 
 | 层级 / 目录 | 核心模块与职责 | 严禁拥有的职责 |
 | --- | --- | --- |
-| **Layer 0** `platform/base/` | `platform_config.h`（编译期特性开关集中定义，供核心主路径常规 `if` 死代码消除替代散落 `#if`）、`platform_types.h`（统一 `PLAT_FAST_FUNC`/`PLAT_COLD_FUNC`/`PLAT_MINSIZE_FUNC` 段属性）、`critical_section.h`、`math_fast.{h,c}`（定周期 `Atan2`/`SinCosQ15`/`Crc32`/`SatI16/U16`）、`byte_codec.h`（C11 小端 `memcpy` 快速路径零开销读写游标） | 任何上层业务、MCU 寄存器或产品配置依赖 |
+| **Layer 0** `platform/base/` | `platform_config.h`（编译期特性开关集中定义，供核心主路径常规 `if` 死代码消除替代散落 `#if`）、`platform_types.h`（统一 `PLAT_FAST_FUNC`/`PLAT_COLD_FUNC`/`PLAT_MINSIZE_FUNC` 段属性）、`critical_section.h`、`math_fast.{h,c}`（内联零分支 `MathFast_ClampFast`/`MathFast_ClampSymFast`、定周期 `Atan2`/`SinCosQ15`/`Crc32`/`SatI16/U16`）、`byte_codec.h`（C11 小端 `memcpy` 快速路径零开销读写游标） | 任何上层业务、MCU 寄存器或产品配置依赖 |
 | **Layer 1** `platform/mcu/` | 芯片级 HAL 按职责对称三拆（`at32f456` 与 `stm32g431` 均分为 `mcu_<chip>_power.c` 功率/定时/ADC/SPI 热路径，含波峰对称居中采样窗、AT32F456 `ADC1+ADC2` 同源并行抢占 4x 过采样（`Ia/Ib` 零时刻差 + 三相窗 `3.33 µs` + 输出霍尔 4x 降噪）、STM32G431 `ADC2` 4x 14-bit 完整精度过采样与 `UDIS`/`ovfen` 原子预装载四舍五入三相 PWM 更新；`mcu_<chip>_can.c` CAN-FD 驱动；`mcu_<chip>_flash.c` Flash/复位/UID/邮箱冷路径） | 物理单位换算、控制算法与业务状态 |
 | **Layer 1** `platform/boards/` | 功率板物理硬顶（电流/电压/温度红线）、采样换算（含三下桥高占空比抛弃相踩轨排除 + 零取模 KCL 精确重构）、零偏采集与热保护映射（`yg_esc_v1`、`mini_g431_v1`） | 控制律、状态机、协议与 MCU 寄存器细节 |
 | **Layer 2** `platform/motors/` | 电机电磁本体（极对数、Rs/Ld/Lq、磁链、反电势常数、电感倒数预计算与自动整定电流环 PI） | 减速机/负载参数与功率板硬件细节 |
-| **Layer 2** `platform/sensors/` | 多传感原始适配与统一融合（SPI 绝对编原生全 21-bit `MT6835` 无漂移纯 32 位多圈追踪、ABZ+Z、120° 开关霍尔、线性霍尔、磁链观测器、双编多圈、XIP 三表插值、零分支统一的 20 kHz 模型辅助三阶 ESO / 二阶巴特沃斯 PLL 测速与扰动加速度观测器） | 功率输出、协议解包与 Flash 擦写 |
+| **Layer 2** `platform/sensors/` | 按硬件前端与纯数学观测器两拆（内部契约 `sensor_internal.h`）：`encoder_frontend.c`（SPI 绝对编 `MT6835` 全 21-bit + 16 B SRAM CRC-8 半字节表 / `TLE5012B` / ABZ+Z / 120° 霍尔 / 线性霍尔帧解析与 XIP 三表插值）；`sensor_fusion.c`（纯数学 32-bit 零漂多圈追踪、零 `memset` 快环、零分支统一 20 kHz 模型辅助三阶 ESO / 二阶巴特沃斯 PLL 测速与双编锁定监护） | 功率输出、协议解包与 Flash 擦写 |
 | **Layer 2** `platform/load/` | 广义传动（旋转 `rad/N·m` 或直线 `m/N`）、等效惯量/阻尼/库仑摩擦/重力前馈、统一双二阶 Notch/LPF（`biquad_filter`）与 4 kHz DOB 碰撞/堵转（`load_dob`） | 电流环与硬件采样 |
-| **Layer 2** `platform/kernel/` | 20/30 kHz 纯电流环 `drive_foc`（P/I 同源 0.25 拍在途电压 Smith 预测 + 离散凸极复矢量 PI + 比例缩放条件积分电压圆防饱和、超前对齐同步帧死区补偿、瞬时限幅 `Vbus` 纹波前馈解耦、混合 SVPWM → 平底 `DPWM_MIN` 与保相位过调制缩放、显式 `direct_dq_raw` 契约、两级无泄放母线泵升主动钳位与弱磁/MTPA）、独立无感磁链观测器与 I/F 启停 `flux_observer`（Ortega 观测器 + 整电周期白化归心 + 无感启停状态机）、4 kHz 通用运动控制 `motion_ctrl`（力矩/条件积分防饱和速度/OTG/MIT/直驱 HOLD 积分冻结及无扰状态同步接口 `MotionCtrl_SyncFromExternalEffort`）、独立 4 kHz 周期 MIT 控制器 `cyclic_mit_ctrl`（未启用周期流时 0 B 裁剪）、`safety_guard` 与 64 B 首因黑匣子 | 反向依赖 `axis_runtime.h`、MCU/板级分支、通信协议或 `CFG_ENABLE_LEGACY_*` |
+| **Layer 2** `platform/kernel/` | FOC 按主核与调制/包络两拆（内部契约 `foc_internal.h`）：`drive_foc.c`（全文件零 `#if` 纯电流环主核：预计算 `DriveFoc_Configure`、Clarke/Park、0.25 拍 Smith 预测复矢量 PI、1.5 拍+延迟超前旋转与单步 Newton-Raphson 零除法母线归一化）与 `foc_modulation.c`（混合 SVPWM/平底 `DPWM_MIN`/保相位过调制、超前同步帧死区补偿、比例缩放电压圆防饱和、IPM MTPA/弱磁、无泄放母线泵升钳位与标定双相发波）；运动控制按规划器与控制器两拆（内部契约 `motion_internal.h`）：`motion_otg.c`（纯数学三阶 S 曲线轨迹规划与缺流制动）与 `motion_ctrl.c`（广义出力上限、统一单点速度 PI、位置串级/直驱 HOLD/MIT 阻抗与逆传动滤波链）；独立无感磁链观测器与 I/F 启停 `flux_observer`；4 kHz 周期 MIT 控制器 `cyclic_mit_ctrl`（未启用 0 B 裁剪）；`safety_guard` 与 64 B 首因黑匣子 | 反向依赖 `axis_runtime.h`、MCU/板级分支、通信协议或 `CFG_ENABLE_LEGACY_*` |
 | **Layer 2** `platform/commissioning/` | 离线整定引擎按职责六拆并采用互斥任务 `union` 隔离状态：`commissioning_runner.c`（统一 4 寄存器 `CommissioningFastInput` 调度与共用原语）、`ident_plant.c`（`ID_RL`/`ID_FLUX_PP`/无偏工具变量回归 `ID_LOAD`）、`calib_rotor.c`（电零位与无感转子 LUT）、`calib_dual_output.c`（双编输出 LUT，单编产品 0 B 裁剪）、`calib_cogging.c`（512 点齿槽 LUT）、`calib_hw_check.c`（首板自检） | 直接操作 PWM/Flash 寄存器、跨任务借用临时字段或反向依赖 `axis_runtime.h` |
-| **Layer 3** `platform/runtime/` | `axis_runtime`（20 kHz/4 kHz 热路径：五态机推进与三域单写者双缓冲）、`axis_service`（`-Oz` 冷服务域：初始化、参数/预设装载、标定后处理与 Flash 提交）、`param_store` + `params.def`（单一数据源 71 项参数与 Flash A/B 分仓）、`diag_scope`（DWT 周期诊断、片上录波与自动故障黑匣子）、`cyclic_stream`（4 kHz 周期同步点队列与 15 ms 缺流保护） | 具体协议帧格式、产品预设数值与 `CFG_ENABLE_LEGACY_*` 宏 |
-| **Layer 4** `platform/protocol/` | 仅经 `DriveService` 门面交互的可插拔总线协议：`proto_yg_ext`（CAN-FD 核心帧路由与 v5 原生服务）、`proto_yg_cyclic`（Type 200~204 4 kHz 周期同步流编解码）、`proto_yg_v2`、`proto_mit_can` | 直接包含 `mcu_hal.h`、`board_spec.h`、`drive_foc.h` 或 `axis_runtime.h` |
+| **Layer 3** `platform/runtime/` | 三域物理隔离：`axis_fast_isr.c`（纯 20 kHz 硬实时 ISR，零 `#if`、`pwm_hw_enabled` 缓存、只读命令快照与零拷贝齿槽前馈）、`axis_runtime.c`（4 kHz 控制外环与唯一五态机，`-Oz` 驻留 Flash 零占 `ER_FAST`/`ER_CCM`）、`axis_service.c`（前台冷服务域：初始化、参数/预设装载、标定后处理与 Flash 提交）；`param_store` + `params.def`（单一数据源 71 项参数与 Flash A/B 分仓）；`diag_scope`（DWT 周期诊断、片上录波与自动故障黑匣子）；`cyclic_stream`（4 kHz 周期同步点队列与 15 ms 缺流保护） | 具体协议帧格式、产品预设数值与 `CFG_ENABLE_LEGACY_*` 宏 |
+| **Layer 4** `platform/protocol/` | 仅经 `DriveService` 门面交互的可插拔总线协议：`proto_yg_ext.c`（CAN-FD 非阻塞 TX 队列、线协议映射与总路由）、`proto_yg_v5_handlers.c`（v5 原生 5D 信息/运动/参数/诊断/示波器/标定单层路由处理器）、`proto_yg_cyclic.c`（Type 200~204 4 kHz 周期同步流编解码）、`proto_yg_v2.c`、`proto_mit_can.c` | 直接包含 `mcu_hal.h`、`board_spec.h`、`drive_foc.h` 或 `axis_runtime.h` |
 | **Compat** `compat/yg_legacy/` | 历史产品兼容隔离区：`legacy_schema14_layout.h`（现役 4,372 B 偏移单一真相源）、`legacy_schema14_xip.{h,c}`（只读 XIP 标定/种子/坐标 CRC32 导入）、`proto_yg_legacy.{h,c}`（5 号机现役 Route A 运动租约/20B 控制/45B 反馈）与 `proto_yg_legacy_param_job.c`（参数目录 v1 `120~125` 与标定票据 `160~162`）；未勾选产品经头文件空桩实现 0 B 编译裁剪 | 反向污染 `platform/kernel/`、`platform/commissioning/` 或强行写入老设备 Page A |
 | **Layer 4** `products/` | 公共 `DriveService_BindAxes` 装配器（`products/common/`）、声明式清单与资源预算 `product.yaml`、产品级关节/电机预设、链接脚本 `.sct`、Keil AC6 工程与板级 `main` 装配 | 重复实现平台算法、`svc_*` 胶水或参数校验 |
 
@@ -61,20 +61,22 @@ flowchart TD
   1. **快环 `FAST_ISR`（20 kHz，`ADC1_2_IRQHandler`，优先级 0）**：波峰对称居中同步采集 14-bit 相电流/母线/编码器 → 三下桥高占空比抛弃相排除与 KCL 重构 → 关波静止态运放零偏温漂慢追踪 → 观测器与 `SensorFusion` → `Safety_EvalFast` → 齿槽前馈叠加与 `DriveFoc_StepFast`（离散复矢量 PI + 饱和跨轴防积分饱和、瞬时限幅 `Vbus` 前馈、超前同步帧死区补偿、混合 SVPWM→平底 `DPWM_MIN` 保相位过调制、无泄放两级母线泵升钳位）或 `Commissioning_StepFast` → 先写占空比再开桥臂的原子预装载 PWM 输出，并异步预触发下一拍 SPI+DMA；全程 O(1) 零除法，热路径函数驻留零等待高速 SRAM。
   2. **外环 `CTRL_ISR`（4 kHz，`PendSV_Handler`，优先级 2）**：原子切换五维参数快照、推进唯一五态主状态机（`OFF / RUN / CALIBRATE / FAULT / BOOTLOAD`）、执行 `CyclicStream` 4 kHz 同步点队列插值/缺流保护与广义负载空间速度/OTG/MIT 控制律、双 Notch 陷波与 DOB 扰动/碰撞/堵转判定，发布只读 `AxisTelemetry` 快照并推进默认武装的 `SCOPE_TRIG_ON_FAULT` 故障前触发黑匣子。
   3. **前台 `SERVICE`（主循环，CAN/SysTick 优先级 3）**：运行 `Axis_ServicePoll`（关波后标定拟合与 Flash Page A/B 落盘、OTA 邮箱交接）、`Protocol_Poll`（含软件 TX 队列防 AT32 单 PTB 丢包）与 CAN Bus-Off 恢复。
-- **双芯片公共构建引擎**：[armclang_build.py](../../tools/armclang_build.py) 统一封装 Keil AC6 编译、链接、`.map/.htm` 解析与官方 Loader OTA 离线打包校验，[build_at32f456.py](../../tools/build_at32f456.py) 与 [build_stm32g431.py](../../tools/build_stm32g431.py) 仅为 ~90 行声明式目标配置。7 个热路径文件（仅含 `mcu_*_power`、`board_*`、`math_fast`、`sensor_fusion`、`drive_foc`、`motion_ctrl`、`axis_runtime`）按 `-O2/-Os -flto` 编译并放进 `ER_FAST`/`ER_CCM`，其余冷服务、CAN/Flash 驱动、标定与兼容模块严格 `-Oz` 非 LTO 编译以压缩 ROM 并保持静态最大栈深精确可审计。
+- **双芯片公共构建引擎**：[armclang_build.py](../../tools/armclang_build.py) 统一封装 Keil AC6 编译、链接、`.map/.htm` 解析与官方 Loader OTA 离线打包校验，[build_at32f456.py](../../tools/build_at32f456.py) 与 [build_stm32g431.py](../../tools/build_stm32g431.py) 仅为声明式目标配置。仅 20 kHz 热路径相关模块（`mcu_*_power`、`board_*`、`math_fast`、`encoder_frontend`、`sensor_fusion`、`drive_foc`、`foc_modulation`、`safety_guard`、`axis_fast_isr` 及带 `-Oz` 函数属性的 `axis_runtime`）按 `-O2/-Os -flto` 链接，且仅 `PLAT_FAST_FUNC` 函数进入 `ER_FAST`/`ER_CCM`；4 kHz 外环与冷服务、CAN/Flash 驱动、标定、协议与兼容模块驻留 Flash 压缩 ROM 并保持静态最大栈深精确可审计。
 - **AT32F456 `yg_robot_v1_at32` 实测预算（`v2.0.2 / 0x00020002`，预算声明于 [product.yaml](../../products/yg_robot_v1_at32/product.yaml)）**：
-  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，槽位 96 KiB，软门禁 `<= 76,000 B`）：实测 **`74,896 B / 75,040 B`**；
-  - 高速 SRAM `ER_FAST`（含 `Axis_FastTick20kHz`、`Axis_ControlTickOuter`、`CyclicStream_StepOuter/TryStepRun`、`CyclicMitCtrl_Step`）：实测 **`12,104 B <= 12,288 B`**；
-  - 总 SRAM：**`27,400 B <= 32,768 B`**；静态最大栈深：**`1,648 B <= 2,048 B`**；零软浮点膨胀符号；
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，槽位 96 KiB，软门禁 `<= 76,000 B`）：实测 **`74,856 B / 75,000 B`**（空余 `1,000 B`）；
+  - 高速 SRAM `ER_FAST`（仅保留 20 kHz 硬实时快环，`Axis_ControlTickOuter` 与 4 kHz 周期流已迁回 Flash）：实测 **`8,212 B <= 12,288 B`**（空余 **`4,076 B`**，较迁出前释放 `3.9 KiB`）；
+  - 总 SRAM：**`23,544 B <= 32,768 B`**（较迁出前省 `3.86 KiB`）；静态最大栈深：**`1,624 B <= 2,048 B`**；`HotAudit` 通过（零 `BL MathFast_Clamp` / 零 Flash `memclr/memcpy` / 零软浮点）；
+  - 实机 180 MHz DWT（5 号机 Yaw 40:1 真实头载）：20 kHz 快环均值 **`16.95~17.12 µs`**（较重构前 `19.86~20.14 µs` 提速 **`-14.7%~-15.0%`**，每拍省 `543` 周期），峰值 **`22.68 µs (45.4%)`**，4 kHz 外环 `22.49 µs / 0 overrun`；
   - 6 关节产品预设位于 [joint_presets.c](../../products/yg_robot_v1_at32/joint_presets.c)：`0x03/0x04` 左右轮（HT8115-4 直驱）、`0x05` Roll（HT8115-4 直驱，90 Hz 巴特沃斯 PLL + 直驱 HOLD 积分冻结）、`0x06/0x07` Pitch/Yaw（YQ-5708 40:1 双编，600 Hz PLL）、`0x08` Lift（YQ-5708 40:1 ±30° 行程软限位）。
 - **STM32G431 `vector_mini_g431` 实测预算（`v2.0.2 / 0x00020002`，纯 CMSIS 寄存器驱动，预算声明于 [product.yaml](../../products/vector_mini_g431/product.yaml)）**：
   - 时钟 170 MHz（8 MHz HSE），`TIM1` 默认 20 kHz（板级支持配置至 30 kHz）中心对齐互补 PWM，`ADC2` 4x 硬件 14-bit 无右移过采样（`0..16380`）且 `TIM1->CCR4` 严格波峰对称居中触发，`SPI2` 支持 TLE5012B 15-bit 3 线半双工与通用 4 线磁编（含 `MT6835` 全 21-bit）DMA1/DMAMUX1 零阻塞异步重叠，`FDCAN1` 支持 `500K/2M` 与 `1M/5M`；
-  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，邮箱 `0x20007FE0`，软门禁 `<= 48,000 B`）：实测 **`47,688 B / 47,800 B`**；
-  - 零等待 `ER_CCM`（严格止于 `0x100027E0`，绝不触碰 `0x20007FE0` 邮箱）：实测 **`7,168 B <= 10,208 B`**；
-  - 总 SRAM：**`13,800 B <= 22,528 B`**；静态最大栈深：**`1,472 B <= 2,048 B`**；零软浮点膨胀符号；
-  - 硬件触发与持久化契约：`TIM1->CR2.MMS = 111`（`OC4REF -> TIM1_TRGO`）不依赖 `BDTR.MOE` 在关波与运行态稳定触发 `ADC2`（`JQDIS = 1`），`Mcu_FlashErasePage` 按 `Page A = 6 KiB` 三页完整擦除并刷新 `FLASH_ACR_DCRST`。注：20 kHz 默认载波下 `Axis_FastTick20kHz`（`17.77 µs`）在 `25 µs` 波谷前完成写入，实测真实传输延迟仅 `0.38` 拍（`19 µs`）且 `5.36 µs` 4x ADC 采样窗在 `89%` 占空比内零踩轨；若选配 30 kHz 载波，受 `16.67 µs` 半周期与 `5.36 µs` 4x 采样窗限制，线性低调制区实测 `-3 dB` 达 `3.4~3.8 kHz`（`tr = 66~87 µs`、`overrun = 0`），高调制 `duty >= 0.84` 需搭配 2x 过采样或更快采样窗避免踩轨。
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，邮箱 `0x20007FE0`，软门禁 `<= 48,000 B`）：实测 **`47,708 B / 47,824 B`**；
+  - 零等待 `ER_CCM`（严格止于 `0x100027E0`，绝不触碰 `0x20007FE0` 邮箱）：实测 **`7,188 B <= 10,208 B`**（空余 `3,020 B`）；
+  - 总 SRAM：**`13,832 B <= 22,528 B`**；静态最大栈深：**`1,456 B <= 2,048 B`**；`HotAudit` 通过；
+  - 实机 170 MHz DWT（HT8115-4 + TLE5012B）：20 kHz 满载 6 rad/s + 齿槽前馈快环 **`16.07 µs`**（较重构前 `18.26 µs` 提速 **`-12.0%`**，2 A @ 2400 Hz 阶跃 **`15.71 µs`**）；
+  - 硬件触发与持久化契约：`TIM1->CR2.MMS = 111`（`OC4REF -> TIM1_TRGO`）不依赖 `BDTR.MOE` 在关波与运行态稳定触发 `ADC2`（`JQDIS = 1`），`Mcu_FlashErasePage` 按 `Page A = 6 KiB` 三页完整擦除并刷新 `FLASH_ACR_DCRST`。注：20 kHz 默认载波下 `Axis_FastTick20kHz`（`16.07 µs`）在 `25 µs` 波谷前完成写入，实测真实传输延迟仅 `0.38` 拍（`19 µs`）且 `5.36 µs` 4x ADC 采样窗在 `89%` 占空比内零踩轨；若选配 30 kHz 载波，受 `16.67 µs` 半周期与 `5.36 µs` 4x 采样窗限制，线性低调制区实测 `-3 dB` 达 `3.4~3.8 kHz`（`tr = 66~87 µs`、`overrun = 0`），高调制 `duty >= 0.84` 需搭配 2x 过采样或更快采样窗避免踩轨。
   - 产品预设见 [motor_presets.c](../../products/vector_mini_g431/motor_presets.c)，板级模拟链路（`6 mΩ × 10x`，14-bit `0..16380`，Vbus `10k/1k`，相电流 12 A 硬红线）见 [board_mini_g431_v1.c](../../platform/boards/mini_g431_v1/board_mini_g431_v1.c)。
-- **声明式零字节最小裁剪验证（`minimal_foc_prune`）**：关闭高阶特性与标定后仅链接 13 个 `.o`，ARMClang `-Oz` 实测 **`23,825 B < 26,000 B`**。
+- **声明式零字节最小裁剪验证（`minimal_foc_prune`）**：关闭高阶特性与标定后仅链接 17 个 `.o`，ARMClang `-Oz` 实测 **`24,353 B < 26,000 B`**。
 
 ## 参数分仓、四级覆盖链与 Flash 布局
 
@@ -114,14 +116,15 @@ AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套
 | `8` | `FACTORY_HW_CHECK` | `calib_hw_check.c` | 首板安全自检（100 ms 关波 Vbus/ADC 零偏噪声/编码器有效率与静止抖动 + 0°/120°/240° 三相微脉冲极性与 KCL 平衡），不写 Flash |
 | `9` | `CALIB_COGGING` | `calib_cogging.c` | `0.25 rev/s` 正反各 2 圈闭环扫圈双向均值抵消摩擦，生成 512 点零均值齿槽前馈表（`int16_t mA`），写入 `Page A` |
 
-20 kHz 齿槽前馈补偿在 [axis_runtime.c](../../platform/runtime/axis_runtime.c) 与 [sensor_fusion.c](../../platform/sensors/sensor_fusion.c) 中执行：
-- 仅在有感转子在线且 `cogging_comp_gain > 0` 时，按预计算的带宽自适应相位超前（`tau_lead = 1.5 * dt_fast + 1 / (2*pi*bw)`，零 ISR 除法）插值查询 `Page A` XIP 512 点表并随高速线性渐退，直接叠加到 `iq_ref`；
+20 kHz 齿槽前馈补偿在 [axis_fast_isr.c](../../platform/runtime/axis_fast_isr.c) 与 [encoder_frontend.c](../../platform/sensors/encoder_frontend.c) 中执行：
+- 仅在有感转子在线且 `cogging_comp_gain > 0` 时，按预计算的带宽自适应相位超前（`tau_lead = 1.5 * dt_fast + 1 / (2*pi*bw)`，零 ISR 除法）插值查询 `Page A` XIP 512 点表并随高速线性渐退，直接经 `iq_ff_a` 零拷贝直传 `DriveFoc_StepFast`；
 - 外环 DOB 在计算扰动估计前显式剥离 `iq_cog_ff_a`，防止齿槽补偿电流被误判为外部碰撞。
 
 ## 5D 在线 CAN-FD 协议与双模兼容
 
-协议层按职责拆分为三块，均复用现役 29-bit 扩展 CAN ID、`0xA55A` 帧头与 CRC8/CRC16 编解码，与现役 Bootloader 及官方 `UpgradeClient` 完全兼容：
-- **v5 原生核心路由**：[proto_yg_ext.c](../../platform/protocol/proto_yg_ext.c)
+协议层按职责拆分为四块，均复用现役 29-bit 扩展 CAN ID、`0xA55A` 帧头与 CRC8/CRC16 编解码，与现役 Bootloader 及官方 `UpgradeClient` 完全兼容：
+- **核心传输队列与总路由**：[proto_yg_ext.c](../../platform/protocol/proto_yg_ext.c)
+- **v5 原生 5D 业务消息处理器**：[proto_yg_v5_handlers.c](../../platform/protocol/proto_yg_v5_handlers.c)
 - **4 kHz 周期位置 / MIT 同步流（Type 200~204）**：[proto_yg_cyclic.c](../../platform/protocol/proto_yg_cyclic.c)
 - **5 号机现役 Route A 兼容（Type 101~162）**：[proto_yg_legacy.c](../../compat/yg_legacy/proto_yg_legacy.c)（运动租约/20B 控制/45B 反馈）与 [proto_yg_legacy_param_job.c](../../compat/yg_legacy/proto_yg_legacy_param_job.c)（参数目录 v1 与标定票据，未启用产品 0 B 编译）
 

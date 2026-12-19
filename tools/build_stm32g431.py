@@ -66,10 +66,13 @@ STM32G431_CONFIG = ArmTargetConfig(
     common_defs=("-DSTM32G431xx", "-DHSE_VALUE=8000000UL"),
     hot_stems=frozenset(
         {
+            "axis_fast_isr",
             "axis_runtime",
             "drive_foc",
+            "foc_modulation",
             "math_fast",
             "safety_guard",
+            "encoder_frontend",
             "sensor_fusion",
             "board_mini_g431_v1",
             "mcu_stm32g431_power",

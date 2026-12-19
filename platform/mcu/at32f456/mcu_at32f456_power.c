@@ -426,14 +426,14 @@ uint32_t Mcu_CyclesPerUs(void)
     return AT32_CORE_HZ / 1000000U;
 }
 
-PLAT_FAST_FUNC uint32_t Mcu_CriticalEnter(void)
+uint32_t Mcu_CriticalEnter(void)
 {
     uint32_t mask = __get_PRIMASK();
     __disable_irq();
     return mask;
 }
 
-PLAT_FAST_FUNC void Mcu_CriticalExit(uint32_t saved_mask)
+void Mcu_CriticalExit(uint32_t saved_mask)
 {
     __set_PRIMASK(saved_mask);
 }

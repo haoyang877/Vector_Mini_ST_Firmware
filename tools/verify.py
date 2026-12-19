@@ -321,6 +321,12 @@ def _check_keil_uvprojx_sync() -> int:
                     f"{uv_rel} [{tname}] hot-path Optim mismatch: "
                     f"got={uv_hot_opt} exp={exp_hot_map}"
                 )
+            uv_lto = tgt.findtext(".//TargetOption/TargetArmAds/Cads/v6Lto", "")
+            exp_lto = "1" if cfg.lto_cold_modules else "0"
+            if uv_lto != exp_lto:
+                errors.append(
+                    f"{uv_rel} [{tname}] target v6Lto mismatch: got={uv_lto} exp={exp_lto}"
+                )
     if errors:
         raise AssertionError("Keil .uvprojx out of sync:\n  " + "\n  ".join(errors))
     return checked_targets
@@ -357,7 +363,7 @@ def _check_core_main_flows_no_ifdef() -> int:
         ("platform/kernel/motion_ctrl.c", "MotionCtrl_StepOuter"),
         ("platform/kernel/motion_ctrl.c", "MotionCtrl_StepCyclicCascade"),
         ("platform/sensors/sensor_fusion.c", "SensorFusion_StepFast"),
-        ("platform/runtime/axis_runtime.c", "Axis_FastTick20kHz"),
+        ("platform/runtime/axis_fast_isr.c", "Axis_FastTick20kHz"),
         ("platform/runtime/axis_runtime.c", "Axis_ControlTickOuter"),
         ("platform/runtime/axis_service.c", "Axis_Init"),
         ("platform/runtime/axis_service.c", "Axis_ServicePoll"),
@@ -430,12 +436,15 @@ def gate_architecture_boundaries() -> None:
         "platform/mcu/mcu_hal.h",
         "platform/boards/board_spec.h",
         "platform/sensors/sensor_port.h",
+        "platform/sensors/sensor_internal.h",
         "platform/motors/motor_model.h",
         "platform/load/load_model.h",
         "platform/kernel/safety_guard.h",
         "platform/kernel/drive_foc.h",
+        "platform/kernel/foc_internal.h",
         "platform/kernel/flux_observer.h",
         "platform/kernel/motion_ctrl.h",
+        "platform/kernel/motion_internal.h",
         "platform/kernel/cyclic_mit_ctrl.h",
         "platform/runtime/param_store.h",
         "platform/runtime/diag_scope.h",
@@ -443,7 +452,9 @@ def gate_architecture_boundaries() -> None:
         "platform/commissioning/commissioning_port.h",
         "platform/commissioning/commissioning_internal.h",
         "platform/runtime/axis_runtime.h",
+        "platform/runtime/axis_runtime_internal.h",
         "platform/protocol/protocol_port.h",
+        "platform/protocol/proto_yg_ext_internal.h",
         "platform/protocol/proto_yg_cyclic.h",
         "compat/yg_legacy/legacy_schema14_layout.h",
         "compat/yg_legacy/legacy_schema14_xip.h",
@@ -734,6 +745,50 @@ def gate_armclang_cortex_m4() -> None:
 
 
 BANNED_MAP_SYMBOLS = ("__aeabi_dadd", "__aeabi_dmul", "__aeabi_ddiv", "llround", "lroundf")
+HOT_FAST_FUNCTIONS = ("Axis_FastTick20kHz", "SensorFusion_StepFast", "DriveFoc_StepFast")
+BANNED_HOT_CALL_RE = re.compile(
+    r"\b(?:MathFast_Clamp\b|__aeabi_memclr|__aeabi_memcpy|\bmemset\b|\bmemcpy\b|__aeabi_[fd])"
+)
+
+
+def _check_hot_path_disassembly(axf_rel: str, map_rel: str, label: str) -> str:
+    """反汇编校验 20 kHz 快环核心函数：禁止外调 MathFast_Clamp、禁止 Flash memclr/memcpy 与软浮点调用。"""
+    axf_path = ROOT / axf_rel
+    map_path = ROOT / map_rel
+    if not axf_path.is_file() or not map_path.is_file():
+        return ""
+    map_text = map_path.read_text(encoding="utf-8", errors="ignore")
+    ranges: list[tuple[str, int, int]] = []
+    for fn in HOT_FAST_FUNCTIONS:
+        m = re.search(
+            rf"^\s*{re.escape(fn)}\s+0x([0-9a-fA-F]+)\s+Thumb Code\s+(\d+)", map_text, re.M
+        )
+        if m:
+            start = int(m.group(1), 16) & ~1
+            size = int(m.group(2))
+            ranges.append((fn, start, start + size))
+    if len(ranges) != len(HOT_FAST_FUNCTIONS):
+        found = [r[0] for r in ranges]
+        raise AssertionError(f"{label} missing hot symbols in map: found={found}")
+
+    dis = run([str(FROMELF), "-c", str(axf_path)])
+    insn_re = re.compile(r"^\s+0x([0-9a-fA-F]+):\s+[0-9a-fA-F]+\s+\S+\s+(.*)$")
+    violations: list[str] = []
+    for line in dis.splitlines():
+        m = insn_re.match(line)
+        if not m:
+            continue
+        addr = int(m.group(1), 16)
+        op = m.group(2).strip()
+        if not re.match(r"BL\b|BL\.W\b|BLX\b", op):
+            continue
+        for fn, lo, hi in ranges:
+            if lo <= addr < hi and BANNED_HOT_CALL_RE.search(op):
+                violations.append(f"{label}::{fn} @0x{addr:08x}: {op}")
+    if violations:
+        raise AssertionError("Forbidden calls in 20kHz hot path:\n  " + "\n  ".join(violations))
+    sizes = " ".join(f"{fn.split('_')[0]}={hi - lo}B" for fn, lo, hi in ranges)
+    return sizes
 
 
 def _check_map_no_bloat_symbols(map_rel: str, label: str) -> None:
@@ -801,12 +856,18 @@ def gate_at32f456_full_link() -> dict | None:
     for name, m in report["targets"].items():
         _check_target_budgets(f"AT32 {name}", m, "er_fast_bytes", budgets)
         _check_map_no_bloat_symbols(m["map"], f"AT32 {name}")
+        hot_info = ""
+        if name == "loader_app":
+            hot_sizes = _check_hot_path_disassembly(m["axf"], m["map"], f"AT32 {name}")
+            rom_free = budgets["rom_max_bytes"] - m["bin_bytes"]
+            fast_free = budgets["fast_ram_max_bytes"] - m["er_fast_bytes"]
+            hot_info = f" | HotAudit PASS ({hot_sizes}, free ROM={rom_free}B FAST={fast_free}B)"
         print(
             f"  [AT32F456  {name:10s}] .bin={m['bin_bytes']:5d} B | "
             f"ER_FAST={m['er_fast_bytes']:4d} B | "
             f"SRAM={m['total_sram_used_bytes']:5d} B | "
             f"MaxStack={m.get('max_stack_bytes', -1):4d} B | "
-            f"SHA256={m['bin_sha256'][:12]}"
+            f"SHA256={m['bin_sha256'][:12]}{hot_info}"
         )
     ota = report["ota_package_verify"]
     print(
@@ -837,12 +898,18 @@ def gate_stm32g431_full_link() -> dict | None:
     for name, m in report["targets"].items():
         _check_target_budgets(f"G431 {name}", m, "er_ccm_bytes", budgets)
         _check_map_no_bloat_symbols(m["map"], f"G431 {name}")
+        hot_info = ""
+        if name == "loader_app":
+            hot_sizes = _check_hot_path_disassembly(m["axf"], m["map"], f"G431 {name}")
+            rom_free = budgets["rom_max_bytes"] - m["bin_bytes"]
+            ccm_free = budgets["fast_ram_max_bytes"] - m["er_ccm_bytes"]
+            hot_info = f" | HotAudit PASS ({hot_sizes}, free ROM={rom_free}B CCM={ccm_free}B)"
         print(
             f"  [STM32G431 {name:10s}] .bin={m['bin_bytes']:5d} B | "
             f"ER_CCM={m['er_ccm_bytes']:4d} B | "
             f"SRAM={m['total_sram_used_bytes']:5d} B | "
             f"MaxStack={m.get('max_stack_bytes', -1):4d} B | "
-            f"SHA256={m['bin_sha256'][:12]}"
+            f"SHA256={m['bin_sha256'][:12]}{hot_info}"
         )
     ota = report["ota_package_verify"]
     print(

@@ -3,9 +3,28 @@
 
 #include "platform_types.h"
 
+#include <math.h>
+
 static inline float MathFast_ClampFast(float value, float lower, float upper)
 {
-    return (value < lower) ? lower : ((value > upper) ? upper : value);
+    if (value < lower)
+    {
+        value = lower;
+    }
+    if (value > upper)
+    {
+        value = upper;
+    }
+    return value;
+}
+
+static inline float MathFast_ClampSymFast(float value, float abs_limit)
+{
+    if (fabsf(value) > abs_limit)
+    {
+        value = (value < 0.0f) ? -abs_limit : abs_limit;
+    }
+    return value;
 }
 
 float MathFast_Clamp(float value, float lower, float upper);

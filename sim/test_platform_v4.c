@@ -1347,7 +1347,7 @@ static void test_12_foc_voltage_circle_anti_windup_recovery(void)
     FocStepOutput out;
     for (unsigned k = 0U; k < 40U; ++k)
     {
-        DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, -3750.0f, 0.0f, 5e-5f, &out);
+        DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, -3750.0f, 0.0f, 0.0f, 5e-5f, &out);
     }
     /* 2 ms (40 拍) 内积分器必须彻底脱离负饱和锁死，输出正向制动电压 */
     assert(foc.iq_integral_v > 5.0f);
@@ -1560,8 +1560,8 @@ static void test_15_fast_atan2_lead_and_deadtime_comp(void)
     BoardElectricalSample elec = {0.0f, 0.0f, 0.0f, 24.0f, 0.0f, true};
     FocStepOutput out_slow;
     FocStepOutput out_fast;
-    DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, 0.0f, 0.0f, 5e-5f, &out_slow);
-    DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, 2000.0f, 5e-6f, 5e-5f, &out_fast);
+    DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, 0.0f, 0.0f, 0.0f, 5e-5f, &out_slow);
+    DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, 2000.0f, 5e-6f, 0.0f, 5e-5f, &out_fast);
     /* 高速 2000 rad/s 下，1.5*50us + 5us = 80us -> +0.16 rad 超前，使 v_beta > 0，故 duty_b > duty_c */
     assert(fabsf(out_slow.duty[1] - out_slow.duty[2]) < 1e-4f);
     assert((out_fast.duty[1] - out_fast.duty[2]) > 0.03f);
@@ -1874,7 +1874,7 @@ static void test_18_bus_pumping_idle_offset_and_fault_blackbox(void)
             .valid = true,
         };
         FocStepOutput out;
-        DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, we, 0.0f, dt, &out);
+        DriveFoc_StepFast(&foc, &cfg, board, &cmd, &elec, 0U, we, 0.0f, 0.0f, dt, &out);
         /* dq 一阶 RL 电磁响应 + 二极管隔离直流母线电容能量守恒 */
         float did = (out.vd_v - cfg.electrical.rs_ohm * id_a + we * cfg.electrical.lq_h * iq_a) /
                     cfg.electrical.ld_h;
@@ -2162,7 +2162,7 @@ static void test_20_foc_core_upgrades_and_3shunt_kcl(void)
     /* 低调制保持对称中点 SVPWM: d_min + d_max == 1.0 */
     fcmd.d_ref = 5.0f;
     fcmd.q_ref = 2.0f;
-    DriveFoc_StepFast(&foc, &cfg, board, &fcmd, &e24, 0U, 0.0f, 0.0f, 5e-5f, &fout);
+    DriveFoc_StepFast(&foc, &cfg, board, &fcmd, &e24, 0U, 0.0f, 0.0f, 0.0f, 5e-5f, &fout);
     float d_lo_min = fminf(fout.duty[0], fminf(fout.duty[1], fout.duty[2]));
     float d_lo_max = fmaxf(fout.duty[0], fmaxf(fout.duty[1], fout.duty[2]));
     assert(fabsf((d_lo_min + d_lo_max) - 1.0f) < 1e-4f);
@@ -2170,7 +2170,7 @@ static void test_20_foc_core_upgrades_and_3shunt_kcl(void)
     /* 高调制切入平底钳位 DPWM_MIN: 最低相锁死 min_duty，最高相显著低于对称 SVPWM */
     fcmd.d_ref = 12.2f;
     fcmd.q_ref = 3.6f;
-    DriveFoc_StepFast(&foc, &cfg, board, &fcmd, &e24, 0U, 0.0f, 0.0f, 5e-5f, &fout);
+    DriveFoc_StepFast(&foc, &cfg, board, &fcmd, &e24, 0U, 0.0f, 0.0f, 0.0f, 5e-5f, &fout);
     float d_hi_min = fminf(fout.duty[0], fminf(fout.duty[1], fout.duty[2]));
     float d_hi_max = fmaxf(fout.duty[0], fmaxf(fout.duty[1], fout.duty[2]));
     assert(fabsf(d_hi_min - board->min_duty) < 1e-4f);
@@ -2180,7 +2180,7 @@ static void test_20_foc_core_upgrades_and_3shunt_kcl(void)
     float cmd_ang = atan2f(6.2f, 12.8f);
     fcmd.d_ref = 12.8f;
     fcmd.q_ref = 6.2f;
-    DriveFoc_StepFast(&foc, &cfg, board, &fcmd, &e24, 0U, 0.0f, 0.0f, 5e-5f, &fout);
+    DriveFoc_StepFast(&foc, &cfg, board, &fcmd, &e24, 0U, 0.0f, 0.0f, 0.0f, 5e-5f, &fout);
     float out_va = (2.0f * fout.duty[0] - fout.duty[1] - fout.duty[2]) * (1.0f / 3.0f);
     float out_vb = (fout.duty[1] - fout.duty[2]) * 0.5773502692f;
     float ang_err = fabsf(MathFast_WrapPi(atan2f(out_vb, out_va) - cmd_ang));

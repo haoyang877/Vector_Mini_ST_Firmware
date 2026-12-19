@@ -88,6 +88,7 @@ typedef struct AxisRuntime
     float last_iq_ref_a;
     bool output_seen;
     bool host_pos_unlimited;
+    bool pwm_hw_enabled; /* 快环硬件发波使能态缓存：避免 RUN 态每拍重复 APB RMW TMR1 寄存器 */
     uint8_t last_comm_result;
     uint8_t last_comm_committed;
     bool bootload_requested;

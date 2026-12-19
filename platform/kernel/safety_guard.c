@@ -217,13 +217,13 @@ SAFETY_COLD void Safety_LatchAndFreeze(SafetyGuard *guard,
     guard->latched_faults |= fault_bits;
     if (is_first_fault && candidate != NULL)
     {
-        FaultFreezeFrame frame = *candidate;
-        frame.magic_version = FREEZE_FRAME_MAGIC_V1;
-        frame.fault_mask = guard->latched_faults;
-        frame.first_fault_bit = lowest_set_bit(fault_bits);
-        frame.crc32 = 0U;
-        frame.crc32 = MathFast_Crc32(&frame, offsetof(FaultFreezeFrame, crc32));
-        guard->freeze_frame = frame;
+        FaultFreezeFrame *frame = &guard->freeze_frame;
+        *frame = *candidate;
+        frame->magic_version = FREEZE_FRAME_MAGIC_V1;
+        frame->fault_mask = guard->latched_faults;
+        frame->first_fault_bit = lowest_set_bit(fault_bits);
+        frame->crc32 = 0U;
+        frame->crc32 = MathFast_Crc32(frame, offsetof(FaultFreezeFrame, crc32));
         guard->freeze_valid = true;
     }
     Mcu_CriticalExit(mask);

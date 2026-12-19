@@ -7,7 +7,7 @@
 #define MATH_NOINLINE PLAT_NOINLINE
 #define MATH_COLD PLAT_COLD_FUNC
 
-PLAT_FAST_NOINLINE float MathFast_Clamp(float value, float lower, float upper)
+MATH_COLD float MathFast_Clamp(float value, float lower, float upper)
 {
     return MathFast_ClampFast(value, lower, upper);
 }

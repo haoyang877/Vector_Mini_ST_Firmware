@@ -15,21 +15,20 @@
 
 void Axis_SyncSafetyAndFilters(AxisRuntime *axis)
 {
-    SafetyLimits lim;
-    lim.max_phase_current_a =
+    SafetyLimits *lim = &axis->safety.limits;
+    lim->max_phase_current_a =
         fminf(axis->active_cfg.thermal.peak_current_a, axis->board->abs_max_phase_current_a);
-    lim.max_bus_current_a = axis->board->abs_max_bus_current_a;
-    lim.max_bus_voltage_v = axis->board->abs_max_bus_voltage_v;
-    lim.min_bus_voltage_v = axis->board->abs_min_bus_voltage_v;
-    lim.mosfet_warn_c = axis->board->abs_max_mosfet_temp_c - 15.0f;
-    lim.mosfet_fault_c = axis->board->abs_max_mosfet_temp_c;
-    lim.motor_warn_c = axis->active_cfg.thermal.motor_temp_warn_c;
-    lim.motor_fault_c = axis->active_cfg.thermal.motor_temp_fault_c;
-    lim.rated_current_a = axis->active_cfg.thermal.rated_current_a;
-    lim.thermal_tau_s = axis->active_cfg.thermal.thermal_tau_s;
-    lim.comm_timeout_ms = axis->param_store.ram.comm_timeout_ms;
-    lim.comm_timeout_action = (CommTimeoutAction)axis->param_store.ram.comm_timeout_action;
-    axis->safety.limits = lim;
+    lim->max_bus_current_a = axis->board->abs_max_bus_current_a;
+    lim->max_bus_voltage_v = axis->board->abs_max_bus_voltage_v;
+    lim->min_bus_voltage_v = axis->board->abs_min_bus_voltage_v;
+    lim->mosfet_warn_c = axis->board->abs_max_mosfet_temp_c - 15.0f;
+    lim->mosfet_fault_c = axis->board->abs_max_mosfet_temp_c;
+    lim->motor_warn_c = axis->active_cfg.thermal.motor_temp_warn_c;
+    lim->motor_fault_c = axis->active_cfg.thermal.motor_temp_fault_c;
+    lim->rated_current_a = axis->active_cfg.thermal.rated_current_a;
+    lim->thermal_tau_s = axis->active_cfg.thermal.thermal_tau_s;
+    lim->comm_timeout_ms = axis->param_store.ram.comm_timeout_ms;
+    lim->comm_timeout_action = (CommTimeoutAction)axis->param_store.ram.comm_timeout_action;
 
     /* 同步广义传动比、方向、传感融合模式、ABZ 分辨率及测速 PLL 到传感器融合层 */
     axis->fusion.mode = (SensorFusionMode)axis->param_store.ram.sensor_fusion_mode;
@@ -60,6 +59,7 @@ void Axis_SyncSafetyAndFilters(AxisRuntime *axis)
     axis->cog_taper_inv_span = 1.0f / (80.0f * bw_scale);
 
     LoadFilterBank_Configure(&axis->load_filters, &axis->active_load, 1.0f / axis->outer_dt_s);
+    DriveFoc_Configure(&axis->foc, &axis->active_cfg, axis->board, axis->fast_dt_s);
 }
 
 PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
@@ -133,9 +133,6 @@ PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
         axis->mosfet_temp_c = NAN;
     }
 
-    SafetyLimits lim;
-    memset(&lim, 0, sizeof(lim));
-    Safety_Init(&axis->safety, &lim);
     Axis_SyncSafetyAndFilters(axis);
     LoadDob_Reset(&axis->load_dob, 0.0f);
 
@@ -145,13 +142,12 @@ PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
         axis->state = AXIS_STATE_FAULT;
     }
 
-    FastCommandSnap init_cmd;
-    memset(&init_cmd, 0, sizeof(init_cmd));
-    init_cmd.primitive = DRIVE_PRIM_FREEWHEEL;
-    init_cmd.phase_mask_abc = 0x7U;
-    init_cmd.reset_integrators = true;
-    axis->fast_cmd_buf[0] = init_cmd;
-    axis->fast_cmd_buf[1] = init_cmd;
+    for (unsigned i = 0U; i < 2U; ++i)
+    {
+        axis->fast_cmd_buf[i].primitive = DRIVE_PRIM_FREEWHEEL;
+        axis->fast_cmd_buf[i].phase_mask_abc = 0x7U;
+        axis->fast_cmd_buf[i].reset_integrators = true;
+    }
     return PLAT_OK;
 }
 
@@ -176,23 +172,23 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
     {
         return false;
     }
-    const SensorCalibView prev = axis->fusion.calib;
+    const SensorCalibView *prev = &axis->fusion.calib;
     FactoryCalibBlobHeader hdr;
     memset(&hdr, 0, sizeof(hdr));
     hdr.magic = FACTORY_CALIB_MAGIC;
     hdr.version = FACTORY_CALIB_VERSION;
-    hdr.elec_zero_q15 = prev.elec_zero_q15;
-    hdr.rotor_direction = prev.direction == -1 ? -1 : 1;
-    hdr.calib_flags = prev.calib_flags;
+    hdr.elec_zero_q15 = prev->elec_zero_q15;
+    hdr.rotor_direction = prev->direction == -1 ? -1 : 1;
+    hdr.calib_flags = prev->calib_flags;
 #if CFG_ENABLE_SENSOR_LINEAR_HALL
-    hdr.hall_sin_offset = prev.hall_sin_offset;
-    hdr.hall_cos_offset = prev.hall_cos_offset;
-    hdr.hall_sin_amp = prev.hall_sin_amp > 1e-3f ? prev.hall_sin_amp : 1.0f;
-    hdr.hall_cos_amp = prev.hall_cos_amp > 1e-3f ? prev.hall_cos_amp : 1.0f;
-    hdr.dual_phase_offset_rad = prev.dual_phase_offset_rad;
+    hdr.hall_sin_offset = prev->hall_sin_offset;
+    hdr.hall_cos_offset = prev->hall_cos_offset;
+    hdr.hall_sin_amp = prev->hall_sin_amp > 1e-3f ? prev->hall_sin_amp : 1.0f;
+    hdr.hall_cos_amp = prev->hall_cos_amp > 1e-3f ? prev->hall_cos_amp : 1.0f;
+    hdr.dual_phase_offset_rad = prev->dual_phase_offset_rad;
 #endif
     hdr.joint_zero_rad = axis->factory_joint_zero_rad;
-    hdr.output_direction = prev.output_direction == -1 ? -1 : 1;
+    hdr.output_direction = prev->output_direction == -1 ? -1 : 1;
 
     if (res->has_elec_zero)
     {
@@ -239,14 +235,14 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
         res->has_rotor_lut
             ? res->rotor_lut_count
             : (((hdr.calib_flags & SENSOR_CALIB_FLAG_ROTOR_LUT) != 0U &&
-                prev.rotor_lut_q15_xip != NULL)
-                   ? prev.lut_size
+                prev->rotor_lut_q15_xip != NULL)
+                   ? prev->lut_size
                    : 0U);
 #if CFG_ENABLE_SENSOR_LINEAR_HALL
     uint16_t out_cnt =
         res->has_dual_output
             ? res->output_lut_count
-            : (prev.output_lut_q15_xip != NULL ? prev.output_lut_size : 0U);
+            : (prev->output_lut_q15_xip != NULL ? prev->output_lut_size : 0U);
 #else
     uint16_t out_cnt = 0U;
 #endif
@@ -254,8 +250,8 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
         res->has_cogging_lut
             ? res->cogging_lut_count
             : (((hdr.calib_flags & SENSOR_CALIB_FLAG_COGGING_LUT) != 0U &&
-                prev.cogging_lut_ma_xip != NULL)
-                   ? prev.cogging_lut_size
+                prev->cogging_lut_ma_xip != NULL)
+                   ? prev->cogging_lut_size
                    : 0U);
 
     size_t rotor_bytes = (size_t)rotor_cnt * sizeof(int16_t);
@@ -268,12 +264,12 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
     }
 
     uint8_t *buf = axis->scratch.raw_bytes;
-    const int16_t *rotor_src = res->has_rotor_lut ? res->rotor_lut_ptr : prev.rotor_lut_q15_xip;
-    const int16_t *cog_src = res->has_cogging_lut ? res->cogging_lut_ptr : prev.cogging_lut_ma_xip;
+    const int16_t *rotor_src = res->has_rotor_lut ? res->rotor_lut_ptr : prev->rotor_lut_q15_xip;
+    const int16_t *cog_src = res->has_cogging_lut ? res->cogging_lut_ptr : prev->cogging_lut_ma_xip;
     /* 三段 dst 均严格 <= src（Flash 或 scratch[4096/5120]），正向搬运零重叠且免引入 memmove */
     copy_bytes_fwd(buf + sizeof(hdr), rotor_src, rotor_bytes);
 #if CFG_ENABLE_SENSOR_LINEAR_HALL
-    const int16_t *out_src = res->has_dual_output ? res->output_lut_ptr : prev.output_lut_q15_xip;
+    const int16_t *out_src = res->has_dual_output ? res->output_lut_ptr : prev->output_lut_q15_xip;
     copy_bytes_fwd(buf + sizeof(hdr) + rotor_bytes, out_src, out_bytes);
 #endif
     copy_bytes_fwd(buf + sizeof(hdr) + rotor_bytes + out_bytes, cog_src, cog_bytes);
@@ -283,8 +279,8 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
     hdr.output_lut_count = out_cnt;
     hdr.crc32 = 0U;
     memcpy(buf, &hdr, sizeof(hdr));
-    hdr.crc32 = MathFast_Crc32(buf, total_bytes);
-    memcpy(buf, &hdr, sizeof(hdr));
+    uint32_t crc = MathFast_Crc32(buf, total_bytes);
+    memcpy(buf + offsetof(FactoryCalibBlobHeader, crc32), &crc, sizeof(crc));
 
     SensorCalibView new_calib;
     bool had_user_page = axis->param_store.loaded_from_flash;
@@ -325,31 +321,39 @@ static void poll_commissioning_save(AxisRuntime *axis)
         CommSaveKind save_kind = (CommSaveKind)axis->pending_comm_save;
         axis->pending_comm_save = (uint8_t)COMM_SAVE_NONE;
 
-        if (save_kind == COMM_SAVE_USER_PAGE_B)
+        if (save_kind == COMM_SAVE_USER_PAGE_B || save_kind == COMM_SAVE_ZERO_PAGE_B)
         {
-            if (res->has_rl)
+            if (save_kind == COMM_SAVE_USER_PAGE_B)
             {
-                write_f32_param(axis, (uint16_t)PARAM_ID_motor_rs_ohm, res->rs_ohm);
-                write_f32_param(axis, (uint16_t)PARAM_ID_motor_ld_h, res->ld_h);
-                write_f32_param(axis, (uint16_t)PARAM_ID_motor_lq_h, res->lq_h);
+                if (res->has_rl)
+                {
+                    write_f32_param(axis, (uint16_t)PARAM_ID_motor_rs_ohm, res->rs_ohm);
+                    write_f32_param(axis, (uint16_t)PARAM_ID_motor_ld_h, res->ld_h);
+                    write_f32_param(axis, (uint16_t)PARAM_ID_motor_lq_h, res->lq_h);
+                }
+                if (res->has_flux)
+                {
+                    (void)Axis_WriteParam(axis,
+                                          (uint16_t)PARAM_ID_motor_pole_pairs,
+                                          PARAM_TYPE_U32,
+                                          (uint32_t)res->pole_pairs);
+                    write_f32_param(axis, (uint16_t)PARAM_ID_motor_flux_wb, res->flux_wb);
+                }
+                if (res->has_load_id)
+                {
+                    write_f32_param(axis, (uint16_t)PARAM_ID_load_inertia_eq, res->load_inertia_eq);
+                    write_f32_param(
+                        axis, (uint16_t)PARAM_ID_load_viscous_damping, res->load_viscous_damping);
+                    write_f32_param(
+                        axis, (uint16_t)PARAM_ID_load_coulomb_friction, res->load_coulomb_friction);
+                    write_f32_param(axis,
+                                    (uint16_t)PARAM_ID_load_static_bias_effort,
+                                    res->load_static_bias_effort);
+                }
             }
-            if (res->has_flux)
+            else if (axis->param_store.ram_revision < 0xFFFFFFFFU)
             {
-                (void)Axis_WriteParam(axis,
-                                      (uint16_t)PARAM_ID_motor_pole_pairs,
-                                      PARAM_TYPE_U32,
-                                      (uint32_t)res->pole_pairs);
-                write_f32_param(axis, (uint16_t)PARAM_ID_motor_flux_wb, res->flux_wb);
-            }
-            if (res->has_load_id)
-            {
-                write_f32_param(axis, (uint16_t)PARAM_ID_load_inertia_eq, res->load_inertia_eq);
-                write_f32_param(
-                    axis, (uint16_t)PARAM_ID_load_viscous_damping, res->load_viscous_damping);
-                write_f32_param(
-                    axis, (uint16_t)PARAM_ID_load_coulomb_friction, res->load_coulomb_friction);
-                write_f32_param(
-                    axis, (uint16_t)PARAM_ID_load_static_bias_effort, res->load_static_bias_effort);
+                axis->param_store.ram_revision++;
             }
             PlatformStatus st_save = Axis_SaveUserParams(axis);
             axis->last_comm_result =
@@ -370,17 +374,6 @@ static void poll_commissioning_save(AxisRuntime *axis)
                 axis->last_comm_result = (uint8_t)COMM_RES_SUCCEEDED;
                 axis->last_comm_committed = 1U;
             }
-        }
-        else if (save_kind == COMM_SAVE_ZERO_PAGE_B)
-        {
-            if (axis->param_store.ram_revision < 0xFFFFFFFFU)
-            {
-                axis->param_store.ram_revision++;
-            }
-            PlatformStatus st_save = Axis_SaveUserParams(axis);
-            axis->last_comm_result =
-                (uint8_t)((st_save == PLAT_OK) ? COMM_RES_SUCCEEDED : COMM_RES_SAVE_FAILED);
-            axis->last_comm_committed = (st_save == PLAT_OK) ? 1U : 0U;
         }
     }
 }
@@ -437,10 +430,18 @@ bool Axis_IsSafeForFlash(const AxisRuntime *axis)
     {
         return false;
     }
-    FastStatusSnap st = axis->fast_status_buf[axis->fast_status_idx];
     return (axis->state == AXIS_STATE_OFF || axis->state == AXIS_STATE_FAULT ||
             axis->state == AXIS_STATE_BOOTLOAD) &&
-           st.pwm_actually_off;
+           axis->fast_status_buf[axis->fast_status_idx].pwm_actually_off;
+}
+
+static PlatformStatus check_flash_access(const AxisRuntime *axis)
+{
+    if (axis == NULL)
+    {
+        return PLAT_ERR_INVALID_ARG;
+    }
+    return Axis_IsSafeForFlash(axis) ? PLAT_OK : PLAT_ERR_DENIED_STATE;
 }
 
 PlatformStatus Axis_ReadParam(const AxisRuntime *axis,
@@ -450,6 +451,16 @@ PlatformStatus Axis_ReadParam(const AxisRuntime *axis,
 {
     return axis != NULL ? ParamStore_Read(&axis->param_store, param_id, out_type, out_raw_bits)
                         : PLAT_ERR_INVALID_ARG;
+}
+
+static void stage_models_and_publish(AxisRuntime *axis,
+                                     const MotorConfig *cand_cfg,
+                                     const LoadModel *cand_load)
+{
+    axis->staged_cfg = *cand_cfg;
+    axis->staged_load = *cand_load;
+    Mcu_MemoryBarrier();
+    axis->cfg_publish_seq = axis->cfg_publish_seq + 1U;
 }
 
 PlatformStatus
@@ -473,49 +484,37 @@ Axis_WriteParam(AxisRuntime *axis, uint16_t param_id, ParamType type, uint32_t r
     {
         return st;
     }
-    axis->staged_cfg = cand_cfg;
-    axis->staged_load = cand_load;
-    Mcu_MemoryBarrier();
-    axis->cfg_publish_seq = axis->cfg_publish_seq + 1U;
+    stage_models_and_publish(axis, &cand_cfg, &cand_load);
     (void)needs_recompute;
     return PLAT_OK;
 }
 
 PlatformStatus Axis_SaveUserParams(AxisRuntime *axis)
 {
-    if (axis == NULL)
+    PlatformStatus st = check_flash_access(axis);
+    if (st != PLAT_OK)
     {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    if (!Axis_IsSafeForFlash(axis))
-    {
-        return PLAT_ERR_DENIED_STATE;
+        return st;
     }
     return ParamStore_SaveUser(&axis->param_store, axis->axis_index);
 }
 
 PlatformStatus Axis_RestoreUserDefaults(AxisRuntime *axis)
 {
-    if (axis == NULL)
+    PlatformStatus st = check_flash_access(axis);
+    if (st != PLAT_OK)
     {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    if (!Axis_IsSafeForFlash(axis))
-    {
-        return PLAT_ERR_DENIED_STATE;
+        return st;
     }
     MotorConfig cand_cfg;
     LoadModel cand_load;
-    PlatformStatus st = ParamStore_RestoreDefaults(
+    st = ParamStore_RestoreDefaults(
         &axis->param_store, axis->board, axis->preset_fn, &cand_cfg, &cand_load);
     if (st != PLAT_OK)
     {
         return st;
     }
-    axis->staged_cfg = cand_cfg;
-    axis->staged_load = cand_load;
-    Mcu_MemoryBarrier();
-    axis->cfg_publish_seq = axis->cfg_publish_seq + 1U;
+    stage_models_and_publish(axis, &cand_cfg, &cand_load);
     uint32_t primask = Mcu_CriticalEnter();
     axis->fusion.calib.joint_zero_rad = axis->factory_joint_zero_rad;
     axis->fusion.multiturn_locked = false;
@@ -528,13 +527,10 @@ PlatformStatus Axis_ReadSavedParam(const AxisRuntime *axis,
                                    ParamType *out_type,
                                    uint32_t *out_raw_bits)
 {
-    if (axis == NULL)
+    PlatformStatus st = check_flash_access(axis);
+    if (st != PLAT_OK)
     {
-        return PLAT_ERR_INVALID_ARG;
-    }
-    if (!Axis_IsSafeForFlash(axis))
-    {
-        return PLAT_ERR_DENIED_STATE;
+        return st;
     }
     return ParamStore_ReadSaved(
         &axis->param_store, axis->preset_fn, param_id, out_type, out_raw_bits);

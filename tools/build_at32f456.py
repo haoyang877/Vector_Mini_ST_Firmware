@@ -79,8 +79,11 @@ AT32F456_CONFIG = ArmTargetConfig(
     common_defs=("-DAT32F456CCU7", "-DUSE_STDPERIPH_DRIVER"),
     hot_stems=frozenset(
         {
+            "axis_fast_isr",
             "axis_runtime",
             "drive_foc",
+            "foc_modulation",
+            "encoder_frontend",
             "sensor_fusion",
             "safety_guard",
             "board_yg_esc_v1",

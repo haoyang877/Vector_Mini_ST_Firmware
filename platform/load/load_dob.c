@@ -21,6 +21,7 @@ uint32_t LoadDob_Step(LoadDobState *dob,
                       float measured_vel,
                       float applied_output_effort,
                       float expected_model_effort,
+                      float eso_dist_effort,
                       float dt_s,
                       float *out_comp_effort)
 {
@@ -38,16 +39,14 @@ uint32_t LoadDob_Step(LoadDobState *dob,
     const LoadProtectionSpec *pr = &load->protection;
     float j_eq = load->dynamics.inertia_eq;
 
-    /* 1. 二阶临界阻尼 Luenberger 负载扰动观测器（ESO）：
-     *    物理模型：J_eq * v_dot = applied_effort - d_total（d_total > 0 表示阻碍正向运动的等效外力）
-     *    稳态时 d_hat 精确收敛到未知负载/重力/摩擦波动总和，正值叠加到指令实现抗扰。 */
+    /* 1. 扰动观测器：优先使用显式 4 kHz Luenberger DOB；未开 DOB 时自动复用 20 kHz ESO 扰动构成零开销 LADRC */
+    bool dob_active = false;
     if (pr->dob_bandwidth_hz > 1.0f && j_eq > 1e-7f)
     {
         if (!dob->initialized)
         {
             LoadDob_Reset(dob, measured_vel);
         }
-        /* 将观测器带宽安全钳位至奈奎斯特安全上限（<= 0.15 * fs），保证显式欧拉严格稳定 */
         float max_bw_hz = 0.15f / dt_s;
         float bw_hz = fminf(pr->dob_bandwidth_hz, max_bw_hz);
         float wo = PLAT_TWO_PI * bw_hz;
@@ -59,15 +58,22 @@ uint32_t LoadDob_Step(LoadDobState *dob,
 
         dob->vel_hat += v_dot * dt_s;
         dob->dist_effort_hat += d_dot * dt_s;
+        dob_active = true;
+    }
+    else if (isfinite(eso_dist_effort) && (pr->dob_comp_gain > 0.0f || pr->collision_effort_thr > 0.0f))
+    {
+        dob->dist_effort_hat = eso_dist_effort;
+        dob_active = true;
+    }
 
+    if (dob_active)
+    {
         float d_cap = pr->max_output_effort > 0.0f ? pr->max_output_effort : 500.0f;
         dob->dist_effort_hat = MathFast_Clamp(dob->dist_effort_hat, -d_cap, d_cap);
 
         float residual = dob->dist_effort_hat - expected_model_effort;
-
         if (out_comp_effort != NULL && pr->dob_comp_gain > 0.0f)
         {
-            /* 仅补偿“未建模外部扰动残差”，避免与 LoadModel 已知摩擦/偏置前馈重复叠加 */
             *out_comp_effort = residual * MathFast_Clamp(pr->dob_comp_gain, 0.0f, 0.95f);
         }
 

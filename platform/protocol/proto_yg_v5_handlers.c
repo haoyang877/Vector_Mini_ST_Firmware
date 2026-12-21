@@ -30,41 +30,38 @@ encode_feedback_44b(const DriveService *svc, uint16_t code, uint16_t seq, uint8_
     memset(out, 0, 44U);
 
     uint16_t valid = 0U;
-    ByteWriter wr = ByteWriter_Init(out, 44U);
-    ByteWriter_PutU16(&wr, code);
-    ByteWriter_PutU16(&wr, seq);
-    ByteWriter_PutU32(&wr, YgExt_MapFaultsToWire(tel.fault_bits));
-    ByteWriter_PutU32(&wr, YG_INVALID_I32);
-    ByteWriter_PutI32(
-        &wr, YgExt_ScaleClamp(tel.joint_pos_rad, 1000.0f, INT32_MAX, YG_FB_VALID_POS, &valid));
-    ByteWriter_PutU32(&wr, YG_INVALID_I32);
-    ByteWriter_PutI32(
-        &wr, YgExt_ScaleClamp(tel.joint_vel_rad_s, 1000.0f, INT32_MAX, YG_FB_VALID_VEL, &valid));
-    ByteWriter_PutU16(&wr, 0U); /* [24..25] valid 回填 */
-    ByteWriter_PutI16(
-        &wr, (int16_t)YgExt_ScaleClamp(tel.vbus_v, 100.0f, INT16_MAX, YG_FB_VALID_VBUS, &valid));
-    ByteWriter_PutU16(&wr, YG_INVALID_I16);
-    ByteWriter_PutU16(&wr, YG_INVALID_I16);
-    ByteWriter_PutI16(
-        &wr, (int16_t)YgExt_ScaleClamp(tel.iq_a, 1000.0f, INT16_MAX, YG_FB_VALID_IQ, &valid));
-    ByteWriter_PutI16(&wr,
-                      (int16_t)YgExt_ScaleClamp(
-                          tel.motor_temp_c, 100.0f, INT16_MAX, YG_FB_VALID_MOTOR_TEMP, &valid));
-    ByteWriter_PutI16(
-        &wr,
+    ByteCodec_WriteU16Le(out + 0U, code);
+    ByteCodec_WriteU16Le(out + 2U, seq);
+    ByteCodec_WriteU32Le(out + 4U, YgExt_MapFaultsToWire(tel.fault_bits));
+    ByteCodec_WriteU32Le(out + 8U, YG_INVALID_I32);
+    ByteCodec_WriteI32Le(
+        out + 12U, YgExt_ScaleClamp(tel.joint_pos_rad, 1000.0f, INT32_MAX, YG_FB_VALID_POS, &valid));
+    ByteCodec_WriteU32Le(out + 16U, YG_INVALID_I32);
+    ByteCodec_WriteI32Le(
+        out + 20U, YgExt_ScaleClamp(tel.joint_vel_rad_s, 1000.0f, INT32_MAX, YG_FB_VALID_VEL, &valid));
+    ByteCodec_WriteI16Le(
+        out + 26U, (int16_t)YgExt_ScaleClamp(tel.vbus_v, 100.0f, INT16_MAX, YG_FB_VALID_VBUS, &valid));
+    ByteCodec_WriteU16Le(out + 28U, YG_INVALID_I16);
+    ByteCodec_WriteU16Le(out + 30U, YG_INVALID_I16);
+    ByteCodec_WriteI16Le(
+        out + 32U, (int16_t)YgExt_ScaleClamp(tel.iq_a, 1000.0f, INT16_MAX, YG_FB_VALID_IQ, &valid));
+    ByteCodec_WriteI16Le(
+        out + 34U,
+        (int16_t)YgExt_ScaleClamp(tel.motor_temp_c, 100.0f, INT16_MAX, YG_FB_VALID_MOTOR_TEMP, &valid));
+    ByteCodec_WriteI16Le(
+        out + 36U,
         (int16_t)YgExt_ScaleClamp(
             tel.torque_est_nm, 1000.0f, INT16_MAX, YG_FB_VALID_TORQUE_OR_VQ, &valid));
-    ByteWriter_PutI16(
-        &wr,
+    ByteCodec_WriteI16Le(
+        out + 38U,
         (int16_t)YgExt_ScaleClamp(
             tel.dist_effort_est, 1000.0f, INT16_MAX, YG_FB_VALID_DIST_OR_VD, &valid));
     ByteCodec_WriteU16Le(out + 24U, valid);
-    ByteWriter_PutU8(&wr, YgExt_GetNodeId());
-    ByteWriter_PutU8(
-        &wr, tel.fault_bits != 0U ? YG_WIRE_STATE_FAULT : YgExt_MapStateToWire(tel.state));
-    ByteWriter_PutU8(&wr, YgExt_MapModeToWire(tel.active_mode));
-    ByteWriter_PutU8(&wr, (uint8_t)(tel.sensor_health & 0xFFU));
-    return (uint32_t)wr.pos;
+    out[40] = YgExt_GetNodeId();
+    out[41] = tel.fault_bits != 0U ? YG_WIRE_STATE_FAULT : YgExt_MapStateToWire(tel.state);
+    out[42] = YgExt_MapModeToWire(tel.active_mode);
+    out[43] = (uint8_t)(tel.sensor_health & 0xFFU);
+    return 44U;
 }
 
 static uint16_t resolve_param_id(const uint8_t *payload, uint32_t len, bool is_write)
@@ -233,47 +230,47 @@ handle_v5_diagnostics(const DriveService *svc, const yg_protocol_frame_view_t *r
     uint8_t op = req->payload_length == 1U ? req->payload[0] : 0U;
     AxisDiagnostics d;
     svc->read_diagnostics(svc->user_ctx, 0U, (op == 1U), &d);
-    ByteWriter wr = ByteWriter_Init(rep, 46U);
+    ByteCodec_WriteU16Le(rep + 0U, YG_RES_OK);
     if (op == 2U)
     {
         /* 双编高精度计量快照（32 B）：供减速机背隙与双编实时角差测量 */
-        ByteWriter_PutU16(&wr, YG_RES_OK);
-        ByteWriter_PutU16(&wr, d.sensor_health);
-        ByteWriter_PutF32(&wr, d.rotor_pos_rad);
-        ByteWriter_PutF32(&wr, d.joint_pos_rad);
-        ByteWriter_PutF32(&wr, d.output_abs_rad);
-        ByteWriter_PutF32(&wr, d.dual_diff_rad);
-        ByteWriter_PutF32(&wr, d.iq_a);
-        ByteWriter_PutU16(&wr, d.hall_sin_raw);
-        ByteWriter_PutU16(&wr, d.hall_cos_raw);
-        ByteWriter_PutU16(&wr, d.rotor_mech_q15);
-        ByteWriter_PutU16(&wr, (uint16_t)d.output_valid);
-        return (uint32_t)wr.pos;
+        ByteCodec_WriteU16Le(rep + 2U, d.sensor_health);
+        ByteCodec_WriteF32Le(rep + 4U, d.rotor_pos_rad);
+        ByteCodec_WriteF32Le(rep + 8U, d.joint_pos_rad);
+        ByteCodec_WriteF32Le(rep + 12U, d.output_abs_rad);
+        ByteCodec_WriteF32Le(rep + 16U, d.dual_diff_rad);
+        ByteCodec_WriteF32Le(rep + 20U, d.iq_a);
+        ByteCodec_WriteU16Le(rep + 24U, d.hall_sin_raw);
+        ByteCodec_WriteU16Le(rep + 26U, d.hall_cos_raw);
+        ByteCodec_WriteU16Le(rep + 28U, d.rotor_mech_q15);
+        ByteCodec_WriteU16Le(rep + 30U, (uint16_t)d.output_valid);
+        return 32U;
     }
-    ByteWriter_PutU16(&wr, YG_RES_OK);
-    ByteWriter_PutU16(&wr, d.cycles_per_us);
-    ByteWriter_PutU16(&wr, d.fast_last_cycles);
-    ByteWriter_PutU16(&wr, d.fast_avg_cycles);
-    ByteWriter_PutU16(&wr, d.fast_max_cycles);
-    ByteWriter_PutU16(&wr, d.outer_last_cycles);
-    ByteWriter_PutU16(&wr, d.outer_avg_cycles);
-    ByteWriter_PutU16(&wr, d.outer_max_cycles);
-    ByteWriter_PutU32(&wr, d.fast_tick_count);
-    ByteWriter_PutU16(&wr, d.outer_overrun_count);
-    ByteWriter_PutU16(&wr, d.hw_check.pass_mask);
-    ByteWriter_PutU16(&wr, d.hw_check.rotor_valid_permille);
-    ByteWriter_PutU16(&wr, d.hw_check.rotor_span_q15);
-    ByteWriter_PutU16(&wr, d.hw_check.vbus_10mv);
-    ByteWriter_PutU16(&wr, d.hw_check.noise_peak_ma);
-    ByteWriter_PutI16(&wr, d.hw_check.phase_resp_ma[0]);
-    ByteWriter_PutI16(&wr, d.hw_check.phase_resp_ma[1]);
-    ByteWriter_PutI16(&wr, d.hw_check.phase_resp_ma[2]);
-    ByteWriter_PutU16(&wr, d.hw_check.kcl_err_ma);
-    ByteWriter_PutU8(&wr, d.hw_check.completed);
-    ByteWriter_PutU8(&wr, d.hw_check.passed);
-    ByteWriter_PutU16(&wr, d.fast_sensor_cycles);
-    return (uint32_t)wr.pos;
+    ByteCodec_WriteU16Le(rep + 2U, d.cycles_per_us);
+    ByteCodec_WriteU16Le(rep + 4U, d.fast_last_cycles);
+    ByteCodec_WriteU16Le(rep + 6U, d.fast_avg_cycles);
+    ByteCodec_WriteU16Le(rep + 8U, d.fast_max_cycles);
+    ByteCodec_WriteU16Le(rep + 10U, d.outer_last_cycles);
+    ByteCodec_WriteU16Le(rep + 12U, d.outer_avg_cycles);
+    ByteCodec_WriteU16Le(rep + 14U, d.outer_max_cycles);
+    ByteCodec_WriteU32Le(rep + 16U, d.fast_tick_count);
+    ByteCodec_WriteU16Le(rep + 20U, d.outer_overrun_count);
+    ByteCodec_WriteU16Le(rep + 22U, d.hw_check.pass_mask);
+    ByteCodec_WriteU16Le(rep + 24U, d.hw_check.rotor_valid_permille);
+    ByteCodec_WriteU16Le(rep + 26U, d.hw_check.rotor_span_q15);
+    ByteCodec_WriteU16Le(rep + 28U, d.hw_check.vbus_10mv);
+    ByteCodec_WriteU16Le(rep + 30U, d.hw_check.noise_peak_ma);
+    ByteCodec_WriteI16Le(rep + 32U, d.hw_check.phase_resp_ma[0]);
+    ByteCodec_WriteI16Le(rep + 34U, d.hw_check.phase_resp_ma[1]);
+    ByteCodec_WriteI16Le(rep + 36U, d.hw_check.phase_resp_ma[2]);
+    ByteCodec_WriteU16Le(rep + 38U, d.hw_check.kcl_err_ma);
+    rep[40] = d.hw_check.completed;
+    rep[41] = d.hw_check.passed;
+    ByteCodec_WriteU16Le(rep + 42U, d.fast_sensor_cycles);
+    return 44U;
 }
+
+typedef char scope_sample_wire_size_check[(sizeof(ScopeSample) == 16U) ? 1 : -1];
 
 static uint32_t
 handle_v5_scope(const DriveService *svc, const yg_protocol_frame_view_t *req, uint8_t rep[46])
@@ -291,7 +288,6 @@ handle_v5_scope(const DriveService *svc, const yg_protocol_frame_view_t *req, ui
     uint8_t op = req->payload[0];
     AxisScopeStatus sst;
     memset(&sst, 0, sizeof(sst));
-    ByteWriter wr = ByteWriter_Init(rep, 46U);
     if (op == 0U || op == 1U || op == 3U)
     {
         PlatformStatus st = PLAT_OK;
@@ -318,14 +314,14 @@ handle_v5_scope(const DriveService *svc, const yg_protocol_frame_view_t *req, ui
         {
             st = svc->scope_read(svc->user_ctx, 0U, 0U, 0U, NULL, NULL, &sst);
         }
-        ByteWriter_PutU16(&wr, YgExt_StatusToCode(st));
-        ByteWriter_PutU8(&wr, sst.state);
-        ByteWriter_PutU8(&wr, sst.trigger_mode);
-        ByteWriter_PutU16(&wr, sst.decim);
-        ByteWriter_PutU16(&wr, sst.captured_count);
-        ByteWriter_PutU16(&wr, sst.capacity);
-        ByteWriter_PutU16(&wr, sst.sample_rate_hz);
-        return (uint32_t)wr.pos;
+        ByteCodec_WriteU16Le(rep + 0U, YgExt_StatusToCode(st));
+        rep[2] = sst.state;
+        rep[3] = sst.trigger_mode;
+        ByteCodec_WriteU16Le(rep + 4U, sst.decim);
+        ByteCodec_WriteU16Le(rep + 6U, sst.captured_count);
+        ByteCodec_WriteU16Le(rep + 8U, sst.capacity);
+        ByteCodec_WriteU16Le(rep + 10U, sst.sample_rate_hz);
+        return 12U;
     }
     if (op == 2U && req->payload_length == 4U)
     {
@@ -335,24 +331,19 @@ handle_v5_scope(const DriveService *svc, const yg_protocol_frame_view_t *req, ui
         uint8_t got = 0U;
         PlatformStatus st =
             svc->scope_read(svc->user_ctx, 0U, start_idx, max_cnt, samples, &got, &sst);
-        ByteWriter_PutU16(&wr, YgExt_StatusToCode(st));
-        ByteWriter_PutU16(&wr, start_idx);
-        ByteWriter_PutU8(&wr, got);
-        ByteWriter_PutU8(&wr, sst.state);
-        for (uint8_t i = 0U; i < got && (wr.pos + 16U) <= wr.cap; ++i)
+        if (got > 2U)
         {
-            uint8_t *dst = wr.buf + wr.pos;
-            ByteCodec_WriteI16Le(dst + 0U, samples[i].iq_ref_ma);
-            ByteCodec_WriteI16Le(dst + 2U, samples[i].iq_meas_ma);
-            ByteCodec_WriteI16Le(dst + 4U, samples[i].id_meas_ma);
-            ByteCodec_WriteI16Le(dst + 6U, samples[i].iq_cog_ma);
-            ByteCodec_WriteI16Le(dst + 8U, samples[i].vel_mrads);
-            ByteCodec_WriteI16Le(dst + 10U, samples[i].pos_mrad);
-            ByteCodec_WriteI16Le(dst + 12U, samples[i].trq_mnm);
-            ByteCodec_WriteI16Le(dst + 14U, samples[i].dist_mnm);
-            wr.pos += 16U;
+            got = 2U;
         }
-        return (uint32_t)wr.pos;
+        ByteCodec_WriteU16Le(rep + 0U, YgExt_StatusToCode(st));
+        ByteCodec_WriteU16Le(rep + 2U, start_idx);
+        rep[4] = got;
+        rep[5] = sst.state;
+        if (got > 0U)
+        {
+            memcpy(rep + 6U, samples, (size_t)got * sizeof(ScopeSample));
+        }
+        return 6U + (uint32_t)got * 16U;
     }
     ByteCodec_WriteU16Le(rep, YG_RES_BAD_FIELD);
     return 4U;

@@ -90,6 +90,8 @@ PARAM_ENTRY(0x0413U, fw_max_id_a, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
             PARAM_FLAG_PERSISTENT | PARAM_FLAG_CLAMP_BOARD_CURRENT, 0.0f, 0.0f, 100.0f, "A", "弱磁最大负 d 轴电流幅值 (0=关闭)")
 PARAM_ENTRY(0x0414U, overmod_max_ratio, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
             PARAM_FLAG_PERSISTENT, 0.96f, 0.80f, 1.08f, "ratio", "电压调制上限比例 (0.96=线性圆, >1.0=过调制)")
+PARAM_ENTRY(0x0415U, speed_ref_weight, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,
+            PARAM_FLAG_PERSISTENT, 1.0f, 0.0f, 1.0f, "ratio", "速度环二自由度参考权重 (0=纯IP零过冲, 0.35=平衡2-DOF, 1=经典PI)")
 
 /* ─── 0x05xx 电机热保护、电流上限与通信看门狗 ─── */
 PARAM_ENTRY(0x0501U, current_limit_a, float, PARAM_TYPE_F32, PARAM_PERM_RW_LIVE,

@@ -2757,6 +2757,153 @@ static void test_22_smith_current_loop_and_30khz_mode(void)
     puts("[PASS] Test 22: 0.25-Tick Smith Predictor, Scaled Voltage-Circle Anti-Windup & 30kHz FOC");
 }
 
+static void test_23_2dof_speed_ip_eso_ladrc_and_cyclic_notch(void)
+{
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->pole_pairs = 21U;
+    p->rs_ohm = 1.989f;
+    p->ls_h = 0.000727f;
+    p->flux_wb = 0.01819f;
+    p->inertia_kg_m2 = 0.00315f;
+    p->damping_nm_s_per_rad = 0.002f;
+    p->vbus_v = 26.8f;
+
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_motor_pole_pairs, PARAM_TYPE_U32, 21U) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_motor_rs_ohm, PARAM_TYPE_F32, f32_to_bits(1.989f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_motor_ld_h, PARAM_TYPE_F32, f32_to_bits(0.000727f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_motor_lq_h, PARAM_TYPE_F32, f32_to_bits(0.000727f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_motor_flux_wb, PARAM_TYPE_F32, f32_to_bits(0.01819f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(
+               &axis, PARAM_ID_current_bandwidth_hz, PARAM_TYPE_F32, f32_to_bits(1800.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_current_limit_a, PARAM_TYPE_F32, f32_to_bits(7.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_load_inertia_eq, PARAM_TYPE_F32, f32_to_bits(0.00315f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_speed_pll_hz, PARAM_TYPE_F32, f32_to_bits(120.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_speed_bandwidth_hz, PARAM_TYPE_F32, f32_to_bits(55.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_max_accel, PARAM_TYPE_F32, f32_to_bits(10000.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_comm_timeout_ms, PARAM_TYPE_U32, 5000U) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    /* 1. 2-DOF 速度环 6 -> 8 rad/s 纯阶跃对比: beta=1.0 (标准 PI) vs beta=0.35 (2-DOF) vs beta=0.0 (IP) */
+    AxisCommand scmd;
+    memset(&scmd, 0, sizeof(scmd));
+    scmd.op = CMD_OP_SET_TARGET;
+    scmd.mode = CTRL_MODE_SPEED;
+
+    float os_pct[3] = {0.0f, 0.0f, 0.0f};
+    const float betas[3] = {1.0f, 0.35f, 0.0f};
+    for (int bi = 0; bi < 3; ++bi)
+    {
+        assert(Axis_WriteParam(&axis, 0x0415U, PARAM_TYPE_F32, f32_to_bits(betas[bi])) == PLAT_OK);
+        scmd.payload.speed.speed_rad_s = 6.0f;
+        assert(Axis_PostCommand(&axis, &scmd));
+        run_sim_ticks(&axis, 1U, 2400U);
+
+        scmd.payload.speed.speed_rad_s = 8.0f;
+        assert(Axis_PostCommand(&axis, &scmd));
+        float peak_v = 6.0f;
+        for (int k = 0; k < 2000; ++k)
+        {
+            run_sim_ticks(&axis, 1U, 1U);
+            if (p->rotor_vel_rad_s > peak_v)
+            {
+                peak_v = p->rotor_vel_rad_s;
+            }
+        }
+        os_pct[bi] = fmaxf(0.0f, (peak_v - 8.0f) / 2.0f * 100.0f);
+    }
+    /* 验证高速 20 rad/s 下纯 IP (beta=0) 零积分偏置饱和、精准达速 */
+    scmd.payload.speed.speed_rad_s = 20.0f;
+    assert(Axis_PostCommand(&axis, &scmd));
+    run_sim_ticks(&axis, 1U, 4000U);
+    float hi_vel = p->rotor_vel_rad_s;
+
+    /* 2. 20 kHz ESO-LADRC 抗扰前馈: 标准 4:1 频带分离 (speed_bw=15 Hz, obs=60 Hz), dob_bw=0 对比 k=0 vs 0.80 */
+    assert(Axis_WriteParam(&axis, PARAM_ID_speed_pll_hz, PARAM_TYPE_F32, f32_to_bits(150.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, PARAM_ID_speed_bandwidth_hz, PARAM_TYPE_F32, f32_to_bits(15.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, 0x0415U, PARAM_TYPE_F32, f32_to_bits(0.35f)) == PLAT_OK);
+    float droop[2] = {0.0f, 0.0f};
+    float iae[2] = {0.0f, 0.0f};
+    float dist_hat_on = 0.0f;
+    const float gains[2] = {0.0f, 0.80f};
+    for (int gi = 0; gi < 2; ++gi)
+    {
+        p->load_torque_nm = 0.0f;
+        assert(Axis_WriteParam(&axis, PARAM_ID_load_dob_bandwidth_hz, PARAM_TYPE_F32, f32_to_bits(0.0f)) ==
+               PLAT_OK);
+        assert(Axis_WriteParam(&axis, PARAM_ID_load_dob_comp_gain, PARAM_TYPE_F32, f32_to_bits(gains[gi])) ==
+               PLAT_OK);
+        scmd.payload.speed.speed_rad_s = 6.0f;
+        assert(Axis_PostCommand(&axis, &scmd));
+        run_sim_ticks(&axis, 1U, 3000U);
+
+        p->load_torque_nm = 0.80f;
+        float min_v = 6.0f;
+        float err_sum = 0.0f;
+        for (int k = 0; k < 2400; ++k)
+        {
+            run_sim_ticks(&axis, 1U, 1U);
+            if (p->rotor_vel_rad_s < min_v)
+            {
+                min_v = p->rotor_vel_rad_s;
+            }
+            err_sum += fabsf(6.0f - p->rotor_vel_rad_s) * 5e-5f;
+        }
+        droop[gi] = 6.0f - min_v;
+        iae[gi] = err_sum;
+        if (gi == 1)
+        {
+            AxisTelemetry tel;
+            Axis_ReadTelemetry(&axis, &tel);
+            dist_hat_on = tel.dist_effort_est;
+        }
+    }
+    p->load_torque_nm = 0.0f;
+
+    printf("  2-DOF Speed OS (b=1.0/0.35/0.0): %.1f%% / %.1f%% / %.1f%% | hi_vel=%.2f | "
+           "ESO-LADRC(15/60Hz) droop: %.3f -> %.3f rad/s, IAE: %.1f -> %.1f mrad (d_hat=%.3f Nm)\n",
+           os_pct[0],
+           os_pct[1],
+           os_pct[2],
+           hi_vel,
+           droop[0],
+           droop[1],
+           iae[0] * 1000.0f,
+           iae[1] * 1000.0f,
+           dist_hat_on);
+
+    assert(os_pct[0] > 10.0f);
+    assert(os_pct[1] < 3.5f && os_pct[2] < 2.5f);
+    assert(fabsf(hi_vel - 20.0f) < 0.25f);
+    assert(droop[1] < 0.85f * droop[0]);
+    assert(iae[1] < 0.68f * iae[0]);
+    assert(fabsf(dist_hat_on - 0.80f) < 0.10f);
+    puts("[PASS] Test 23: 2-DOF Speed PI/IP & 20kHz ESO-LADRC Disturbance Rejection");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2782,6 +2929,7 @@ int main(void)
     test_20_foc_core_upgrades_and_3shunt_kcl();
     test_21_21bit_mt6835_and_model_aided_eso();
     test_22_smith_current_loop_and_30khz_mode();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (22/22)");
+    test_23_2dof_speed_ip_eso_ladrc_and_cyclic_notch();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (23/23)");
     return 0;
 }

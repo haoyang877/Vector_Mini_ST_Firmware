@@ -17,6 +17,7 @@ typedef struct
 {
     float speed_integral_effort;
     float speed_ramped;
+    float speed_ref_lpf; /* 2-DOF 速度环参考预滤波状态（零积分偏置、高速零饱和） */
     float prev_speed_ref;
     float otg_pos;
     float otg_vel;

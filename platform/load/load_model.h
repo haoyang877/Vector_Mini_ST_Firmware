@@ -166,6 +166,7 @@ uint32_t LoadDob_Step(LoadDobState *dob,
                       float measured_vel,
                       float applied_output_effort,
                       float expected_model_effort,
+                      float eso_dist_effort,
                       float dt_s,
                       float *out_comp_effort); /* [CTRL_ISR] 返回碰撞/堵转故障位 */
 #else
@@ -180,6 +181,7 @@ static inline uint32_t LoadDob_Step(LoadDobState *dob,
                                     float measured_vel,
                                     float applied_output_effort,
                                     float expected_model_effort,
+                                    float eso_dist_effort,
                                     float dt_s,
                                     float *out_comp_effort)
 {
@@ -188,6 +190,7 @@ static inline uint32_t LoadDob_Step(LoadDobState *dob,
     (void)measured_vel;
     (void)applied_output_effort;
     (void)expected_model_effort;
+    (void)eso_dist_effort;
     (void)dt_s;
     if (out_comp_effort != NULL)
     {

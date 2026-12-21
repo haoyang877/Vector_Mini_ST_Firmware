@@ -334,6 +334,7 @@ PlatformStatus ParamStore_ExportModels(const ParamStoreContext *store,
     out_cfg->tuning.speed_kp = r->speed_kp;
     out_cfg->tuning.speed_ki = r->speed_ki;
     out_cfg->tuning.speed_bandwidth_hz = r->speed_bandwidth_hz;
+    out_cfg->tuning.speed_ref_weight = r->speed_ref_weight;
     out_cfg->tuning.pos_kp = r->pos_kp;
     out_cfg->tuning.pos_kd = r->pos_kd;
     out_cfg->tuning.mit_kp_max = r->mit_kp_max;

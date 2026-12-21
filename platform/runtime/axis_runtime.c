@@ -85,18 +85,27 @@ static inline uint32_t step_outer_dob(AxisRuntime *axis,
                                       float *out_comp_effort)
 {
 #if CFG_ENABLE_LOAD_DOB
-    bool dob_enabled = (axis->active_load.protection.dob_bandwidth_hz > 0.0f ||
-                        axis->active_load.protection.collision_effort_thr > 0.0f ||
-                        axis->active_load.protection.stall_effort_thr > 0.0f);
+    const LoadProtectionSpec *pr = &axis->active_load.protection;
+    bool dob_enabled = (pr->dob_bandwidth_hz > 0.0f || pr->dob_comp_gain > 0.0f ||
+                        pr->collision_effort_thr > 0.0f || pr->stall_effort_thr > 0.0f);
     if (axis->state == AXIS_STATE_RUN && dob_enabled)
     {
         float expected_drag = LoadModel_ComputeFeedforwardEffort(
             &axis->active_load, fb->joint_pos_rad, fb->joint_vel_rad_s, 0.0f);
+        float eso_dist_effort = NAN;
+        if (axis->fusion.eso_accel_per_a > 0.0f && axis->active_load.dynamics.inertia_eq > 1e-7f &&
+            fb->active_source != SENSOR_KIND_FLUX_OBSERVER)
+        {
+            eso_dist_effort = -(float)axis->active_load.transmission.output_direction *
+                              (axis->active_load.dynamics.inertia_eq * axis->fusion.inv_gear_ratio) *
+                              axis->fusion.eso_dist_accel;
+        }
         return LoadDob_Step(&axis->load_dob,
                             &axis->active_load,
                             fb->joint_vel_rad_s,
                             applied_out_effort,
                             expected_drag,
+                            eso_dist_effort,
                             axis->outer_dt_s,
                             out_comp_effort);
     }

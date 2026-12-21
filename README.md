@@ -34,7 +34,7 @@ outputs/             # git 忽略目录：构建产物、OTA 升级包与验收�
 ### 命令行一键构建与 9 项离线验证
 
 ```powershell
-# 运行全部 9 项离线门禁（5层DAG/27头严苛警告/8核心主路径零#if/工程与契约同步/22项UBSan仿真/双MCU声明式预算与OTA/25单测/Ruff/文档）
+# 运行全部 9 项离线门禁（5层DAG/27头严苛警告/8核心主路径零#if/工程与契约同步/23项UBSan仿真/双MCU声明式预算与OTA/25单测/Ruff/文档）
 python tools/verify.py
 
 # 干净工作树生成离线发布清单与基线增量审计（支持 --baseline <旧清单>）
@@ -44,7 +44,7 @@ python tools/release.py
 python tools/build_at32f456.py
 python tools/build_stm32g431.py
 
-# 离线查看 71 项 5D 参数字典与产线 CLI 仿真自检
+# 离线查看 72 项 5D 参数字典与产线 CLI 仿真自检
 python tools/commission_cli.py params list
 python tools/commission_cli.py check-offline
 ```

@@ -44,6 +44,7 @@ typedef struct
     float speed_kp;
     float speed_ki;
     float speed_bandwidth_hz; /* >0 且 load.inertia_eq > 0 时按二阶阻尼极点自动推导 speed_kp/ki */
+    float speed_ref_weight;   /* 2-DOF 速度环参考比例权重 (0=纯IP零过冲, 0.35=平衡2-DOF, 1=经典PI) */
     float pos_kp;
     float pos_kd;
     float mit_kp_max;

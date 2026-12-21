@@ -37,6 +37,7 @@ typedef struct
 #if CFG_ENABLE_CYCLIC_STREAM
 float CyclicMitCtrl_Step(CyclicMitCtrl *mit,
                          MotionKernelState *motion,
+                         LoadFilterBank *filters,
                          const MotorConfig *cfg,
                          const LoadModel *load,
                          const AxisFeedback *fb,
@@ -46,6 +47,7 @@ float CyclicMitCtrl_Step(CyclicMitCtrl *mit,
 #else
 static inline float CyclicMitCtrl_Step(CyclicMitCtrl *mit,
                                        MotionKernelState *motion,
+                                       LoadFilterBank *filters,
                                        const MotorConfig *cfg,
                                        const LoadModel *load,
                                        const AxisFeedback *fb,
@@ -55,6 +57,7 @@ static inline float CyclicMitCtrl_Step(CyclicMitCtrl *mit,
 {
     (void)mit;
     (void)motion;
+    (void)filters;
     (void)cfg;
     (void)load;
     (void)fb;

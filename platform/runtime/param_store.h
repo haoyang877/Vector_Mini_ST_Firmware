@@ -170,6 +170,7 @@ typedef struct
     float deadtime_comp_gain;
     float fw_max_id_a;
     float overmod_max_ratio;
+    float speed_ref_weight;
 
     /* 0x05xx 通用电流、热与通信看门狗保护 */
     float current_limit_a;

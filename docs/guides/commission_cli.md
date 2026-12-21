@@ -1,12 +1,12 @@
 # 5D 通用平台构建与产线标定 CLI 指南
 
-核对日期：2026-12-18。本页说明 `tools/` 下 5D 通用电机驱动平台的离线门禁、交叉构建及产线一键标定/验收 CLI 使用契约。架构细节见[5D 通用电机驱动平台架构设计](../architecture/motor_platform_v5.md)。
+核对日期：2026-12-21。本页说明 `tools/` 下 5D 通用电机驱动平台的离线门禁、交叉构建及产线一键标定/验收 CLI 使用契约。架构细节见[5D 通用电机驱动平台架构设计](../architecture/motor_platform_v5.md)。
 
 ## 工具清单
 
 | 脚本 | 职责 | 是否接触硬件 |
 | --- | --- | --- |
-| [gen_product.py](../../tools/gen_product.py) | 读取 `products/<name>/product.yaml` 与 `params.def`，生成产品配置头、编译清单与 71 项参数字典 JSON | 否 |
+| [gen_product.py](../../tools/gen_product.py) | 读取 `products/<name>/product.yaml` 与 `params.def`，生成产品配置头、编译清单与 72 项参数字典 JSON | 否 |
 | [armclang_build.py](../../tools/armclang_build.py) | Keil AC6 公共交叉编译、链接、`.map/.htm` 解析与官方 Loader OTA 离线打包校验引擎 | 否 |
 | [build_at32f456.py](../../tools/build_at32f456.py) | 声明式 AT32F456 双目标构建入口（复用 `armclang_build.py`） | 否 |
 | [build_stm32g431.py](../../tools/build_stm32g431.py) | 声明式 STM32G431 双目标构建入口（复用 `armclang_build.py`） | 否 |
@@ -126,7 +126,7 @@ python tools/servo_studio.py --mock --open
 
 - **桌面级 `100vh` 三栏工作台**：极简单行顶栏 + 左侧图标导航栏 + 中央主工作区 + 右侧常驻轴姿态表盘/实时滑块/周期波形激励器 + 底部可展开实时同步波形与通信事件日志（切换调参或标定页不丢曲线）；
 - **连接配置与总线扫描弹窗**：内置 `G431 直驱 (ch1 · 500K/2M · N1)`、`AT32 Yaw 关节 (ch0 · 1M/5M · N7)` 与 `离线仿真 Mock (40:1)` 三张预设卡片，支持一键扫描 CAN-FD 在线节点（`1..16`）并自动探测 `ControlCANFD.dll` 与 `outputs/**/ota_pkg`；
-- **6 大核心功能页**：双屏独立物理 Y 轴专业示波器（目标 `Ref` 虚线 vs 实测 `Meas` 实线、十字准星读数、缩放平移与 CSV/PNG 导出）+ DWT/8 项自检、工程化 5D 参数中心（Quick Tune 调参卡片 + 71 项参数表 + 中文枚举下拉 + 未写入/未落盘高亮与批量写参）、产线标定与闭环验收、20 kHz 片上高速示波器与 DFT、Bode 扫频与一键 Notch、64B 黑匣子与 CAN-FD OTA；
+- **6 大核心功能页**：双屏独立物理 Y 轴专业示波器（目标 `Ref` 虚线 vs 实测 `Meas` 实线、十字准星读数、缩放平移与 CSV/PNG 导出）+ DWT/8 项自检、工程化 5D 参数中心（Quick Tune 调参卡片 + 72 项参数表 + 中文枚举下拉 + 未写入/未落盘高亮与批量写参）、产线标定与闭环验收、20 kHz 片上高速示波器与 DFT、Bode 扫频与一键 Notch、64B 黑匣子与 CAN-FD OTA；
 - **强安全门禁**：所有运动控制、方波/正弦激励、扫频与运动标定均需手动打开顶部「允许运动」开关；全局红色「急停」按钮（快捷键 `Space`）及 `Ctrl+C` 退出服务时自动中止一切在途任务并下发 `Type 110` 关波停机。
 
 ## 诊断与双编计量扩展（`Type 129`）

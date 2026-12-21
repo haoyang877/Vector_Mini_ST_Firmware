@@ -13,9 +13,9 @@
 #define MIT_SETTLED_CREEP_MAX_RAD_S 0.070f      /* 输出轴 4.0°/s */
 #define MIT_SETTLED_LEAD_S 0.035f               /* 35 ms 预测冻结防过冲 */
 #define MIT_SETTLED_WINDOW_RAD 0.000872665f     /* 输出轴 0.05° 预测窗 */
-#define MIT_ROLL_DEADBAND_RAD 0.00215f          /* 直驱轴静稳死区 0.123° */
-#define MIT_ROLL_FULL_RAD 0.00279f              /* 直驱轴 0.16° 全权重 */
-#define MIT_SETTLED_DEADBAND_RAD 0.00227f       /* 减速轴 0.13° 死区冻结 */
+#define MIT_ROLL_DEADBAND_RAD 0.00166f          /* 直驱轴静稳死区 0.095°（锁死 1 mrad 量化最坏 <=0.124°） */
+#define MIT_ROLL_FULL_RAD 0.00227f              /* 直驱轴 0.130° 全权重 */
+#define MIT_SETTLED_DEADBAND_RAD 0.00166f       /* 减速轴 0.095° 死区冻结（锁死 1 mrad 量化最坏 <=0.124°） */
 #define MIT_ROLL_UNLOAD_A_S 1.5f                /* 直驱轴静稳退流速率 A/s */
 #define MIT_MOTION_SPEED_FULL_RAD_S 0.55f       /* 减速轴低速全权扰动积分上限 */
 #define MIT_MOTION_SPEED_ZERO_RAD_S 1.05f       /* 减速轴高速卸载门限 */
@@ -155,6 +155,7 @@ static float mit_terminal_current(CyclicMitCtrl *mit,
 
 float CyclicMitCtrl_Step(CyclicMitCtrl *mit,
                          MotionKernelState *motion,
+                         LoadFilterBank *filters,
                          const MotorConfig *cfg,
                          const LoadModel *load,
                          const AxisFeedback *fb,
@@ -199,10 +200,12 @@ float CyclicMitCtrl_Step(CyclicMitCtrl *mit,
                                                     dt_s);
     }
 
-    float iq_out_a = MathFast_Clamp(
-        MathFast_Clamp(requested_a, prev_iq_a - slew_a, prev_iq_a + slew_a),
-        -current_limit_a,
-        current_limit_a);
+    float iq_out_a = MathFast_Clamp(requested_a, prev_iq_a - slew_a, prev_iq_a + slew_a);
+    if (filters != NULL)
+    {
+        iq_out_a = LoadFilterBank_Step(filters, iq_out_a);
+    }
+    iq_out_a = MathFast_Clamp(iq_out_a, -current_limit_a, current_limit_a);
 
     /* 通过显式无扰交还接口同步外环状态，使 15 ms 缺流或显式 DISARM 交还普通位置环零跳变 */
     float kt = cfg->electrical.torque_constant_nm_per_a;

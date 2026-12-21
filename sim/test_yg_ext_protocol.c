@@ -1076,6 +1076,75 @@ static void test_5_cyclic_position_and_mit_stream(YgProtoTestCtx *ctx)
         assert(rep.payload_length == 4U && YgProtocol_ReadU16Le(rep.payload) == 2U);
         assert(Protocol_Init(svc, link, 6U) == PLAT_OK);
 
+        /* H4.5. 周期 MIT 0.095 deg 死区收紧 + 8 Hz Notch 陷波链路验证 */
+        {
+            CyclicMitCtrl mit;
+            memset(&mit, 0, sizeof(mit));
+            mit.iq_per_nm = 1.0f / 3.2f;
+            mit.kp_nm_per_rad = 60.0f;
+            mit.kd_nm_per_rad_s = 2.0f;
+            mit.slew_a_per_tick = 1.0f;
+            mit.ki_a_per_out_rad_s = 15.0f;
+            mit.integral_limit_a = 1.0f;
+            mit.terminal_integral = true;
+            mit.settled = true;
+
+            MotionKernelState mstate;
+            MotionCtrl_Reset(&mstate, 0.0f, 0.0f);
+            LoadModel lmod;
+            LoadModel_InitDefault(&lmod);
+            lmod.transmission.trans_ratio_rad_per_unit = 40.0f;
+            lmod.notch[0].enabled = true;
+            lmod.notch[0].center_freq_hz = 8.0f;
+            lmod.notch[0].quality_factor = 4.0f;
+            LoadFilterBank lbank;
+            LoadFilterBank_Configure(&lbank, &lmod, 4000.0f);
+
+            AxisFeedback fb;
+            memset(&fb, 0, sizeof(fb));
+            mit.ref_pos_rad = 0.00201f; /* 0.115 deg > 0.095 deg 新死区 -> 须主动积分收敛 */
+            for (int k = 0; k < 200; ++k)
+            {
+                (void)CyclicMitCtrl_Step(
+                    &mit, &mstate, NULL, &axis->active_cfg, &lmod, &fb, 0.0f, 0.00025f, 3.0f);
+            }
+            assert(mit.integral_a > 0.0005f);
+
+            mit.integral_a = 0.0f;
+            mit.ref_pos_rad = 0.00140f; /* 0.080 deg < 0.095 deg 死区 -> 须冻结零漂 */
+            for (int k = 0; k < 200; ++k)
+            {
+                (void)CyclicMitCtrl_Step(
+                    &mit, &mstate, NULL, &axis->active_cfg, &lmod, &fb, 0.0f, 0.00025f, 3.0f);
+            }
+            assert(fabsf(mit.integral_a) < 1e-6f);
+
+            mit.terminal_integral = false;
+            mit.kp_nm_per_rad = 0.0f;
+            mit.kd_nm_per_rad_s = 0.0f;
+            mit.ref_pos_rad = 0.0f;
+            double sum_y = 0.0;
+            double sum_y2 = 0.0;
+            float prev_iq = -1.5f;
+            for (int k = 0; k < 8000; ++k)
+            {
+                float t = (float)k * 0.00025f;
+                mit.ref_ff_nm = (-1.5f + 0.3f * sinf(PLAT_TWO_PI * 8.0f * t)) / mit.iq_per_nm;
+                float iq = CyclicMitCtrl_Step(
+                    &mit, &mstate, &lbank, &axis->active_cfg, &lmod, &fb, prev_iq, 0.00025f, 3.0f);
+                prev_iq = iq;
+                if (k >= 4000)
+                {
+                    sum_y += (double)iq;
+                    sum_y2 += (double)iq * (double)iq;
+                }
+            }
+            double mean_y = sum_y / 4000.0;
+            double rms_ac = sqrt(fmax(0.0, sum_y2 / 4000.0 - mean_y * mean_y));
+            double atten_db = 20.0 * log10((rms_ac + 1e-9) / (0.3 / sqrt(2.0)));
+            assert(fabs(mean_y - (-1.5)) < 0.005 && atten_db < -30.0);
+        }
+
 }
 
 static void test_6_roll_direct_drive_hold_regression(void)

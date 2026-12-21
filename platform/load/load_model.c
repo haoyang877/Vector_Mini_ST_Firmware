@@ -46,29 +46,34 @@ PlatformStatus LoadModel_Validate(LoadModel *load)
     LoadDynamics *dyn = &load->dynamics;
     LoadProtectionSpec *pr = &load->protection;
 
+    const float nonneg[] = {
+        tr->backlash_units,
+        dyn->inertia_eq,
+        dyn->viscous_damping,
+        dyn->coulomb_friction,
+        dyn->gravity_amp_effort,
+        pr->dob_bandwidth_hz,
+        pr->dob_comp_gain,
+        pr->max_output_effort,
+        pr->collision_effort_thr,
+        pr->stall_effort_thr,
+        pr->stall_vel_thr,
+    };
     if (!is_pos_finite(tr->trans_ratio_rad_per_unit) || !is_pos_finite(tr->drive_efficiency) ||
         tr->drive_efficiency > 1.0f || !is_pos_finite(tr->backdrive_efficiency) ||
         tr->backdrive_efficiency > 1.0f ||
         (tr->output_direction != 1 && tr->output_direction != -1) ||
-        !is_nonneg_finite(tr->backlash_units))
+        !is_pos_finite(dyn->friction_vel_smooth) || !isfinite(dyn->static_bias_effort) ||
+        !isfinite(dyn->gravity_zero_phase) || pr->dob_comp_gain > 0.95f)
     {
         return PLAT_ERR_OUT_OF_RANGE;
     }
-
-    if (!is_nonneg_finite(dyn->inertia_eq) || !is_nonneg_finite(dyn->viscous_damping) ||
-        !is_nonneg_finite(dyn->coulomb_friction) || !is_pos_finite(dyn->friction_vel_smooth) ||
-        !isfinite(dyn->static_bias_effort) || !is_nonneg_finite(dyn->gravity_amp_effort) ||
-        !isfinite(dyn->gravity_zero_phase))
+    for (size_t i = 0U; i < sizeof(nonneg) / sizeof(nonneg[0]); ++i)
     {
-        return PLAT_ERR_OUT_OF_RANGE;
-    }
-
-    if (!is_nonneg_finite(pr->dob_bandwidth_hz) || !is_nonneg_finite(pr->dob_comp_gain) ||
-        pr->dob_comp_gain > 0.95f || !is_nonneg_finite(pr->max_output_effort) ||
-        !is_nonneg_finite(pr->collision_effort_thr) || !is_nonneg_finite(pr->stall_effort_thr) ||
-        !is_nonneg_finite(pr->stall_vel_thr))
-    {
-        return PLAT_ERR_OUT_OF_RANGE;
+        if (!is_nonneg_finite(nonneg[i]))
+        {
+            return PLAT_ERR_OUT_OF_RANGE;
+        }
     }
 
     return PLAT_OK;

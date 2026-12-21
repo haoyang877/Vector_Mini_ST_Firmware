@@ -217,6 +217,7 @@ bool CyclicStream_TryStepRun(AxisRuntime *axis,
         float prev_iq = isfinite(axis->last_iq_ref_a) ? axis->last_iq_ref_a : 0.0f;
         *out_iq_ref_a = CyclicMitCtrl_Step(&cs->mit,
                                            &axis->motion,
+                                           &axis->load_filters,
                                            &axis->active_cfg,
                                            &axis->active_load,
                                            fb,

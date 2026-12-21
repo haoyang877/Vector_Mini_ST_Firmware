@@ -186,7 +186,25 @@ static float run_speed_pi_effort(MotionKernelState *motion,
     }
     motion->prev_speed_ref = motion->speed_ramped;
 
-    float err = motion->speed_ramped - speed_fb;
+    float speed_pi_ref = motion->speed_ramped;
+    float beta = cfg->tuning.speed_ref_weight;
+    if (ramp_speed && beta < 0.999f && cfg->tuning.speed_ki > 1e-6f && cfg->tuning.speed_kp > 1e-6f)
+    {
+        /* 2-DOF 速度环等效参考预滤波：R_eff(s) = (b*Kp*s + Ki)/(Kp*s + Ki) * R(s)
+         * 消除标准 PI 闭环零点过冲，同时 100% 保持抗负载突加扰动刚度，且无高速积分偏置饱和。 */
+        float tau_z = cfg->tuning.speed_kp / cfg->tuning.speed_ki;
+        motion->speed_ref_lpf +=
+            (dt_s / (tau_z + dt_s)) * (motion->speed_ramped - motion->speed_ref_lpf);
+        speed_pi_ref = beta * motion->speed_ramped + (1.0f - beta) * motion->speed_ref_lpf;
+        ff_vel_ref = speed_pi_ref;
+        ref_accel = 0.0f;
+    }
+    else
+    {
+        motion->speed_ref_lpf = motion->speed_ramped;
+    }
+
+    float err = speed_pi_ref - speed_fb;
     /* 物理负载动力学前馈（仅吃轨迹前馈速度 ff_vel_ref，不吃闭环误差项）+ 外部前馈 + DOB 残差抵消 */
     float ff_effort = LoadModel_ComputeFeedforwardEffort(load, pos_fb, ff_vel_ref, ref_accel) +
                       ext_ff_effort + dob_comp_effort;
@@ -265,6 +283,7 @@ void MotionCtrl_Reset(MotionKernelState *motion, float current_pos, float curren
 {
     memset(motion, 0, sizeof(*motion));
     motion->speed_ramped = current_vel;
+    motion->speed_ref_lpf = current_vel;
     motion->prev_speed_ref = current_vel;
     motion->otg_pos = current_pos;
     motion->otg_vel = current_vel;
@@ -453,6 +472,7 @@ void MotionCtrl_SyncFromExternalEffort(MotionKernelState *motion,
     }
     motion->speed_integral_effort = tracked_effort_nm;
     motion->speed_ramped = ref_vel_rad_s;
+    motion->speed_ref_lpf = ref_vel_rad_s;
     motion->prev_speed_ref = ref_vel_rad_s;
     motion->otg_pos = ref_pos_rad;
     motion->otg_vel = ref_vel_rad_s;

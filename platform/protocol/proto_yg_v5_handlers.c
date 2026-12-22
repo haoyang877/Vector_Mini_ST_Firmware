@@ -22,6 +22,18 @@
 #define YG_SHORTCUT_PID_POS_KP 0x0409U
 #define YG_SHORTCUT_PID_POS_KD 0x040AU
 
+static PLAT_COLD_FUNC void
+put_scaled_i16(uint8_t *dst, float val, float scale, uint16_t flag, uint16_t *valid)
+{
+    ByteCodec_WriteI16Le(dst, (int16_t)YgExt_ScaleClamp(val, scale, INT16_MAX, flag, valid));
+}
+
+static PLAT_COLD_FUNC uint32_t reply_err_4b(uint8_t *rep, uint16_t code)
+{
+    ByteCodec_WriteU16Le(rep, code);
+    return 4U;
+}
+
 static uint32_t
 encode_feedback_44b(const DriveService *svc, uint16_t code, uint16_t seq, uint8_t out[44])
 {
@@ -39,23 +51,13 @@ encode_feedback_44b(const DriveService *svc, uint16_t code, uint16_t seq, uint8_
     ByteCodec_WriteU32Le(out + 16U, YG_INVALID_I32);
     ByteCodec_WriteI32Le(
         out + 20U, YgExt_ScaleClamp(tel.joint_vel_rad_s, 1000.0f, INT32_MAX, YG_FB_VALID_VEL, &valid));
-    ByteCodec_WriteI16Le(
-        out + 26U, (int16_t)YgExt_ScaleClamp(tel.vbus_v, 100.0f, INT16_MAX, YG_FB_VALID_VBUS, &valid));
+    put_scaled_i16(out + 26U, tel.vbus_v, 100.0f, YG_FB_VALID_VBUS, &valid);
     ByteCodec_WriteU16Le(out + 28U, YG_INVALID_I16);
     ByteCodec_WriteU16Le(out + 30U, YG_INVALID_I16);
-    ByteCodec_WriteI16Le(
-        out + 32U, (int16_t)YgExt_ScaleClamp(tel.iq_a, 1000.0f, INT16_MAX, YG_FB_VALID_IQ, &valid));
-    ByteCodec_WriteI16Le(
-        out + 34U,
-        (int16_t)YgExt_ScaleClamp(tel.motor_temp_c, 100.0f, INT16_MAX, YG_FB_VALID_MOTOR_TEMP, &valid));
-    ByteCodec_WriteI16Le(
-        out + 36U,
-        (int16_t)YgExt_ScaleClamp(
-            tel.torque_est_nm, 1000.0f, INT16_MAX, YG_FB_VALID_TORQUE_OR_VQ, &valid));
-    ByteCodec_WriteI16Le(
-        out + 38U,
-        (int16_t)YgExt_ScaleClamp(
-            tel.dist_effort_est, 1000.0f, INT16_MAX, YG_FB_VALID_DIST_OR_VD, &valid));
+    put_scaled_i16(out + 32U, tel.iq_a, 1000.0f, YG_FB_VALID_IQ, &valid);
+    put_scaled_i16(out + 34U, tel.motor_temp_c, 100.0f, YG_FB_VALID_MOTOR_TEMP, &valid);
+    put_scaled_i16(out + 36U, tel.torque_est_nm, 1000.0f, YG_FB_VALID_TORQUE_OR_VQ, &valid);
+    put_scaled_i16(out + 38U, tel.dist_effort_est, 1000.0f, YG_FB_VALID_DIST_OR_VD, &valid);
     ByteCodec_WriteU16Le(out + 24U, valid);
     out[40] = YgExt_GetNodeId();
     out[41] = tel.fault_bits != 0U ? YG_WIRE_STATE_FAULT : YgExt_MapStateToWire(tel.state);
@@ -219,13 +221,11 @@ handle_v5_diagnostics(const DriveService *svc, const yg_protocol_frame_view_t *r
 {
     if (req->payload_length > 1U)
     {
-        ByteCodec_WriteU16Le(rep, YG_RES_BAD_LENGTH);
-        return 4U;
+        return reply_err_4b(rep, YG_RES_BAD_LENGTH);
     }
     if (svc->read_diagnostics == NULL)
     {
-        ByteCodec_WriteU16Le(rep, YG_RES_UNSUPPORTED);
-        return 4U;
+        return reply_err_4b(rep, YG_RES_UNSUPPORTED);
     }
     uint8_t op = req->payload_length == 1U ? req->payload[0] : 0U;
     AxisDiagnostics d;
@@ -277,13 +277,11 @@ handle_v5_scope(const DriveService *svc, const yg_protocol_frame_view_t *req, ui
 {
     if (svc->scope_arm == NULL || svc->scope_read == NULL)
     {
-        ByteCodec_WriteU16Le(rep, YG_RES_UNSUPPORTED);
-        return 4U;
+        return reply_err_4b(rep, YG_RES_UNSUPPORTED);
     }
     if (req->payload_length < 1U)
     {
-        ByteCodec_WriteU16Le(rep, YG_RES_BAD_LENGTH);
-        return 4U;
+        return reply_err_4b(rep, YG_RES_BAD_LENGTH);
     }
     uint8_t op = req->payload[0];
     AxisScopeStatus sst;
@@ -295,8 +293,7 @@ handle_v5_scope(const DriveService *svc, const yg_protocol_frame_view_t *req, ui
         {
             if (req->payload_length != 8U)
             {
-                ByteCodec_WriteU16Le(rep, YG_RES_BAD_LENGTH);
-                return 4U;
+                return reply_err_4b(rep, YG_RES_BAD_LENGTH);
             }
             st = svc->scope_arm(svc->user_ctx,
                                 0U,
@@ -345,8 +342,7 @@ handle_v5_scope(const DriveService *svc, const yg_protocol_frame_view_t *req, ui
         }
         return 6U + (uint32_t)got * 16U;
     }
-    ByteCodec_WriteU16Le(rep, YG_RES_BAD_FIELD);
-    return 4U;
+    return reply_err_4b(rep, YG_RES_BAD_FIELD);
 }
 
 bool YgExt_HandleV5Message(const DriveService *svc,

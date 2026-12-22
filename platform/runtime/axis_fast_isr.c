@@ -283,14 +283,9 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
         float cog_gain = axis->active_cfg.tuning.cogging_comp_gain;
         if (cog_gain > 0.0f)
         {
-            float abs_w = fabsf(fb->rotor_vel_rad_s);
-            /* 低中速全补偿，高速按电流环带宽自适应平滑渐出，避免高齿频相移叠加 */
-            float taper = (abs_w <= axis->cog_taper_start_rad_s)
-                              ? 1.0f
-                              : MathFast_ClampFast(1.0f - (abs_w - axis->cog_taper_start_rad_s) *
-                                                              axis->cog_taper_inv_span,
-                                                   0.0f,
-                                                   1.0f);
+            /* 低中速全补偿，[1x, 2x] w_start 无分支线性渐出至 0，避免高齿频相移叠加 */
+            float taper = MathFast_ClampFast(
+                2.0f - fabsf(fb->rotor_vel_rad_s) * axis->cog_taper_inv_span, 0.0f, 1.0f);
             if (taper > 0.0f)
             {
                 int32_t lead_q15 = (int32_t)(fb->rotor_vel_rad_s * axis->cog_lead_q15_per_rad_s);
@@ -317,6 +312,11 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
         cmd_ptr = &s_freewheel_cmd;
         iq_cog_ff_a = 0.0f;
     }
+
+    axis->iq_cog_lag_a =
+        run_closed_dq
+            ? (axis->iq_cog_lag_a + axis->cog_lag_alpha * (iq_cog_ff_a - axis->iq_cog_lag_a))
+            : 0.0f;
 
     FocStepOutput foc_out;
     DriveFoc_StepFast(&axis->foc,
@@ -377,7 +377,7 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
     snap->ic_a = elec.ic_a;
     snap->id_a = foc_out.id_a;
     snap->iq_a = foc_out.iq_a;
-    snap->iq_cog_ff_a = iq_cog_ff_a;
+    snap->iq_cog_ff_a = axis->iq_cog_lag_a;
     snap->vd_v = foc_out.vd_v;
     snap->vq_v = foc_out.vq_v;
     snap->vbus_v = elec.vbus_v;
@@ -393,7 +393,7 @@ PLAT_FAST_FUNC void Axis_FastTick20kHz(AxisRuntime *axis)
     {
         float scope_iq_ref =
             (cmd_ptr->primitive == DRIVE_PRIM_CURRENT_DQ) ? (cmd_ptr->q_ref + iq_cog_ff_a) : 0.0f;
-        DiagScope_Step(axis, scope_iq_ref, foc_out.id_a, foc_out.iq_a, iq_cog_ff_a, fb);
+        DiagScope_Step(axis, scope_iq_ref, foc_out.id_a, foc_out.iq_a, axis->iq_cog_lag_a, fb);
     }
 
     snap->isr_cycles = Axis_RecordCycleStat(Mcu_CyclesNow() - start_cycles,

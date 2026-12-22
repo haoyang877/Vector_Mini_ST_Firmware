@@ -15,6 +15,7 @@
 bool McuG4_WaitRegBits(volatile const uint32_t *reg, uint32_t mask, uint32_t expected);
 void McuG4_GpioConfigPin(
     GPIO_TypeDef *port, uint32_t pin, uint32_t mode, uint32_t pull, uint32_t af);
+void McuG4_EnableIrq(IRQn_Type irqn, uint32_t priority);
 void McuG4_AdcStartTriggers(void);
 void McuG4_AdcStopTriggers(void);
 bool McuG4_CanInit(void);

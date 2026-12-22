@@ -13,6 +13,49 @@
  *   Axis_ServicePoll 事务编排及跨边界命令/遥测/参数读写门面。
  */
 
+/* 齿槽前馈总相移渐出裕量（无量纲，rad）：有效谐波总超前相角达 0.15 rad(8.6°)起线性渐出至 0.30 rad(17.2°) */
+#define COGGING_TAPER_PHASE_START_RAD 0.15f
+#define COGGING_NEFF_DEFAULT 24.0f
+#define COGGING_NEFF_MIN 1.0f
+#define COGGING_NEFF_MAX 128.0f
+#define COGGING_MIN_OMEGA_C_RAD_S 100.0f
+
+/* 由电机自身 Page A XIP 齿槽表按 Parseval 能量谱推导有效谐波阶次 N_eff = RMS(dx/dtheta)/RMS(x) */
+static PLAT_COLD_FUNC float estimate_cogging_neff(const SensorCalibView *calib)
+{
+    if ((calib->calib_flags & SENSOR_CALIB_FLAG_COGGING_LUT) == 0U ||
+        calib->cogging_lut_ma_xip == NULL || calib->cogging_lut_size < 16U)
+    {
+        return COGGING_NEFF_DEFAULT;
+    }
+    const int16_t *lut = calib->cogging_lut_ma_xip;
+    uint16_t n = calib->cogging_lut_size;
+    int32_t prev = (int32_t)lut[n - 1U];
+    float sum_e = 0.0f;
+    float sum_d = 0.0f;
+    for (uint16_t i = 0U; i < n; ++i)
+    {
+        int32_t cur = (int32_t)lut[i];
+        float fv = (float)cur;
+        float fd = (float)(cur - prev);
+        prev = cur;
+        sum_e += fv * fv;
+        sum_d += fd * fd;
+    }
+    if (sum_e <= 1.0f || sum_d <= 0.0f)
+    {
+        return COGGING_NEFF_DEFAULT;
+    }
+    float n_eff = ((float)n * (1.0f / PLAT_TWO_PI)) * sqrtf(sum_d / sum_e);
+    return MathFast_ClampFast(n_eff, COGGING_NEFF_MIN, COGGING_NEFF_MAX);
+}
+
+static PLAT_COLD_FUNC void sync_cogging_and_filters(AxisRuntime *axis)
+{
+    axis->cog_neff = estimate_cogging_neff(&axis->fusion.calib);
+    Axis_SyncSafetyAndFilters(axis);
+}
+
 void Axis_SyncSafetyAndFilters(AxisRuntime *axis)
 {
     SafetyLimits *lim = &axis->safety.limits;
@@ -46,17 +89,27 @@ void Axis_SyncSafetyAndFilters(AxisRuntime *axis)
                                    axis->fast_dt_s);
     SensorFusion_SetAbzCpr(&axis->fusion, axis->param_store.ram.abz_cpr);
 
-    /* 按电流环带宽预计算齿槽超前时间与高速渐出区间（0 ISR 除法，通用适配任意槽数与带宽） */
-    float bw_hz = axis->active_cfg.tuning.current_bandwidth_hz;
-    if (bw_hz < 100.0f)
+    /* 第一性原理拆解物理延迟：
+     * - tau_cur_s = PWM 1.5 拍 + Lq/Kp_q（自动/手动 PI 通用，供 ESO/DOB 对齐，严格传感无关）；
+     * - tau_lead_s = tau_sensor_s + tau_cur_s（仅 SPI 绝对磁编计入 0.85 拍异步预取 + 芯片采样延迟）；
+     * - w_start = phi_start / (N_eff * tau_lead_s)，由 LUT 实测谱阶次与链路延迟联合自适应推导。 */
+    float omega_c = axis->active_cfg.tuning.iq_kp * axis->active_cfg.electrical.inv_lq_h;
+    if (!(omega_c >= COGGING_MIN_OMEGA_C_RAD_S))
     {
-        bw_hz = 1000.0f;
+        omega_c = COGGING_MIN_OMEGA_C_RAD_S;
     }
-    float tau_lead_s = 1.5f * axis->fast_dt_s + (1.0f / (PLAT_TWO_PI * bw_hz));
+    float tau_cur_s = PLAT_PWM_ZOH_DELAY_TICKS * axis->fast_dt_s + (1.0f / omega_c);
+    float tau_sensor_s =
+        axis->fusion.sensor_latency_s +
+        ((axis->fusion.rotor_kind == SENSOR_KIND_SPI_ABS)
+             ? (SENSOR_SPI_PREFETCH_LEAD_TICKS * axis->fast_dt_s)
+             : 0.0f);
+    float tau_lead_s = tau_sensor_s + tau_cur_s;
     axis->cog_lead_q15_per_rad_s = tau_lead_s * PLAT_RAD_TO_Q15;
-    float bw_scale = MathFast_Clamp(bw_hz * 0.001f, 0.25f, 2.0f);
-    axis->cog_taper_start_rad_s = 40.0f * bw_scale;
-    axis->cog_taper_inv_span = 1.0f / (80.0f * bw_scale);
+    axis->cog_lag_alpha = axis->fast_dt_s / (tau_cur_s + axis->fast_dt_s);
+    float denom = axis->cog_neff * tau_lead_s;
+    axis->cog_taper_start_rad_s = COGGING_TAPER_PHASE_START_RAD / denom;
+    axis->cog_taper_inv_span = denom * (1.0f / COGGING_TAPER_PHASE_START_RAD);
 
     LoadFilterBank_Configure(&axis->load_filters, &axis->active_load, 1.0f / axis->outer_dt_s);
     DriveFoc_Configure(&axis->foc, &axis->active_cfg, axis->board, axis->fast_dt_s);
@@ -133,7 +186,7 @@ PlatformStatus Axis_Init(AxisRuntime *axis, const AxisInitOptions *opt)
         axis->mosfet_temp_c = NAN;
     }
 
-    Axis_SyncSafetyAndFilters(axis);
+    sync_cogging_and_filters(axis);
     LoadDob_Reset(&axis->load_dob, 0.0f);
 
     if (param_st != PLAT_OK)
@@ -304,6 +357,7 @@ static bool save_factory_calib_merged(AxisRuntime *axis, const CommissioningResu
     }
     SensorFusion_ApplyCalib(&axis->fusion, &new_calib, res->has_elec_zero || res->has_rotor_lut);
     Mcu_CriticalExit(primask);
+    sync_cogging_and_filters(axis);
     return true;
 }
 
@@ -321,6 +375,7 @@ static void poll_commissioning_save(AxisRuntime *axis)
         CommSaveKind save_kind = (CommSaveKind)axis->pending_comm_save;
         axis->pending_comm_save = (uint8_t)COMM_SAVE_NONE;
 
+        bool save_ok = false;
         if (save_kind == COMM_SAVE_USER_PAGE_B || save_kind == COMM_SAVE_ZERO_PAGE_B)
         {
             if (save_kind == COMM_SAVE_USER_PAGE_B)
@@ -355,26 +410,23 @@ static void poll_commissioning_save(AxisRuntime *axis)
             {
                 axis->param_store.ram_revision++;
             }
-            PlatformStatus st_save = Axis_SaveUserParams(axis);
-            axis->last_comm_result =
-                (uint8_t)((st_save == PLAT_OK) ? COMM_RES_SUCCEEDED : COMM_RES_SAVE_FAILED);
-            axis->last_comm_committed = (st_save == PLAT_OK) ? 1U : 0U;
+            save_ok = (Axis_SaveUserParams(axis) == PLAT_OK);
         }
         else if (save_kind == COMM_SAVE_CALIB_PAGE_A)
         {
-            if (!Commissioning_Finalize(&axis->commissioning) ||
-                !save_factory_calib_merged(axis, Commissioning_GetResult(&axis->commissioning)))
+            save_ok = Commissioning_Finalize(&axis->commissioning) &&
+                      save_factory_calib_merged(axis, Commissioning_GetResult(&axis->commissioning));
+            if (!save_ok)
             {
                 axis->pending_comm_fault = FAULT_BIT_CALIBRATION_FAIL;
-                axis->last_comm_result = (uint8_t)COMM_RES_SAVE_FAILED;
-                axis->last_comm_committed = 0U;
-            }
-            else
-            {
-                axis->last_comm_result = (uint8_t)COMM_RES_SUCCEEDED;
-                axis->last_comm_committed = 1U;
             }
         }
+        else
+        {
+            return;
+        }
+        axis->last_comm_result = (uint8_t)(save_ok ? COMM_RES_SUCCEEDED : COMM_RES_SAVE_FAILED);
+        axis->last_comm_committed = save_ok ? 1U : 0U;
     }
 }
 #else

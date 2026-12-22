@@ -270,7 +270,8 @@ PLAT_FAST_NOINLINE void SensorFusion_StepFast(SensorFusionContext *ctx,
             out_fb->rotor_vel_rad_s = ctx->pll_vel_rad_s;
             out_fb->elec_vel_rad_s = ctx->pll_vel_rad_s * (float)ctx->pole_pairs;
             out_fb->sensor_latency_s =
-                ctx->sensor_latency_s + (ctx->spi_pipeline_prefetched ? (0.85f * dt_s) : 0.0f);
+                ctx->sensor_latency_s +
+                (ctx->spi_pipeline_prefetched ? (SENSOR_SPI_PREFETCH_LEAD_TICKS * dt_s) : 0.0f);
             ctx->spi_pipeline_prefetched = false;
             out_fb->active_source = ctx->rotor_kind;
             if (SensorFrontend_AbzIndexLocked(ctx))

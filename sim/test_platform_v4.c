@@ -1291,6 +1291,8 @@ static void test_11_cogging_calibration_and_compensation(void)
     printf("  Calib Cogging LUT: dc=%.2f mA, 24th=%.1f mA (true 533.3 mA)\n", dc_ma, h24_ma);
     assert(fabsf(dc_ma) < 3.0f);
     assert(h24_ma > 450.0f && h24_ma < 620.0f);
+    /* 热标定写入 Page A 后免重启即刻从 512 点表自动推导 N_eff≈24 并刷新渐出速度 */
+    assert(axis.cog_taper_start_rad_s > 20.0f && axis.cog_taper_start_rad_s < 25.0f);
 
     /* 3. 冷重启后热切换 0x0206U (0.0 vs 1.0)，验证 20 kHz 齿槽前馈抑振 > 75% */
     static AxisRuntime reboot;
@@ -1312,7 +1314,31 @@ static void test_11_cogging_calibration_and_compensation(void)
            reduction_pct);
     assert(ripple_off > 0.05f);
     assert(ripple_on < 0.25f * ripple_off);
-    puts("[PASS] Test 11: Cogging Torque Calibration (512-pt XIP) + 20kHz Feedforward Compensation");
+    assert(reboot.cog_lag_alpha > 0.15f && reboot.cog_lag_alpha < 0.22f);
+    assert(reboot.cog_taper_start_rad_s > 20.0f && reboot.cog_taper_start_rad_s < 25.0f);
+
+    /* 4. 验证高速区 (w_rotor = 50 rad/s > 2 * w_start ≈ 45 rad/s) 齿槽前馈平滑渐出至 0 */
+    assert(Axis_WriteParam(&reboot, (uint16_t)PARAM_ID_max_speed, PARAM_TYPE_F32, f32_to_bits(60.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&reboot, (uint16_t)PARAM_ID_max_accel, PARAM_TYPE_F32, f32_to_bits(500.0f)) ==
+           PLAT_OK);
+    AxisCommand hi_cmd;
+    memset(&hi_cmd, 0, sizeof(hi_cmd));
+    hi_cmd.op = CMD_OP_SET_TARGET;
+    hi_cmd.mode = CTRL_MODE_SPEED;
+    hi_cmd.payload.speed.speed_rad_s = 50.0f;
+    assert(Axis_PostCommand(&reboot, &hi_cmd));
+    run_sim_ticks(&reboot, 1U, 10000U); /* 0.5 s 加速至 50 rad/s（超过 2 * w_start） */
+    AxisTelemetry hi_tel;
+    Axis_ReadTelemetry(&reboot, &hi_tel);
+    float hi_cog_abs = fabsf(reboot.fast_status_buf[reboot.fast_status_idx].iq_cog_ff_a);
+    printf("  Cogging High-Speed Taper @ %.1f rad/s (w_start=%.1f): |iq_cog_lag|=%.5f A\n",
+           hi_tel.joint_vel_rad_s,
+           reboot.cog_taper_start_rad_s,
+           hi_cog_abs);
+    assert(fabsf(hi_tel.joint_vel_rad_s) > 2.0f * reboot.cog_taper_start_rad_s);
+    assert(hi_cog_abs < 1e-3f);
+    puts("[PASS] Test 11: Cogging Torque Calibration (512-pt XIP) + 20kHz Feedforward & High-Speed Taper");
 }
 
 static void test_12_foc_voltage_circle_anti_windup_recovery(void)
@@ -2904,6 +2930,202 @@ static void test_23_2dof_speed_ip_eso_ladrc_and_cyclic_notch(void)
     puts("[PASS] Test 23: 2-DOF Speed PI/IP & 20kHz ESO-LADRC Disturbance Rejection");
 }
 
+static void save_synthetic_cogging_page_a(uint8_t axis_idx,
+                                          float dc_ma,
+                                          float amp_a,
+                                          float order_a,
+                                          float amp_b,
+                                          float order_b)
+{
+    static uint8_t blob[sizeof(FactoryCalibBlobHeader) + 512U * sizeof(int16_t)];
+    FactoryCalibBlobHeader hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic = FACTORY_CALIB_MAGIC;
+    hdr.version = FACTORY_CALIB_VERSION;
+    hdr.rotor_direction = 1;
+    hdr.output_direction = 1;
+    hdr.calib_flags = SENSOR_CALIB_FLAG_ELEC_ZERO | SENSOR_CALIB_FLAG_COGGING_LUT;
+    hdr.cogging_lut_count = 512U;
+
+    int16_t *lut = (int16_t *)(blob + sizeof(hdr));
+    for (uint32_t i = 0U; i < 512U; ++i)
+    {
+        float th = PLAT_TWO_PI * (float)i / 512.0f;
+        float v = dc_ma + amp_a * sinf(order_a * th) + amp_b * sinf(order_b * th);
+        lut[i] = (int16_t)lrintf(v);
+    }
+    memcpy(blob, &hdr, sizeof(hdr));
+    uint32_t crc = MathFast_Crc32(blob, sizeof(blob));
+    memcpy(blob + offsetof(FactoryCalibBlobHeader, crc32), &crc, sizeof(crc));
+
+    static ParamStoreContext store;
+    SensorCalibView view;
+    assert(ParamStore_SaveFactoryCalib(&store, axis_idx, blob, sizeof(blob), &view) == PLAT_OK);
+}
+
+static void test_24_cogging_universal_timing_and_multi_topology(void)
+{
+    static AxisRuntime axis;
+    AxisInitOptions base_opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+        .spi_profile = NULL,
+    };
+
+    /* 1. 反例 A（极槽解耦）：4pp/24槽 与 14pp/24槽 同表同带宽，渐出角速度必须严格相等且吻合第一性原理 */
+    SimMcu_ResetAll();
+    save_synthetic_cogging_page_a(0U, 0.0f, 400.0f, 24.0f, 0.0f, 0.0f);
+    assert(Axis_Init(&axis, &base_opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, (uint16_t)PARAM_ID_motor_pole_pairs, PARAM_TYPE_U32, 4U) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis,
+                           (uint16_t)PARAM_ID_current_bandwidth_hz,
+                           PARAM_TYPE_F32,
+                           f32_to_bits(1000.0f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 20U);
+    float w_4pp_24 = axis.cog_taper_start_rad_s;
+
+    assert(Axis_WriteParam(&axis, (uint16_t)PARAM_ID_motor_pole_pairs, PARAM_TYPE_U32, 14U) ==
+           PLAT_OK);
+    run_sim_ticks(&axis, 1U, 20U);
+    float w_14pp_24 = axis.cog_taper_start_rad_s;
+    float expected_n24 = (512.0f / PLAT_PI) * sinf(24.0f * PLAT_PI / 512.0f);
+    float expected_tau_lead_def_1k =
+        (0.85f * 5e-5f + 2.0e-6f) + (1.5f * 5e-5f + 1.0f / (PLAT_TWO_PI * 1000.0f));
+    float expected_w24 = 0.15f / (expected_n24 * expected_tau_lead_def_1k);
+    assert(fabsf(w_4pp_24 - w_14pp_24) < 1e-4f);
+    assert(fabsf(w_4pp_24 - expected_w24) / expected_w24 < 0.02f);
+
+    /* 2. 反例 B（多极槽谱阶次自适应）：12槽 / 24槽 / 36槽 / 24+72 复合谐波 */
+    SimMcu_ResetAll();
+    save_synthetic_cogging_page_a(0U, 0.0f, 400.0f, 12.0f, 0.0f, 0.0f);
+    assert(Axis_Init(&axis, &base_opt) == PLAT_OK);
+    float w_12 = axis.cog_taper_start_rad_s;
+
+    SimMcu_ResetAll();
+    save_synthetic_cogging_page_a(0U, 0.0f, 400.0f, 36.0f, 0.0f, 0.0f);
+    assert(Axis_Init(&axis, &base_opt) == PLAT_OK);
+    float w_36 = axis.cog_taper_start_rad_s;
+
+    SimMcu_ResetAll();
+    save_synthetic_cogging_page_a(0U, 0.0f, 400.0f, 24.0f, 250.0f, 72.0f);
+    assert(Axis_Init(&axis, &base_opt) == PLAT_OK);
+    float w_comp = axis.cog_taper_start_rad_s;
+
+    assert(w_12 / w_4pp_24 > 1.95f && w_12 / w_4pp_24 < 2.05f);
+    assert(w_36 / w_4pp_24 > 0.64f && w_36 / w_4pp_24 < 0.70f);
+    assert(w_comp < 0.62f * w_4pp_24);
+
+    /* 3. 反例 C（传感链路分离）：MT6835 SPI_ABS vs ABZ_QUAD
+     *    超前时间精确相差 0.85*dt + 2.5 us = 45.0 us；ESO/DOB 对齐 alpha 仅依赖纯电流环滞后而严守传感无关 */
+    SimMcu_ResetAll();
+    save_synthetic_cogging_page_a(0U, 0.0f, 400.0f, 24.0f, 0.0f, 0.0f);
+    AxisInitOptions spi_opt = base_opt;
+    spi_opt.spi_profile = SensorFusion_GetMt6835Profile();
+    assert(Axis_Init(&axis, &spi_opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis,
+                           (uint16_t)PARAM_ID_current_bandwidth_hz,
+                           PARAM_TYPE_F32,
+                           f32_to_bits(1800.0f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 20U);
+    float tau_lead_spi = axis.cog_lead_q15_per_rad_s * PLAT_Q15_TO_RAD;
+    float alpha_spi = axis.cog_lag_alpha;
+    float w_spi_1800 = axis.cog_taper_start_rad_s;
+
+    AxisInitOptions abz_opt = base_opt;
+    abz_opt.rotor_sensor = SENSOR_KIND_ABZ_QUAD;
+    assert(Axis_Init(&axis, &abz_opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis,
+                           (uint16_t)PARAM_ID_current_bandwidth_hz,
+                           PARAM_TYPE_F32,
+                           f32_to_bits(1800.0f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 20U);
+    float tau_lead_abz = axis.cog_lead_q15_per_rad_s * PLAT_Q15_TO_RAD;
+    float alpha_abz = axis.cog_lag_alpha;
+    float w_abz_1800 = axis.cog_taper_start_rad_s;
+
+    float expected_tau_cur_1800 = 1.5f * 5e-5f + 1.0f / (PLAT_TWO_PI * 1800.0f);
+    float expected_alpha_1800 = 5e-5f / (expected_tau_cur_1800 + 5e-5f);
+    assert(fabsf((tau_lead_spi - tau_lead_abz) - 45.0e-6f) < 0.5e-6f);
+    assert(fabsf(alpha_spi - alpha_abz) < 1e-6f);
+    assert(fabsf(alpha_spi - expected_alpha_1800) < 1e-3f);
+    assert(w_abz_1800 > 1.20f * w_spi_1800);
+
+    /* 4. 反例 D（宽范围带宽缩放 + 手动 PI 模式下直接由 Kp/Lq 推导电流带宽） */
+    assert(Axis_Init(&axis, &spi_opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis,
+                           (uint16_t)PARAM_ID_current_bandwidth_hz,
+                           PARAM_TYPE_F32,
+                           f32_to_bits(400.0f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 20U);
+    float w_spi_400 = axis.cog_taper_start_rad_s;
+    float expected_ratio_bw =
+        (45.0e-6f + 1.5f * 5e-5f + 1.0f / (PLAT_TWO_PI * 400.0f)) / (45.0e-6f + expected_tau_cur_1800);
+    assert(fabsf((w_spi_1800 / w_spi_400) - expected_ratio_bw) / expected_ratio_bw < 0.03f);
+
+    /* 手动电流环 PI：置 current_bandwidth_hz = 0，直接写 iq_kp = lq * 2pi * 1500 */
+    float lq_h = axis.active_cfg.electrical.lq_h;
+    assert(Axis_WriteParam(&axis,
+                           (uint16_t)PARAM_ID_current_bandwidth_hz,
+                           PARAM_TYPE_F32,
+                           f32_to_bits(0.0f)) == PLAT_OK);
+    assert(Axis_WriteParam(&axis,
+                           (uint16_t)PARAM_ID_iq_kp,
+                           PARAM_TYPE_F32,
+                           f32_to_bits(lq_h * PLAT_TWO_PI * 1500.0f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 20U);
+    float expected_alpha_1500 =
+        5e-5f / (1.5f * 5e-5f + 1.0f / (PLAT_TWO_PI * 1500.0f) + 5e-5f);
+    assert(fabsf(axis.cog_lag_alpha - expected_alpha_1500) < 1e-3f);
+
+    /* 5. 反例 E（30 kHz PWM 载波频率缩放） */
+    AxisInitOptions pwm30_opt = spi_opt;
+    pwm30_opt.pwm_freq_hz = 30000U;
+    pwm30_opt.outer_freq_hz = 5000U;
+    assert(Axis_Init(&axis, &pwm30_opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis,
+                           (uint16_t)PARAM_ID_current_bandwidth_hz,
+                           PARAM_TYPE_F32,
+                           f32_to_bits(1800.0f)) == PLAT_OK);
+    run_sim_ticks(&axis, 1U, 20U);
+    float dt30 = 1.0f / 30000.0f;
+    float expected_tau_lead_30k =
+        (0.85f * dt30 + 2.5e-6f) + (1.5f * dt30 + 1.0f / (PLAT_TWO_PI * 1800.0f));
+    float tau_lead_30k = axis.cog_lead_q15_per_rad_s * PLAT_Q15_TO_RAD;
+    assert(fabsf(tau_lead_30k - expected_tau_lead_30k) < 1.0e-6f);
+    assert(axis.cog_taper_start_rad_s > 1.15f * w_spi_1800);
+
+    /* 6. 反例 F（退化全零表 / 常数表安全回退，零 NaN/Inf） */
+    SimMcu_ResetAll();
+    save_synthetic_cogging_page_a(0U, 0.0f, 0.0f, 24.0f, 0.0f, 0.0f);
+    assert(Axis_Init(&axis, &base_opt) == PLAT_OK);
+    assert(isfinite(axis.cog_taper_start_rad_s) && axis.cog_taper_start_rad_s > 0.0f);
+    assert(isfinite(axis.cog_taper_inv_span) && axis.cog_taper_inv_span > 0.0f);
+
+    SimMcu_ResetAll();
+    save_synthetic_cogging_page_a(0U, 200.0f, 0.0f, 24.0f, 0.0f, 0.0f);
+    assert(Axis_Init(&axis, &base_opt) == PLAT_OK);
+    assert(isfinite(axis.cog_taper_start_rad_s) && axis.cog_taper_start_rad_s > 0.0f);
+    assert(isfinite(axis.cog_taper_inv_span) && axis.cog_taper_inv_span > 0.0f);
+
+    printf("  Universal Cogging Timing: w_start(12/24/36/24+72)=%.1f/%.1f/%.1f/%.1f rad/s | "
+           "lead(SPI/ABZ/30k)=%.1f/%.1f/%.1f us | alpha=%.4f\n",
+           w_12,
+           w_4pp_24,
+           w_36,
+           w_comp,
+           tau_lead_spi * 1e6f,
+           tau_lead_abz * 1e6f,
+           tau_lead_30k * 1e6f,
+           alpha_spi);
+    puts("[PASS] Test 24: Universal Cogging Timing & Multi-Topology Parseval N_eff");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -2930,6 +3152,7 @@ int main(void)
     test_21_21bit_mt6835_and_model_aided_eso();
     test_22_smith_current_loop_and_30khz_mode();
     test_23_2dof_speed_ip_eso_ladrc_and_cyclic_notch();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (23/23)");
+    test_24_cogging_universal_timing_and_multi_topology();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (24/24)");
     return 0;
 }

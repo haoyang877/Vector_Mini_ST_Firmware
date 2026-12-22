@@ -20,6 +20,8 @@
 #define PLAT_U21_COUNTS 2097152U
 #define PLAT_U21_MASK 0x1FFFFFU
 #define PLAT_U21_TO_RAD (PLAT_TWO_PI / 2097152.0f)
+/* 中心对齐 PWM 固有计算 1 拍 + 零阶保持 0.5 拍总延迟（供 FOC 电压角超前与齿槽相位对齐共用） */
+#define PLAT_PWM_ZOH_DELAY_TICKS 1.5f
 
 /* 跨层公共魔数（Bootloader 交接与产品身份页） */
 #define BOOT_REQUEST_MAGIC 0x424F4F54U /* "BOOT" */

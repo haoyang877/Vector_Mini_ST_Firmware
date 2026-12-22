@@ -11,12 +11,13 @@
 
 bool VectorMiniG431_ApplyPreset(uint32_t preset_id, UserParamRam *ram)
 {
-    if (ram == NULL)
+    if (ram == NULL || preset_id > 1U)
     {
         return false;
     }
 
-    /* 统一对齐现役 STM32G431 Bootloader 与桌面工具默认 500K/2M 位时序 */
+    /* 统一对齐现役 STM32G431 Bootloader 与桌面工具默认 500K/2M 位时序及小功率板公共基线 */
+    ram->can_node_id = 1U;
     ram->can_nominal_bps = 500000U;
     ram->can_data_bps = 2000000U;
     ram->sensor_fusion_mode = (uint32_t)FUSION_MODE_SINGLE_ROTOR;
@@ -25,44 +26,35 @@ bool VectorMiniG431_ApplyPreset(uint32_t preset_id, UserParamRam *ram)
     ram->load_drive_efficiency = 1.0f;
     ram->load_backdrive_efficiency = 1.0f;
     ram->load_output_direction = 1;
+    ram->current_limit_a = 7.0f;
+    ram->rated_current_a = 5.0f;
+    ram->peak_current_a = 12.0f;
 
-    switch (preset_id)
+    if (preset_id == 0U)
     {
-    case 0U: /* 默认紧凑型直驱电机 */
-        ram->can_node_id = 1U;
-        ram->current_limit_a = 7.0f;
-        ram->rated_current_a = 5.0f;
-        ram->peak_current_a = 12.0f;
+        /* 默认紧凑型直驱电机 */
         ram->speed_pll_hz = 400.0f;
         ram->current_bandwidth_hz = 1200.0f;
         return true;
-
-    case 1U: /* HT8115-4 直驱关节/轮毂 */
-        ram->can_node_id = 1U;
-        ram->motor_pole_pairs = MINI_HT8115_POLE_PAIRS;
-        ram->motor_rs_ohm = MINI_HT8115_RS_OHM;
-        ram->motor_ld_h = MINI_HT8115_LS_H;
-        ram->motor_lq_h = MINI_HT8115_LS_H;
-        ram->motor_flux_wb = MINI_HT8115_FLUX_WB;
-        ram->speed_pll_hz = 600.0f;
-        ram->current_bandwidth_hz = 1500.0f;
-        ram->current_limit_a = 7.0f;
-        ram->rated_current_a = 5.0f;
-        ram->peak_current_a = 12.0f;
-        /* STM32G431 + HT8115-4 实机 ID_LOAD 标定空载直驱动力学基线 */
-        ram->load_inertia_eq = 0.000485f;
-        ram->load_viscous_damping = 0.0001f;
-        ram->load_coulomb_friction = 0.031f;
-        ram->speed_kp = 0.05f * MINI_HT8115_KT_NM_PER_A;
-        ram->speed_ki = 0.50f * MINI_HT8115_KT_NM_PER_A;
-        ram->pos_kp = 10.0f;
-        ram->pos_kd = 0.8f;
-        ram->max_speed = 5.0f * PLAT_TWO_PI;
-        ram->max_accel = 20.0f;
-        ram->pos_limit_enabled = 0U;
-        return true;
-
-    default:
-        return false;
     }
+
+    /* preset 1: HT8115-4 直驱关节/轮毂（STM32G431 实机 ID_LOAD 标定空载直驱动力学基线） */
+    ram->motor_pole_pairs = MINI_HT8115_POLE_PAIRS;
+    ram->motor_rs_ohm = MINI_HT8115_RS_OHM;
+    ram->motor_ld_h = MINI_HT8115_LS_H;
+    ram->motor_lq_h = MINI_HT8115_LS_H;
+    ram->motor_flux_wb = MINI_HT8115_FLUX_WB;
+    ram->speed_pll_hz = 600.0f;
+    ram->current_bandwidth_hz = 1500.0f;
+    ram->load_inertia_eq = 0.000485f;
+    ram->load_viscous_damping = 0.0001f;
+    ram->load_coulomb_friction = 0.031f;
+    ram->speed_kp = 0.05f * MINI_HT8115_KT_NM_PER_A;
+    ram->speed_ki = 0.50f * MINI_HT8115_KT_NM_PER_A;
+    ram->pos_kp = 10.0f;
+    ram->pos_kd = 0.8f;
+    ram->max_speed = 5.0f * PLAT_TWO_PI;
+    ram->max_accel = 20.0f;
+    ram->pos_limit_enabled = 0U;
+    return true;
 }

@@ -76,18 +76,13 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibCogging(CommissioningRunner *run
     {
         uint32_t bin = (uint32_t)((uint16_t)(fb->rotor_mech_q15 + 64U) >> 7U);
         int32_t iq_ma = Comm_RoundI32(iq_a * 1000.0f);
-        if (runner->stage == 1U)
+        bool fwd = (runner->stage == 1U);
+        int32_t *sum_arr = fwd ? runner->scratch->cog_ws.fwd_sum : runner->scratch->cog_ws.rev_sum;
+        uint8_t *cnt_arr = fwd ? runner->scratch->cog_ws.fwd_cnt : runner->scratch->cog_ws.rev_cnt;
+        if (cnt_arr[bin] < 255U)
         {
-            if (runner->scratch->cog_ws.fwd_cnt[bin] < 255U)
-            {
-                runner->scratch->cog_ws.fwd_sum[bin] += iq_ma;
-                runner->scratch->cog_ws.fwd_cnt[bin]++;
-            }
-        }
-        else if (runner->scratch->cog_ws.rev_cnt[bin] < 255U)
-        {
-            runner->scratch->cog_ws.rev_sum[bin] += iq_ma;
-            runner->scratch->cog_ws.rev_cnt[bin]++;
+            sum_arr[bin] += iq_ma;
+            cnt_arr[bin]++;
         }
     }
 

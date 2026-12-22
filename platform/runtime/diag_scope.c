@@ -6,6 +6,11 @@
 #include <stddef.h>
 #include <string.h>
 
+static PLAT_COLD_FUNC int16_t sat_milli(float v)
+{
+    return MathFast_SatI16(v * 1000.0f);
+}
+
 PLAT_COLD_FUNC void DiagScope_InitFaultBlackbox(DiagScopeState *sc, uint8_t outer_divider)
 {
     if (sc == NULL)
@@ -94,14 +99,14 @@ PLAT_COLD_FUNC void DiagScope_Step(AxisRuntime *axis,
     {
         const AxisTelemetry *tel = &axis->telemetry_buf[axis->telemetry_idx];
         ScopeSample *s = &axis->scratch.scope_ws[idx];
-        s->iq_ref_ma = MathFast_SatI16(iq_ref_a * 1000.0f);
-        s->iq_meas_ma = MathFast_SatI16(iq_a * 1000.0f);
-        s->id_meas_ma = MathFast_SatI16(id_a * 1000.0f);
-        s->iq_cog_ma = MathFast_SatI16(iq_cog_ff_a * 1000.0f);
-        s->vel_mrads = MathFast_SatI16(fb->joint_vel_rad_s * 1000.0f);
-        s->pos_mrad = MathFast_SatI16((fb->joint_pos_rad - sc->pos_anchor_rad) * 1000.0f);
-        s->trq_mnm = MathFast_SatI16(tel->torque_est_nm * 1000.0f);
-        s->dist_mnm = MathFast_SatI16(tel->dist_effort_est * 1000.0f);
+        s->iq_ref_ma = sat_milli(iq_ref_a);
+        s->iq_meas_ma = sat_milli(iq_a);
+        s->id_meas_ma = sat_milli(id_a);
+        s->iq_cog_ma = sat_milli(iq_cog_ff_a);
+        s->vel_mrads = sat_milli(fb->joint_vel_rad_s);
+        s->pos_mrad = sat_milli(fb->joint_pos_rad - sc->pos_anchor_rad);
+        s->trq_mnm = sat_milli(tel->torque_est_nm);
+        s->dist_mnm = sat_milli(tel->dist_effort_est);
         idx++;
     }
 
@@ -172,22 +177,22 @@ PLAT_COLD_FUNC void Axis_ReadDiagnostics(AxisRuntime *axis, bool reset_peaks, Ax
     out->fast_sensor_cycles = axis->fast_sensor_cycles_last;
     out->fast_tick_count = axis->fast_tick_count;
     out->hw_check = axis->last_hw_check;
-    const AxisFeedback fb = axis->fast_status_buf[axis->fast_status_idx].feedback;
-    const AxisTelemetry tel = axis->telemetry_buf[axis->telemetry_idx];
-    out->rotor_pos_rad = fb.rotor_pos_rad;
-    out->joint_pos_rad = fb.joint_pos_rad;
+    const AxisFeedback *fb = &axis->fast_status_buf[axis->fast_status_idx].feedback;
+    const AxisTelemetry *tel = &axis->telemetry_buf[axis->telemetry_idx];
+    out->rotor_pos_rad = fb->rotor_pos_rad;
+    out->joint_pos_rad = fb->joint_pos_rad;
     out->output_abs_rad = axis->fusion.last_output_angle_rad;
     out->output_valid = axis->fusion.last_output_valid ? 1U : 0U;
     out->dual_diff_rad =
         axis->fusion.last_output_valid
             ? MathFast_WrapPi(axis->fusion.last_output_angle_rad -
-                              MathFast_Wrap2Pi(fb.joint_pos_rad + axis->fusion.calib.joint_zero_rad))
+                              MathFast_Wrap2Pi(fb->joint_pos_rad + axis->fusion.calib.joint_zero_rad))
             : 0.0f;
-    out->iq_a = tel.iq_a;
+    out->iq_a = tel->iq_a;
     out->hall_sin_raw = axis->fusion.last_output_raw.sin_raw;
     out->hall_cos_raw = axis->fusion.last_output_raw.cos_raw;
-    out->rotor_mech_q15 = fb.rotor_mech_q15;
-    out->sensor_health = fb.health_flags;
+    out->rotor_mech_q15 = fb->rotor_mech_q15;
+    out->sensor_health = fb->health_flags;
     if (reset_peaks)
     {
         axis->fast_cycles_max = axis->fast_cycles_last;

@@ -39,24 +39,25 @@ static void svc_read_identity(void *ctx, DeviceIdentityInfo *out)
     out->boot_state = McuG4_GetBootState();
     out->profile_magic = YGI_PROFILE;
 
-    uint8_t id_raw[DEVICE_IDENTITY_RECORD_BYTES];
-    memcpy(id_raw, (const void *)(uintptr_t)TARGET_IDENTITY_BASE, sizeof(id_raw));
     DeviceIdentity prod_id;
-    if (DeviceIdentity_Decode(id_raw, &prod_id))
+    if (DeviceIdentity_Decode((const uint8_t *)(uintptr_t)TARGET_IDENTITY_BASE, &prod_id))
     {
         memcpy(out->sn, prod_id.sn, sizeof(out->sn));
         out->motor_type = prod_id.motor_type;
         out->sn_valid = true;
     }
 
-    out->target_layout[0] = TARGET_MCU;
-    out->target_layout[1] = TARGET_LAYOUT;
-    out->target_layout[2] = TARGET_PARAM_ABI;
-    out->target_layout[3] = TARGET_SCHEMA;
-    out->target_layout[4] = TARGET_APP_BASE;
-    out->target_layout[5] = TARGET_APP_BYTES;
-    out->target_layout[6] = TARGET_LOADER_BYTES;
-    out->target_layout[7] = TARGET_IDENTITY_BASE;
+    static const uint32_t k_target_layout[8] = {
+        TARGET_MCU,
+        TARGET_LAYOUT,
+        TARGET_PARAM_ABI,
+        TARGET_SCHEMA,
+        TARGET_APP_BASE,
+        TARGET_APP_BYTES,
+        TARGET_LOADER_BYTES,
+        TARGET_IDENTITY_BASE,
+    };
+    memcpy(out->target_layout, k_target_layout, sizeof(k_target_layout));
 }
 
 static bool svc_confirm_boot_image(void *ctx, uint32_t version, uint32_t crc32)

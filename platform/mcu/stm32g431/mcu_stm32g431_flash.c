@@ -280,10 +280,7 @@ void McuG4_ReadUid(uint8_t uid[12])
     for (uint32_t w = 0U; w < 3U; ++w)
     {
         uint32_t val = words[w];
-        for (uint32_t b = 0U; b < 4U; ++b)
-        {
-            uid[w * 4U + b] = (uint8_t)(val >> (b * 8U));
-        }
+        memcpy(uid + w * 4U, &val, sizeof(val));
     }
 }
 
@@ -326,7 +323,7 @@ bool McuG4_ConfirmAppImage(uint32_t version, uint32_t crc32)
     {
         return false;
     }
-    if (McuG4_GetBootState() == 1U)
+    if (descriptor_marker_valid(YGI_CONFIRM_OFFSET, YGI_CONFIRM_MAGIC))
     {
         return true;
     }
@@ -337,23 +334,17 @@ bool McuG4_ConfirmAppImage(uint32_t version, uint32_t crc32)
     {
         return false;
     }
-    uint8_t raw[8];
-    for (uint32_t i = 0U; i < 4U; ++i)
-    {
-        raw[i] = (uint8_t)(YGI_CONFIRM_MAGIC >> (24U - i * 8U));
-        raw[i + 4U] = (uint8_t)(~YGI_CONFIRM_MAGIC >> (24U - i * 8U));
-    }
-    uint32_t words[2];
-    memcpy(words, raw, sizeof(words));
+    uint32_t w0 = __REV(YGI_CONFIRM_MAGIC);
+    uint32_t w1 = ~w0;
 
     uint32_t key = Mcu_CriticalEnter();
     uint32_t acr = 0U;
     bool ok = flash_session_begin(&acr);
     if (ok)
     {
-        ok = flash_program_dw(addr, words[0], words[1]);
+        ok = flash_program_dw(addr, w0, w1);
         flash_session_end(acr, true);
     }
     Mcu_CriticalExit(key);
-    return ok && McuG4_GetBootState() == 1U;
+    return ok && descriptor_marker_valid(YGI_CONFIRM_OFFSET, YGI_CONFIRM_MAGIC);
 }

@@ -60,6 +60,9 @@ typedef struct
     float sample_latency_s; /* 传感器通信/采样固有延迟 (s)，供 FOC 1.5 拍+延迟统一超前补偿 */
 } SpiAbsChipProfile;
 
+/* 20 kHz 尾端异步 SPI 预触发相对本拍 ADC 中心采样的固有提前量（拍数，单源共享） */
+#define SENSOR_SPI_PREFETCH_LEAD_TICKS 0.85f
+
 /* 底层原子传感器原始输出（驱动 → 融合层） */
 typedef struct
 {

@@ -63,10 +63,19 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibElecZero(CommissioningRunner *ru
     return COMM_STEP_RUNNING;
 }
 
-static inline CommissioningStepStatus fail_rotor_calib(uint32_t *out_fault_bit)
+static COMM_COLD CommissioningStepStatus fail_rotor_calib(uint32_t *out_fault_bit)
 {
     *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
     return COMM_STEP_FAILED;
+}
+
+static COMM_COLD float
+step_rotor_speed_pi(CommissioningRunner *runner, float v_err, float dt_s, float i_lim)
+{
+    runner->task.rotor.spd_integral = MathFast_Clamp(
+        runner->task.rotor.spd_integral + runner->task.rotor.spd_ki * v_err * dt_s, -i_lim, i_lim);
+    return MathFast_Clamp(
+        runner->task.rotor.spd_kp * v_err + runner->task.rotor.spd_integral, -i_lim, i_lim);
 }
 
 /*
@@ -144,17 +153,9 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
         runner->task.rotor.speed_ref_e =
             Comm_SlewToward(runner->task.rotor.speed_ref_e, w_e_tgt, (w_e_tgt * 1.3333333f) * dt_s);
         float v_err = runner->task.rotor.speed_ref_e - runner->task.rotor.we_enc;
-        runner->task.rotor.spd_integral = MathFast_Clamp(
-            runner->task.rotor.spd_integral + runner->task.rotor.spd_ki * v_err * dt_s,
-            -i_cl_lim,
-            i_cl_lim);
-
         uint16_t coarse_ez = (uint16_t)((uint32_t)runner->task.rotor.start_anchor_q15 * pp);
         out_drive->elec_angle_q15 = (uint16_t)((uint32_t)directed_q15 * pp - (uint32_t)coarse_ez);
-        out_drive->q_ref = MathFast_Clamp(
-            runner->task.rotor.spd_kp * v_err + runner->task.rotor.spd_integral,
-            -i_cl_lim,
-            i_cl_lim);
+        out_drive->q_ref = step_rotor_speed_pi(runner, v_err, dt_s, i_cl_lim);
         out_drive->observer_geom_mode = OBS_GEOM_FREEZE_ALL;
 
         uint32_t st2 = ++runner->stage_ticks;
@@ -190,13 +191,8 @@ COMM_COLD CommissioningStepStatus Comm_StepCalibRotorLut(CommissioningRunner *ru
     }
 
     float v_err = w_e_tgt - obs->elec_vel_rad_s;
-    runner->task.rotor.spd_integral = MathFast_Clamp(
-        runner->task.rotor.spd_integral + runner->task.rotor.spd_ki * v_err * dt_s,
-        -i_cl_lim,
-        i_cl_lim);
     out_drive->elec_angle_q15 = (uint16_t)(obs->elec_rad * PLAT_RAD_TO_Q15);
-    out_drive->q_ref = MathFast_Clamp(
-        runner->task.rotor.spd_kp * v_err + runner->task.rotor.spd_integral, -i_cl_lim, i_cl_lim);
+    out_drive->q_ref = step_rotor_speed_pi(runner, v_err, dt_s, i_cl_lim);
 
     bool spd_ok = fabsf(obs->elec_vel_rad_s - w_e_tgt) <= 0.12f * w_e_tgt;
 

@@ -74,9 +74,7 @@ static bool fdcan_configure_internal(uint32_t nominal_bps, uint32_t data_bps)
     s_can_rx_head = 0U;
     s_can_rx_tail = 0U;
 
-    NVIC_SetPriority(FDCAN1_IT0_IRQn, G431_IRQ_PRIO_CAN);
-    NVIC_ClearPendingIRQ(FDCAN1_IT0_IRQn);
-    NVIC_EnableIRQ(FDCAN1_IT0_IRQn);
+    McuG4_EnableIrq(FDCAN1_IT0_IRQn, G431_IRQ_PRIO_CAN);
     return true;
 }
 

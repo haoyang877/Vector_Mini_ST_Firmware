@@ -222,7 +222,7 @@ PLAT_FAST_NOINLINE void DriveFoc_StepFast(FocKernelState *foc,
     float cos_out = cos_e;
     if (!cmd->direct_dq_raw && fabsf(elec_vel_rad_s) > 1.0f)
     {
-        float lead_rad = elec_vel_rad_s * (1.5f * dt_s + sensor_latency_s);
+        float lead_rad = elec_vel_rad_s * (PLAT_PWM_ZOH_DELAY_TICKS * dt_s + sensor_latency_s);
         if (fabsf(lead_rad) <= 0.35f)
         {
             float d2 = lead_rad * lead_rad;

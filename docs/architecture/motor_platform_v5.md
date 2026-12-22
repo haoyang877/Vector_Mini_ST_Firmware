@@ -116,9 +116,10 @@ AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套
 | `8` | `FACTORY_HW_CHECK` | `calib_hw_check.c` | 首板安全自检（100 ms 关波 Vbus/ADC 零偏噪声/编码器有效率与静止抖动 + 0°/120°/240° 三相微脉冲极性与 KCL 平衡），不写 Flash |
 | `9` | `CALIB_COGGING` | `calib_cogging.c` | `0.25 rev/s` 正反各 2 圈闭环扫圈双向均值抵消摩擦，生成 512 点零均值齿槽前馈表（`int16_t mA`），写入 `Page A` |
 
-20 kHz 齿槽前馈补偿在 [axis_fast_isr.c](../../platform/runtime/axis_fast_isr.c) 与 [encoder_frontend.c](../../platform/sensors/encoder_frontend.c) 中执行：
-- 仅在有感转子在线且 `cogging_comp_gain > 0` 时，按预计算的带宽自适应相位超前（`tau_lead = 1.5 * dt_fast + 1 / (2*pi*bw)`，零 ISR 除法）插值查询 `Page A` XIP 512 点表并随高速线性渐退，直接经 `iq_ff_a` 零拷贝直传 `DriveFoc_StepFast`；
-- 外环 DOB 在计算扰动估计前显式剥离 `iq_cog_ff_a`，防止齿槽补偿电流被误判为外部碰撞。
+20 kHz 齿槽前馈补偿在 [axis_fast_isr.c](../../platform/runtime/axis_fast_isr.c)、[axis_service.c](../../platform/runtime/axis_service.c) 与 [encoder_frontend.c](../../platform/sensors/encoder_frontend.c) 中执行：
+- 冷路径按第一性原理拆解物理延迟：`tau_cur = 1.5 * dt_fast + Lq / Kp_q`（自动/手动 PI 通用，供 ESO/DOB 1 阶滞后对齐 `cog_lag_alpha = dt / (tau_cur + dt)`，严格传感无关），`tau_lead = tau_sensor + tau_cur`（仅 `SPI_ABS` 计入单源共享的 `0.85 * dt_fast` 异步预取 + 芯片固有采样延迟 `sensor_latency_s`）；
+- 冷路径直接对电机自身 `Page A` XIP 512 点齿槽表按 Parseval 能量谱推导有效谐波阶次 `N_eff = (N / 2pi) * sqrt(sum(dx^2) / sum(x^2))`（零极对数假设、0 ISR 周期），按无量纲总相移裕量 `0.15 rad` 自动导出渐出起始角速度 `w_start = 0.15 / (N_eff * tau_lead)`；
+- 20 kHz 快环仅在有感转子在线且 `cogging_comp_gain > 0` 时以无分支 `taper = clamp(2 - |w_r| / w_start, 0, 1)` 与 `tau_lead` 相位超前查表输出 `iq_ff_a`；ESO 与外环 DOB 统一剥离经 `cog_lag_alpha` 对齐后的等效齿槽电流 `iq_cog_lag_a`，防止齿槽补偿被误判为外扰或碰撞。
 
 ## 5D 在线 CAN-FD 协议与双模兼容
 
@@ -144,7 +145,7 @@ AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套
 ## 当前已验证范围与待实现边界
 
 - **已实现并验证**：
-  - **一站式 9 项离线门禁（[verify.py](../../tools/verify.py)）与 GitHub CI（[ci.yml](../../.github/workflows/ci.yml)）**：全绿通过，包含 5 层全仓 81 文件严格 DAG 矩阵 + 27 份核心头文件严苛警告独立编译（`-Wdouble-promotion -Wshadow -Wundef -Werror`）+ 110 文件零 `goto` + 8 条核心控制主路径零 `#if` 校验 + 2 份目标契约与 4 个 Keil `.uvprojx` 目标双向同步校验 + 全 `platform/` 零 MCU/BOARD/LEGACY 宏扫描、自动发现产品代码生成、**23/23 全平台真物理闭环仿真（含 Test 21 21-bit 磁编+20 kHz ESO、Test 22 0.25 拍 Smith 预测+比例缩放防饱和+30 kHz FOC、Test 23 2-DOF 速度环 PI/IP 零高速饱和+20 kHz ESO-LADRC 突加负载抑制，启用 UBSan，Linux CI 启用 ASan+UBSan）** + Mini G431 TLE5012B 15-bit + 7 段 YG 扩展 CAN-FD 双模回归（含 H4.5 周期 MIT `0.095°` 稳态死区与 `8 Hz` Notch `> 30 dB` / 直流 `< 5 mA` 校验）、ARMClang `-Oz` 审计与最小零字节裁剪、AT32F456 & STM32G431 双目标声明式预算全量链接 + 零软浮点膨胀符号校验 + 官方 Loader OTA 离线复检、25 项 Python 单元测试（含 [golden_vectors.json](../../shared/protocol/golden_vectors.json) 与 [release.py](../../tools/release.py)）与产线 CLI 离线自检、Ruff 静态检查及文档链接与仓库卫生校验；
+  - **一站式 9 项离线门禁（[verify.py](../../tools/verify.py)）与 GitHub CI（[ci.yml](../../.github/workflows/ci.yml)）**：全绿通过，包含 5 层全仓 81 文件严格 DAG 矩阵 + 27 份核心头文件严苛警告独立编译（`-Wdouble-promotion -Wshadow -Wundef -Werror`）+ 110 文件零 `goto` + 8 条核心控制主路径零 `#if` 校验 + 2 份目标契约与 4 个 Keil `.uvprojx` 目标双向同步校验 + 全 `platform/` 零 MCU/BOARD/LEGACY 宏扫描、自动发现产品代码生成、**24/24 全平台真物理闭环仿真（含 Test 21 21-bit 磁编+20 kHz ESO、Test 22 0.25 拍 Smith 预测+比例缩放防饱和+30 kHz FOC、Test 23 2-DOF 速度环 PI/IP 零高速饱和+20 kHz ESO-LADRC 突加负载抑制、Test 24 多极槽 Parseval N_eff 与传感/带宽/载波延迟拆解反例，启用 UBSan，Linux CI 启用 ASan+UBSan）** + Mini G431 TLE5012B 15-bit + 7 段 YG 扩展 CAN-FD 双模回归（含 H4.5 周期 MIT `0.095°` 稳态死区与 `8 Hz` Notch `> 30 dB` / 直流 `< 5 mA` 校验）、ARMClang `-Oz` 审计与最小零字节裁剪、AT32F456 & STM32G431 双目标声明式预算全量链接 + 零软浮点膨胀符号校验 + 官方 Loader OTA 离线复检、25 项 Python 单元测试（含 [golden_vectors.json](../../shared/protocol/golden_vectors.json) 与 [release.py](../../tools/release.py)）与产线 CLI 离线自检、Ruff 静态检查及文档链接与仓库卫生校验；
   - **Keil MDK 双芯片工程**：[ESC-V5-AT32F456.uvprojx](../../products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) 与 [ESC-V5-STM32G431.uvprojx](../../products/vector_mini_g431/ESC-V5-STM32G431.uvprojx) 同步挂载于 [YG-ESC-V5.uvmpw](../../YG-ESC-V5.uvmpw)，与 `gen_product.py` 源文件清单及头文件路径保持一致；
   - **5 号机向日葵全三轴实机验收（AT32F456 `v2.0.2` 双 ADC + 三阶段核心升级 `CRC32=0xB9AD3BCD`，M3 Roll `node 5` / M4 Pitch `node 6` / M5 Yaw `node 7`，固定现役 `motord v0.126.3`）**：
     - **开机审计与兼容性**：三轴无损只读保留原厂 `Page A` `schema14 + OEN3` 标定，`ram_diffs={}`、`fault=0`、零位（`1.908 / 0.228 / 5.224 rad`）零漂移；AT32F456 (180 MHz) DWT 实测快环 `19.88 µs avg / 25.38 µs max (50.8%)`、外环 `18.43 µs avg`、`0 overrun`；

@@ -75,9 +75,12 @@ typedef struct AxisRuntime
     ControlMode active_mode;
     AxisCommand active_target;
     float last_expected_effort;
-    float cog_lead_q15_per_rad_s; /* 1.5*dt_fast + 1/(2pi*bw) 预计算相位超前系数 */
-    float cog_taper_start_rad_s;  /* 齿槽补偿高速渐出起始转子角速度 (rad/s) */
-    float cog_taper_inv_span;     /* 1 / 渐出速度带宽 */
+    float cog_neff;               /* 齿槽 LUT Parseval 等效谐波阶次（仅冷路径重算，0 ISR 周期） */
+    float cog_lead_q15_per_rad_s; /* 传感延迟 + PWM 1.5 拍 + Lq/Kp_q 物理超前系数 (Q15/(rad/s)) */
+    float cog_lag_alpha;          /* 纯电流环滞后 1 阶对齐系数，消除 ESO/DOB 齿槽剥离相错 */
+    float iq_cog_lag_a;           /* 滞后对齐后的齿槽等效电流，供 ESO/DOB 精确剥离 */
+    float cog_taper_start_rad_s;  /* 齿槽补偿高速渐出起始转子角速度 (rad/s，按总相移裕量自动推导) */
+    float cog_taper_inv_span;     /* 1 / 渐出速度带宽（线性渐出区间为 [1x, 2x] w_start） */
     float factory_joint_zero_rad; /* Page A 原始机械零位，用于与 Page B 用户偏置正交叠加 */
     uint8_t pending_comm_save;    /* 0=无 1=辨识写PageB 2=标定后处理并写PageA 3=置零写PageB */
     volatile uint32_t pending_comm_fault;

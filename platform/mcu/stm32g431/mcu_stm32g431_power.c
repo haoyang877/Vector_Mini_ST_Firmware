@@ -65,6 +65,13 @@ McuG4_GpioConfigPin(GPIO_TypeDef *port, uint32_t pin, uint32_t mode, uint32_t pu
     port->MODER = (port->MODER & ~mask) | (mode << shift);
 }
 
+G431_COLD void McuG4_EnableIrq(IRQn_Type irqn, uint32_t priority)
+{
+    NVIC_SetPriority(irqn, priority);
+    NVIC_ClearPendingIRQ(irqn);
+    NVIC_EnableIRQ(irqn);
+}
+
 static G431_COLD void clock_init(void)
 {
     RCC->APB1ENR1 |= RCC_APB1ENR1_PWREN;
@@ -109,6 +116,16 @@ static G431_COLD void clock_init(void)
     SystemCoreClock = G431_CORE_HZ;
 }
 
+static G431_COLD void pwm_config_pins(uint32_t mode, uint32_t pupd, uint32_t af)
+{
+    for (uint32_t pin = 7U; pin <= 10U; ++pin)
+    {
+        McuG4_GpioConfigPin(GPIOA, pin, mode, pupd, af);
+    }
+    McuG4_GpioConfigPin(GPIOB, 0U, mode, pupd, af);
+    McuG4_GpioConfigPin(GPIOB, 1U, mode, pupd, af);
+}
+
 static G431_COLD void pwm_init(uint32_t freq_hz, uint16_t deadtime_ns)
 {
     RCC->AHB2ENR |= RCC_AHB2ENR_GPIOAEN | RCC_AHB2ENR_GPIOBEN;
@@ -118,23 +135,15 @@ static G431_COLD void pwm_init(uint32_t freq_hz, uint16_t deadtime_ns)
     /* FD6288Q 无独立使能：先锁存六路低电平再切推挽，杜绝上电毛刺直通 */
     GPIOA->BSRR = (0x0780UL << 16U); /* PA7, PA8, PA9, PA10 */
     GPIOB->BSRR = (0x0003UL << 16U); /* PB0, PB1 */
-    for (uint32_t pin = 7U; pin <= 10U; ++pin)
-    {
-        McuG4_GpioConfigPin(GPIOA, pin, 1U, 2U, 0U); /* Output PP + Pull-down */
-    }
-    McuG4_GpioConfigPin(GPIOB, 0U, 1U, 2U, 0U);
-    McuG4_GpioConfigPin(GPIOB, 1U, 1U, 2U, 0U);
+    pwm_config_pins(1U, 2U, 0U);     /* Output PP + Pull-down */
 
     RCC->APB2RSTR |= RCC_APB2RSTR_TIM1RST;
     RCC->APB2RSTR &= ~RCC_APB2RSTR_TIM1RST;
 
-    uint32_t period = G431_CORE_HZ / (2U * freq_hz);
     TIM1->CR1 = TIM_CR1_ARPE | TIM_CR1_CMS_0; /* 中心对齐模式 1 */
     /* MMS = 111 (OC4REF -> TRGO)：不依赖 BDTR.MOE，关波态也能稳定 20 kHz 触发 ADC2 注入采样 */
     TIM1->CR2 = TIM_CR2_MMS_2 | TIM_CR2_MMS_1 | TIM_CR2_MMS_0;
     TIM1->PSC = 0U;
-    TIM1->ARR = period;
-    s_pwm_period_f = (float)period;
     TIM1->RCR = 0U;
 
     /* CH1/2/3 PWM1 + 预装载使能；CH4 PWM1 提前 456 ticks (2.68 us) 触发，使 5.36 us 三相 4x 采样严格关于波峰对称居中 */
@@ -142,28 +151,13 @@ static G431_COLD void pwm_init(uint32_t freq_hz, uint16_t deadtime_ns)
                   (6UL << TIM_CCMR1_OC2M_Pos);
     TIM1->CCMR2 = TIM_CCMR2_OC3PE | (6UL << TIM_CCMR2_OC3M_Pos) | TIM_CCMR2_OC4PE |
                   (6UL << TIM_CCMR2_OC4M_Pos);
-    TIM1->CCR1 = period / 2U;
-    TIM1->CCR2 = period / 2U;
-    TIM1->CCR3 = period / 2U;
-    TIM1->CCR4 = (period > 500U) ? (period - 456U) : (period / 2U);
     TIM1->CCER = 0U; /* 默认全部六路与触发关闭 */
-
-    uint32_t dt_counts = ((G431_CORE_HZ / 1000000U) * (uint32_t)deadtime_ns) / 1000U;
-    if (dt_counts > 127U)
-    {
-        dt_counts = 127U;
-    }
-    TIM1->BDTR = dt_counts; /* MOE=0 保持关波 */
-    TIM1->EGR = TIM_EGR_UG;
+    TIM1->BDTR = 0U;
+    (void)Mcu_PwmConfigure(0U, freq_hz, deadtime_ns);
     TIM1->SR = 0U;
 
     /* 切换六路功率引脚到 TIM1 AF6（由于 MOE=0 且 CCER=0，引脚保持低电平关闭） */
-    for (uint32_t pin = 7U; pin <= 10U; ++pin)
-    {
-        McuG4_GpioConfigPin(GPIOA, pin, 2U, 0U, 6U);
-    }
-    McuG4_GpioConfigPin(GPIOB, 0U, 2U, 0U, 6U);
-    McuG4_GpioConfigPin(GPIOB, 1U, 2U, 0U, 6U);
+    pwm_config_pins(2U, 0U, 6U);
 }
 
 static G431_COLD void slow_timer_init(void)
@@ -201,9 +195,10 @@ static G431_COLD void adc_init(void)
     (void)RCC->AHB2ENR;
 
     /* 模拟引脚：PA4(Vbus CH17), PA5(Ia CH13), PA6(Ib CH3), PC4(Ic CH5) */
-    McuG4_GpioConfigPin(GPIOA, 4U, 3U, 0U, 0U);
-    McuG4_GpioConfigPin(GPIOA, 5U, 3U, 0U, 0U);
-    McuG4_GpioConfigPin(GPIOA, 6U, 3U, 0U, 0U);
+    for (uint32_t pin = 4U; pin <= 6U; ++pin)
+    {
+        McuG4_GpioConfigPin(GPIOA, pin, 3U, 0U, 0U);
+    }
     McuG4_GpioConfigPin(GPIOC, 4U, 3U, 0U, 0U);
 
     /* ADC12 公共时钟：同步 HCLK/4 = 42.5 MHz，使能内部 VREFINT */
@@ -227,9 +222,17 @@ static G431_COLD void adc_init(void)
     ADC1->JSQR = (18UL << ADC_JSQR_JSQ1_Pos);
     adc_calibrate_and_enable(ADC1);
 
-    NVIC_SetPriority(ADC1_2_IRQn, G431_IRQ_PRIO_ADC);
-    NVIC_ClearPendingIRQ(ADC1_2_IRQn);
-    NVIC_EnableIRQ(ADC1_2_IRQn);
+    McuG4_EnableIrq(ADC1_2_IRQn, G431_IRQ_PRIO_ADC);
+}
+
+static G431_COLD void adc_stop_injected(ADC_TypeDef *adc)
+{
+    if ((adc->CR & ADC_CR_JADSTART) != 0U)
+    {
+        adc->CR |= ADC_CR_JADSTP;
+        (void)McuG4_WaitRegBits(&adc->CR, ADC_CR_JADSTP, 0U);
+    }
+    adc->ISR = ADC_ISR_JEOS | ADC_ISR_JEOC;
 }
 
 G431_COLD void McuG4_AdcStartTriggers(void)
@@ -247,18 +250,8 @@ G431_COLD void McuG4_AdcStopTriggers(void)
 {
     TIM1->CCER &= ~TIM_CCER_CC4E;
     ADC2->IER &= ~ADC_IER_JEOSIE;
-    if ((ADC2->CR & ADC_CR_JADSTART) != 0U)
-    {
-        ADC2->CR |= ADC_CR_JADSTP;
-        (void)McuG4_WaitRegBits(&ADC2->CR, ADC_CR_JADSTP, 0U);
-    }
-    if ((ADC1->CR & ADC_CR_JADSTART) != 0U)
-    {
-        ADC1->CR |= ADC_CR_JADSTP;
-        (void)McuG4_WaitRegBits(&ADC1->CR, ADC_CR_JADSTP, 0U);
-    }
-    ADC2->ISR = ADC_ISR_JEOS | ADC_ISR_JEOC;
-    ADC1->ISR = ADC_ISR_JEOS | ADC_ISR_JEOC;
+    adc_stop_injected(ADC2);
+    adc_stop_injected(ADC1);
 }
 
 static G431_COLD void spi_encoder_init(void)
@@ -273,9 +266,10 @@ static G431_COLD void spi_encoder_init(void)
     /* PB12 CS 预置高电平，PB13/14/15 配为 SPI2 AF5 */
     GPIOB->BSRR = (1UL << 12U);
     McuG4_GpioConfigPin(GPIOB, 12U, 1U, 1U, 0U);
-    McuG4_GpioConfigPin(GPIOB, 13U, 2U, 0U, 5U);
-    McuG4_GpioConfigPin(GPIOB, 14U, 2U, 0U, 5U);
-    McuG4_GpioConfigPin(GPIOB, 15U, 2U, 0U, 5U);
+    for (uint32_t pin = 13U; pin <= 15U; ++pin)
+    {
+        McuG4_GpioConfigPin(GPIOB, pin, 2U, 0U, 5U);
+    }
 
     /* Mode 1 (CPOL=0, CPHA=1), 16-bit, PCLK1/32 = 5.31 MHz（严格对齐现役 TLE5012B 驱动） */
     SPI2->CR1 = SPI_CR1_MSTR | SPI_CR1_SSM | SPI_CR1_SSI | SPI_CR1_CPHA | SPI_CR1_BR_2;
@@ -347,9 +341,7 @@ G431_COLD void Mcu_StartIrqs(void)
 
     TIM7->SR = 0U;
     TIM7->DIER = TIM_DIER_UIE;
-    NVIC_SetPriority(TIM7_IRQn, G431_IRQ_PRIO_TIM7);
-    NVIC_ClearPendingIRQ(TIM7_IRQn);
-    NVIC_EnableIRQ(TIM7_IRQn);
+    McuG4_EnableIrq(TIM7_IRQn, G431_IRQ_PRIO_TIM7);
 
     McuG4_CanStart();
     McuG4_AdcStartTriggers();
@@ -391,13 +383,9 @@ PLAT_FAST_FUNC void Mcu_MemoryBarrier(void)
 
 G431_COLD void Mcu_WatchdogKick(void)
 {
-    /* 调试器断开可能清除 DEMCR.TRCENA，主循环零开销自恢复 DWT 周期计数 */
-    if ((CoreDebug->DEMCR & CoreDebug_DEMCR_TRCENA_Msk) == 0U ||
-        (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) == 0U)
-    {
-        CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-        DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
-    }
+    /* 调试器断开可能清除 DEMCR.TRCENA，主循环幂等置位自恢复 DWT 周期计数 */
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
     /* 继承看门狗仅在已确认或 5 s 试运行窗口内喂狗，试运行异常时允许看门狗复位回退 Loader */
     if (!s_loader_present || McuG4_GetBootState() == 1U ||
         (uint32_t)(s_time_ms - s_trial_started_ms) < 5000U)

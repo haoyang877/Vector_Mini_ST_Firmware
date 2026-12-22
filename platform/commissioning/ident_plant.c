@@ -6,6 +6,25 @@
 
 #define COMM_COLD PLAT_COLD_FUNC
 
+static COMM_COLD CommissioningStepStatus comm_fail(uint32_t *out_fault_bit, uint32_t fault_bit)
+{
+    *out_fault_bit = fault_bit;
+    return COMM_STEP_FAILED;
+}
+
+static COMM_COLD void flux_reset_stage(CommissioningRunner *runner, uint8_t next_stage)
+{
+    runner->task.flux.mech_sum = 0;
+    runner->task.flux.elec_wraps = 0U;
+    runner->task.flux.vd_sum = 0.0f;
+    runner->task.flux.vq_sum = 0.0f;
+    runner->task.flux.id_sum = 0.0f;
+    runner->task.flux.iq_sum = 0.0f;
+    runner->sample_count = 0U;
+    runner->stage = next_stage;
+    runner->stage_ticks = 0U;
+}
+
 COMM_COLD CommissioningStepStatus Comm_StepIdentifyRl(CommissioningRunner *runner,
                                                       const CommFastInput *in,
                                                       CommissioningDriveRequest *out_drive,
@@ -58,8 +77,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyRl(CommissioningRunner *runne
             float mean_i = runner->task.rl.accum_i / (float)runner->sample_count;
             if (!isfinite(mean_i) || mean_i < 0.05f)
             {
-                *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-                return COMM_STEP_FAILED;
+                return comm_fail(out_fault_bit, FAULT_BIT_CALIBRATION_FAIL);
             }
             if (runner->stage == 0U)
             {
@@ -73,8 +91,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyRl(CommissioningRunner *runne
                 float di = mean_i - runner->task.rl.i_low_a;
                 if (!isfinite(dv) || !isfinite(di) || di < 0.15f || dv <= 0.01f)
                 {
-                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-                    return COMM_STEP_FAILED;
+                    return comm_fail(out_fault_bit, FAULT_BIT_CALIBRATION_FAIL);
                 }
                 runner->result.rs_ohm = dv / di;
                 runner->task.rl.v_dead_v = mean_v - runner->result.rs_ohm * mean_i;
@@ -119,8 +136,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyRl(CommissioningRunner *runne
         if (runner->sample_count < 40U || runner->task.rl.accum_di_dt <= 0.1f ||
             runner->task.rl.accum_v <= 0.0f)
         {
-            *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-            return COMM_STEP_FAILED;
+            return comm_fail(out_fault_bit, FAULT_BIT_CALIBRATION_FAIL);
         }
         float l_est = runner->task.rl.accum_v / runner->task.rl.accum_di_dt;
         runner->result.ld_h = l_est;
@@ -163,8 +179,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyFluxPp(CommissioningRunner *r
 
     if (rotor_raw == NULL || !rotor_raw->valid)
     {
-        *out_fault_bit = FAULT_BIT_ROTOR_SENSOR;
-        return COMM_STEP_FAILED;
+        return comm_fail(out_fault_bit, FAULT_BIT_ROTOR_SENSOR);
     }
 
     out_drive->primitive = DRIVE_PRIM_CURRENT_DQ;
@@ -184,16 +199,8 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyFluxPp(CommissioningRunner *r
         {
             runner->task.flux.phase_u32 = 0U;
             runner->task.flux.phase_start_u32 = 0U;
-            runner->task.flux.elec_wraps = 0U;
             runner->task.flux.prev_raw_q15 = rotor_raw->angle_q15;
-            runner->task.flux.mech_sum = 0;
-            runner->task.flux.vd_sum = 0.0f;
-            runner->task.flux.vq_sum = 0.0f;
-            runner->task.flux.id_sum = 0.0f;
-            runner->task.flux.iq_sum = 0.0f;
-            runner->sample_count = 0U;
-            runner->stage = 1U;
-            runner->stage_ticks = 0U;
+            flux_reset_stage(runner, 1U);
         }
         return COMM_STEP_RUNNING;
     }
@@ -246,8 +253,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyFluxPp(CommissioningRunner *r
         {
             if (runner->sample_count < 1000U)
             {
-                *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-                return COMM_STEP_FAILED;
+                return comm_fail(out_fault_bit, FAULT_BIT_CALIBRATION_FAIL);
             }
             float inv_n = 1.0f / (float)runner->sample_count;
             float vd_m = runner->task.flux.vd_sum * inv_n;
@@ -258,8 +264,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyFluxPp(CommissioningRunner *r
                                                                : -runner->task.flux.mech_sum;
             if (abs_mech < 4096)
             {
-                *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-                return COMM_STEP_FAILED;
+                return comm_fail(out_fault_bit, FAULT_BIT_CALIBRATION_FAIL);
             }
             float elec_revs =
                 (float)runner->task.flux.elec_wraps +
@@ -276,8 +281,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyFluxPp(CommissioningRunner *r
                 if (!isfinite(pp_stage) || pp_stage < 0.7f || pp_stage > 66.0f ||
                     v_mag >= 0.90f * v_max)
                 {
-                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-                    return COMM_STEP_FAILED;
+                    return comm_fail(out_fault_bit, FAULT_BIT_CALIBRATION_FAIL);
                 }
                 runner->task.flux.vd1 = vd_m;
                 runner->task.flux.vq1 = vq_m;
@@ -291,15 +295,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyFluxPp(CommissioningRunner *r
                 {
                     runner->task.flux.freq2_hz = 24.0f;
                 }
-                runner->task.flux.mech_sum = 0;
-                runner->task.flux.elec_wraps = 0U;
-                runner->task.flux.vd_sum = 0.0f;
-                runner->task.flux.vq_sum = 0.0f;
-                runner->task.flux.id_sum = 0.0f;
-                runner->task.flux.iq_sum = 0.0f;
-                runner->sample_count = 0U;
-                runner->stage = 2U;
-                runner->stage_ticks = 0U;
+                flux_reset_stage(runner, 2U);
             }
             else
             {
@@ -309,8 +305,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyFluxPp(CommissioningRunner *r
                 if (!same_dir || fabsf(pp_stage - runner->task.flux.pp1) > pp_tol ||
                     v_mag >= 0.94f * v_max)
                 {
-                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-                    return COMM_STEP_FAILED;
+                    return comm_fail(out_fault_bit, FAULT_BIT_CALIBRATION_FAIL);
                 }
                 int32_t abs_m1 = runner->task.flux.mech_sum1 >= 0 ? runner->task.flux.mech_sum1
                                                                   : -runner->task.flux.mech_sum1;
@@ -319,8 +314,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyFluxPp(CommissioningRunner *r
                 int32_t pp_int = Comm_RoundI32(pp_comb);
                 if (pp_int < 1 || pp_int > 64 || fabsf(pp_comb - (float)pp_int) > 0.25f)
                 {
-                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-                    return COMM_STEP_FAILED;
+                    return comm_fail(out_fault_bit, FAULT_BIT_CALIBRATION_FAIL);
                 }
 
                 float w1 = PLAT_TWO_PI * runner->task.flux.freq1_hz;
@@ -328,12 +322,11 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyFluxPp(CommissioningRunner *r
                 float dw = w2 - w1;
                 if (dw < 10.0f)
                 {
-                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-                    return COMM_STEP_FAILED;
+                    return comm_fail(out_fault_bit, FAULT_BIT_CALIBRATION_FAIL);
                 }
                 /* 补偿 1.5 拍 PWM/采样等效相位延迟，提升高阻电机两档差分磁链精度 */
-                float lag1 = 1.5f * dt_s * w1;
-                float lag2 = 1.5f * dt_s * w2;
+                float lag1 = PLAT_PWM_ZOH_DELAY_TICKS * dt_s * w1;
+                float lag2 = PLAT_PWM_ZOH_DELAY_TICKS * dt_s * w2;
                 float vd1_c = runner->task.flux.vd1 + lag1 * runner->task.flux.vq1;
                 float vq1_c = runner->task.flux.vq1 - lag1 * runner->task.flux.vd1;
                 float vd2_c = vd_m + lag2 * vq_m;
@@ -347,8 +340,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyFluxPp(CommissioningRunner *r
                 float flux_wb = sqrtf(dvd * dvd + dvq * dvq) / dw;
                 if (!isfinite(flux_wb) || flux_wb < 0.0001f || flux_wb > 0.5f)
                 {
-                    *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-                    return COMM_STEP_FAILED;
+                    return comm_fail(out_fault_bit, FAULT_BIT_CALIBRATION_FAIL);
                 }
                 runner->result.pole_pairs = (uint8_t)pp_int;
                 runner->result.flux_wb = flux_wb;
@@ -396,8 +388,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyLoad(CommissioningRunner *run
      */
     if (fb == NULL || (fb->health_flags & SENSOR_HEALTH_ROTOR_ONLINE) == 0U)
     {
-        *out_fault_bit = FAULT_BIT_ROTOR_SENSOR;
-        return COMM_STEP_FAILED;
+        return comm_fail(out_fault_bit, FAULT_BIT_ROTOR_SENSOR);
     }
 
     const MotorConfig *cfg = &runner->cfg_copy;
@@ -522,8 +513,7 @@ COMM_COLD CommissioningStepStatus Comm_StepIdentifyLoad(CommissioningRunner *run
     {
         if (runner->task.load.acc_den <= 1e-6f || runner->task.load.acc_num <= 0.0f)
         {
-            *out_fault_bit = FAULT_BIT_CALIBRATION_FAIL;
-            return COMM_STEP_FAILED;
+            return comm_fail(out_fault_bit, FAULT_BIT_CALIBRATION_FAIL);
         }
         runner->result.load_inertia_eq = runner->task.load.acc_num / runner->task.load.acc_den;
         runner->result.has_load_id = true;

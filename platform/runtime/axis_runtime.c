@@ -128,6 +128,17 @@ static AXIS_MINSIZE void publish_fast_cmd(AxisRuntime *axis, const FastCommandSn
     axis->fast_cmd_idx = next_idx;
 }
 
+static AXIS_MINSIZE void publish_freewheel_cmd(AxisRuntime *axis, bool clear_hw_fault)
+{
+    FastCommandSnap cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.primitive = DRIVE_PRIM_FREEWHEEL;
+    cmd.phase_mask_abc = 0x7U;
+    cmd.reset_integrators = true;
+    cmd.clear_hw_fault = clear_hw_fault;
+    publish_fast_cmd(axis, &cmd);
+}
+
 static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, const AxisFeedback *fb)
 {
     if (axis->state == next_state)
@@ -145,31 +156,17 @@ static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, 
     if (next_state == AXIS_STATE_CALIBRATE)
     {
         DiagScope_Disarm(&axis->scope);
+        return;
     }
 
-    if (next_state == AXIS_STATE_OFF || next_state == AXIS_STATE_FAULT ||
-        next_state == AXIS_STATE_BOOTLOAD)
-    {
-        axis->active_mode = CTRL_MODE_NONE;
-        axis->host_pos_unlimited = false;
-        axis->last_iq_ref_a = NAN;
-        MotionCtrl_Reset(&axis->motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
-        LoadFilterBank_Reset(&axis->load_filters);
-        LoadDob_Reset(&axis->load_dob, fb->joint_vel_rad_s);
-        FastCommandSnap stop_cmd;
-        memset(&stop_cmd, 0, sizeof(stop_cmd));
-        stop_cmd.primitive = DRIVE_PRIM_FREEWHEEL;
-        stop_cmd.phase_mask_abc = 0x7U;
-        stop_cmd.reset_integrators = true;
-        publish_fast_cmd(axis, &stop_cmd);
-    }
-    else if (next_state == AXIS_STATE_RUN)
+    MotionCtrl_Reset(&axis->motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
+    LoadFilterBank_Reset(&axis->load_filters);
+    LoadDob_Reset(&axis->load_dob, fb->joint_vel_rad_s);
+
+    if (next_state == AXIS_STATE_RUN)
     {
         axis->session_epoch++;
         axis->last_iq_ref_a = 0.0f;
-        MotionCtrl_Reset(&axis->motion, fb->joint_pos_rad, fb->joint_vel_rad_s);
-        LoadFilterBank_Reset(&axis->load_filters);
-        LoadDob_Reset(&axis->load_dob, fb->joint_vel_rad_s);
         if (axis->fusion.mode == FUSION_MODE_SENSORLESS ||
             axis->fusion.mode == FUSION_MODE_HYBRID_FALLBACK)
         {
@@ -187,6 +184,13 @@ static AXIS_COLD void transition_state(AxisRuntime *axis, AxisState next_state, 
         {
             axis->observer.open_loop = false;
         }
+    }
+    else
+    {
+        axis->active_mode = CTRL_MODE_NONE;
+        axis->host_pos_unlimited = false;
+        axis->last_iq_ref_a = NAN;
+        publish_freewheel_cmd(axis, false);
     }
 }
 
@@ -400,13 +404,7 @@ static AXIS_COLD void handle_outer_fault_state(AxisRuntime *axis,
         if (Safety_TryClearFaults(&axis->safety, active_now))
         {
             Board_ClearGateDriverFault(axis->axis_index);
-            FastCommandSnap clr;
-            memset(&clr, 0, sizeof(clr));
-            clr.primitive = DRIVE_PRIM_FREEWHEEL;
-            clr.phase_mask_abc = 0x7U;
-            clr.reset_integrators = true;
-            clr.clear_hw_fault = true;
-            publish_fast_cmd(axis, &clr);
+            publish_freewheel_cmd(axis, true);
             transition_state(axis, AXIS_STATE_OFF, fb);
         }
     }

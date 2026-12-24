@@ -29,29 +29,35 @@ static const SpiAbsChipProfile s_mt6835_spi_profile = {
     .sample_latency_s = 2.5e-6f,
 };
 
-/* TLE5012B 15-bit 磁编半双工读帧描述：TX=0x8021（读角度寄存器），RX=16-bit 低 15 位有效 */
+/* TLE5012B 15-bit 磁编半双工读帧描述：TX=0x8021，RX=[AVAL(2B)][SAFETY_WORD(2B)] */
 static const SpiAbsChipProfile s_tle5012_spi_profile = {
     .tx_bytes = {0x80U, 0x21U, 0x00U, 0x00U, 0x00U, 0x00U},
-    .xfer_len = 2U,
+    .xfer_len = 4U,
     .angle_shift = 0U,
     .angle_bits = 15U,
-    .parity_mode = 0U,
+    .parity_mode = 5U,
     .mag_warn_mask = 0U,
     .sample_latency_s = 4.5e-6f,
 };
 
 #if CFG_ENABLE_SENSOR_SPI_ABS
-/* 16 字节 CRC-8 半字节表驻留零等待 SRAM（消除 20 kHz MT6835 每拍 6 次 Flash 查表等待周期） */
+/* TLE5012B Safety Word 活性低关键状态位（1=OK, 0=FAULT；忽略 POR 锁存位 bit15 STAT_RES） */
+#define TLE5012_SAFETY_STAT_ERR_MASK (1U << 14U)
+#define TLE5012_SAFETY_STAT_ACC_MASK (1U << 13U)
+#define TLE5012_SAFETY_STAT_ANG_MASK (1U << 12U)
+#define TLE5012_SAFETY_OK_MASK \
+    (TLE5012_SAFETY_STAT_ERR_MASK | TLE5012_SAFETY_STAT_ACC_MASK | TLE5012_SAFETY_STAT_ANG_MASK)
+
+/* 16 字节 CRC-8 半字节表驻留零等待 SRAM（消除 20 kHz 快环 Flash 查表等待周期） */
 static uint8_t s_crc_nibble[16] = {
     0U, 7U, 14U, 9U, 28U, 27U, 18U, 21U, 56U, 63U, 54U, 49U, 36U, 35U, 42U, 45U};
+static uint8_t s_tle5012_crc_nibble[16] = {
+    0U, 29U, 58U, 39U, 116U, 105U, 78U, 83U, 232U, 245U, 210U, 207U, 156U, 129U, 166U, 187U};
 
-static inline uint8_t mt6835_crc8_frame(uint32_t frame)
+static inline uint8_t crc8_nibble_byte(const uint8_t tbl[16], uint8_t crc, uint8_t byte)
 {
-    uint8_t crc = 0U;
-    for (int sh = 28; sh >= 8; sh -= 4)
-    {
-        crc = (uint8_t)((crc << 4U) ^ s_crc_nibble[(crc >> 4U) ^ ((frame >> (unsigned)sh) & 15U)]);
-    }
+    crc = (uint8_t)((crc << 4U) ^ tbl[(crc >> 4U) ^ (byte >> 4U)]);
+    crc = (uint8_t)((crc << 4U) ^ tbl[(crc >> 4U) ^ (byte & 0x0FU)]);
     return crc;
 }
 
@@ -80,12 +86,38 @@ static uint32_t parse_spi_abs_raw_u21(const SpiAbsChipProfile *profile,
         {
             *out_diag |= SENSOR_DIAG_MAG_WEAK;
         }
-        if (status != 0U || mt6835_crc8_frame(frame) != rx[5])
+        uint8_t crc = crc8_nibble_byte(s_crc_nibble, 0U, rx[2]);
+        crc = crc8_nibble_byte(s_crc_nibble, crc, rx[3]);
+        crc = crc8_nibble_byte(s_crc_nibble, crc, rx[4]);
+        if (status != 0U || crc != rx[5])
         {
             *out_diag |= SENSOR_DIAG_CRC_ERR;
             return 0U;
         }
         return (frame >> 11U) & PLAT_U21_MASK;
+    }
+    if (profile->parity_mode == 5U && profile->xfer_len >= 4U)
+    {
+        /* TLE5012B: rx[0..1]=AVAL(15b), rx[2..3]=Safety Word(STAT|RESP|CRC-8 0x1D over CMD+AVAL) */
+        uint16_t aval = (uint16_t)(((uint16_t)rx[0] << 8U) | (uint16_t)rx[1]);
+        uint16_t safety = (uint16_t)(((uint16_t)rx[2] << 8U) | (uint16_t)rx[3]);
+        if ((safety & TLE5012_SAFETY_STAT_ANG_MASK) == 0U)
+        {
+            *out_diag |= SENSOR_DIAG_MAG_WEAK;
+        }
+        uint8_t crc = 0xFFU;
+        crc = crc8_nibble_byte(s_tle5012_crc_nibble, crc, profile->tx_bytes[0]);
+        crc = crc8_nibble_byte(s_tle5012_crc_nibble, crc, profile->tx_bytes[1]);
+        crc = crc8_nibble_byte(s_tle5012_crc_nibble, crc, rx[0]);
+        crc = crc8_nibble_byte(s_tle5012_crc_nibble, crc, rx[1]);
+        crc = (uint8_t)~crc;
+        if (((safety & TLE5012_SAFETY_OK_MASK) != TLE5012_SAFETY_OK_MASK) ||
+            ((uint8_t)(safety & 0xFFU) != crc))
+        {
+            *out_diag |= SENSOR_DIAG_CRC_ERR;
+            return 0U;
+        }
+        return ((uint32_t)(aval & 0x7FFFU)) << 6U;
     }
     uint32_t word = ((uint32_t)rx[0] << 8U) | (uint32_t)rx[1];
     if (profile->xfer_len >= 3U)

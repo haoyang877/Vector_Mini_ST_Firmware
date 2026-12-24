@@ -401,6 +401,13 @@ static AXIS_COLD void handle_outer_fault_state(AxisRuntime *axis,
         (st->pwm_actually_off || in_timeout_brake))
     {
         uint32_t active_now = slow_faults | st->fast_fault_bits;
+        /* 已锁存转子传感故障且非纯无感模式时，须待转子编码器恢复在线才允许清故障 */
+        if (((axis->safety.latched_faults & FAULT_BIT_ROTOR_SENSOR) != 0U) &&
+            axis->fusion.mode != FUSION_MODE_SENSORLESS &&
+            (fb->health_flags & SENSOR_HEALTH_ROTOR_ONLINE) == 0U)
+        {
+            active_now |= FAULT_BIT_ROTOR_SENSOR;
+        }
         if (Safety_TryClearFaults(&axis->safety, active_now))
         {
             Board_ClearGateDriverFault(axis->axis_index);

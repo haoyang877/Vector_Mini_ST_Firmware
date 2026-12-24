@@ -46,6 +46,7 @@ typedef struct
     /* 故障与传感器注入 */
     bool inject_bkin;
     bool inject_spi_crc_err;
+    uint8_t inject_tle5012_fault; /* 0=正常 1=总线全0 2=总线全F 3=无磁STAT_ANG=0 4=系统错STAT_ERR=0 5=CRC错 6=上电POR STAT_RES=0 */
     uint16_t elec_zero_offset_q15;
     float dual_phase_offset_rad;
     bool rotor_invert_dir;

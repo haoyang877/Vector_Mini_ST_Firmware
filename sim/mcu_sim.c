@@ -581,11 +581,57 @@ bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
     }
     if (bus < PLAT_MAX_AXES && s_spi_last_cmd[bus] == 0x8021U)
     {
-        /* 合成真实 TLE5012B 15-bit 角度帧（bit15=更新标志置1，bit14:0=15位绝对角） */
+        /* 合成真实 TLE5012B 4 字节帧：rx[0..1]=AVAL(15-bit), rx[2..3]=Safety Word(STAT|RESP|CRC8 0x1D) */
+        if (p->inject_tle5012_fault == 1U)
+        {
+            memset(rx, 0x00, len);
+            return true;
+        }
+        if (p->inject_tle5012_fault == 2U)
+        {
+            memset(rx, 0xFF, len);
+            return true;
+        }
         uint16_t code15 = (uint16_t)((uint32_t)(mech_rad * (32768.0f / PLAT_TWO_PI)) & 0x7FFFU);
         uint16_t word = (uint16_t)(0x8000U | code15);
         rx[0] = (uint8_t)(word >> 8U);
         rx[1] = (uint8_t)(word & 0xFFU);
+        if (len >= 4U)
+        {
+            /* 严格按 Infineon TLE5012B User Manual §5.2.4: CRC-8(0x1D, seed=0xFF, xor=0xFF) over CMD+DATA */
+            const uint8_t msg[4] = {0x80U, 0x21U, rx[0], rx[1]};
+            uint8_t crc = 0xFFU;
+            for (uint32_t i = 0U; i < 4U; ++i)
+            {
+                crc ^= msg[i];
+                for (uint32_t b = 0U; b < 8U; ++b)
+                {
+                    crc = (crc & 0x80U) != 0U ? (uint8_t)((crc << 1U) ^ 0x1DU)
+                                              : (uint8_t)(crc << 1U);
+                }
+            }
+            crc = (uint8_t)~crc;
+            uint16_t safety_hi = 0xFE00U; /* STAT_RES=1, STAT_ERR=1, STAT_ACC=1, STAT_ANG=1, RESP=0xE */
+            if (p->inject_tle5012_fault == 3U)
+            {
+                safety_hi &= (uint16_t)~(1U << 12U); /* STAT_ANG=0: 无磁 / NO_GMR_XY */
+            }
+            else if (p->inject_tle5012_fault == 4U)
+            {
+                safety_hi &= (uint16_t)~(1U << 14U); /* STAT_ERR=0: 内部供电/ROM错误 */
+            }
+            else if (p->inject_tle5012_fault == 5U)
+            {
+                crc ^= 0x01U; /* 1-bit SPI 干扰导致 CRC 错 */
+            }
+            else if (p->inject_tle5012_fault == 6U)
+            {
+                safety_hi &= (uint16_t)~(1U << 15U); /* STAT_RES=0: 正常冷上电 POR 复位标志 */
+            }
+            uint16_t safety = (uint16_t)(safety_hi | (uint16_t)crc);
+            rx[2] = (uint8_t)(safety >> 8U);
+            rx[3] = (uint8_t)(safety & 0xFFU);
+        }
         return true;
     }
     /* 将真实转子角 + 电零位偏置编码成 14-bit SPI 磁编字（高 14 位有效） */

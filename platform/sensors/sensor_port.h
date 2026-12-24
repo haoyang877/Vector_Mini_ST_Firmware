@@ -55,7 +55,7 @@ typedef struct
     uint8_t xfer_len;      /* 传输字节数 (2..6) */
     uint8_t angle_shift;   /* 有效角右移位数 */
     uint8_t angle_bits;    /* 有效角位宽 (14 / 15 / 16) */
-    uint8_t parity_mode;    /* 0=无校验 1=偶校验 2=奇校验 3=高4位CRC 4=MT6835 6B CRC-8(0x07) */
+    uint8_t parity_mode;    /* 0=无校验 1=偶 2=奇 3=4bCRC 4=MT6835(0x07) 5=TLE5012B 4B(0x1D) */
     uint8_t mag_warn_mask;  /* 弱磁标志掩码 */
     float sample_latency_s; /* 传感器通信/采样固有延迟 (s)，供 FOC 1.5 拍+延迟统一超前补偿 */
 } SpiAbsChipProfile;

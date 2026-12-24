@@ -590,14 +590,19 @@ PLAT_FAST_FUNC void Mcu_SpiBeginXfer(uint8_t bus, const uint8_t *tx, uint8_t len
         return;
     }
     s_spi_pending_len = len;
-    s_spi_half_duplex = (len == 2U);
+    /* TLE5012B 3 线半双工 SSC（TX=0x80xx）：支持 2B (AVAL) 或 4B (AVAL+SafetyWord) 硬件 32-bit FIFO 重叠 */
+    s_spi_half_duplex = (len == 2U) || (len == 4U && tx[0] == 0x80U);
 
-    /* 拉低 PB12 CS */
+    /* 清空可能残留的 RX FIFO，拉低 PB12 CS */
+    while ((SPI2->SR & SPI_SR_RXNE) != 0U)
+    {
+        (void)*(__IO uint16_t *)&SPI2->DR;
+    }
     GPIOB->BSRR = (1UL << 12U) << 16U;
 
     if (s_spi_half_duplex)
     {
-        /* TLE5012B 3 线半双工 SSC：发 16-bit 读命令 -> 释放 MOSI 为输入 -> 发 dummy clock 重叠接收 */
+        /* TLE5012B 3 线半双工 SSC：发 16-bit 读命令 -> 释放 MOSI 为输入 -> 写 1~2 拍 dummy 硬件重叠接收 */
         uint16_t cmd = (uint16_t)(((uint16_t)tx[0] << 8U) | tx[1]);
         while ((SPI2->SR & SPI_SR_TXE) == 0U)
         {
@@ -613,7 +618,14 @@ PLAT_FAST_FUNC void Mcu_SpiBeginXfer(uint8_t bus, const uint8_t *tx, uint8_t len
         GPIOB->MODER &= ~(3UL << (2U * 15U)); /* 释放 PB15 MOSI */
         __NOP();
         __NOP();
-        *(__IO uint16_t *)&SPI2->DR = 0U; /* 启动传感器回传，与后续电流采样计算重叠 */
+        *(__IO uint16_t *)&SPI2->DR = 0U; /* 启动 word0 (AVAL) 硬件回传 */
+        if (len >= 4U)
+        {
+            while ((SPI2->SR & SPI_SR_TXE) == 0U)
+            {
+            }
+            *(__IO uint16_t *)&SPI2->DR = 0U; /* 装入 word1 (SAFETY_WORD) 至 32-bit TX FIFO，零额外阻塞 */
+        }
     }
     else
     {
@@ -630,18 +642,23 @@ PLAT_FAST_FUNC bool Mcu_SpiFinishXfer(uint8_t bus, uint8_t *rx, uint8_t len)
     if (s_spi_half_duplex)
     {
         uint32_t guard = 2000U;
-        while ((SPI2->SR & SPI_SR_RXNE) == 0U && guard-- > 0U)
+        uint8_t words = (uint8_t)(len >> 1U);
+        for (uint8_t i = 0U; i < words; ++i)
         {
+            while ((SPI2->SR & SPI_SR_RXNE) == 0U && guard > 0U)
+            {
+                guard--;
+            }
+            uint16_t word = *(__IO uint16_t *)&SPI2->DR;
+            rx[i * 2U] = (uint8_t)(word >> 8U);
+            rx[i * 2U + 1U] = (uint8_t)(word & 0xFFU);
         }
-        uint16_t word = *(__IO uint16_t *)&SPI2->DR;
         while ((SPI2->SR & SPI_SR_BSY) != 0U)
         {
         }
         /* 恢复 PB15 MOSI 为 AF5 推挽并释放 CS */
         GPIOB->MODER = (GPIOB->MODER & ~(3UL << (2U * 15U))) | (2UL << (2U * 15U));
         GPIOB->BSRR = (1UL << 12U);
-        rx[0] = (uint8_t)(word >> 8U);
-        rx[1] = (uint8_t)(word & 0xFFU);
         s_spi_pending_len = 0U;
         return guard > 0U;
     }

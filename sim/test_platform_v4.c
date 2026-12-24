@@ -3346,6 +3346,111 @@ static void test_25_safety_i2t_thermal_memory_and_hysteresis(void)
     puts("[PASS] Test 25: Safety I2t Physical Thermal Memory & Cooldown Hysteresis");
 }
 
+static void test_26_tle5012b_safety_word_and_fault_detection(void)
+{
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+        .spi_profile = SensorFusion_GetTle5012Profile(),
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, (uint16_t)PARAM_ID_comm_timeout_ms, PARAM_TYPE_U32, 5000U) ==
+           PLAT_OK);
+
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    AxisTelemetry tel;
+
+    /* 1. 反例 A（零角不误判 + 冷上电 POR STAT_RES=0 不误判）：
+     *    rotor_angle_rad = 0.0f 且 STAT_RES=0，但 STAT_ERR/ACC/ANG=1 且 CRC 有效 -> 必须正常在线 */
+    p->rotor_angle_rad = 0.0;
+    p->inject_tle5012_fault = 6U; /* POR STAT_RES=0 */
+    run_sim_ticks(&axis, 1U, 100U);
+    Axis_ReadTelemetry(&axis, &tel);
+    assert((tel.sensor_health & SENSOR_HEALTH_ROTOR_ONLINE) != 0U);
+    assert(tel.fault_bits == FAULT_BIT_NONE);
+
+    /* 正常模式闭环旋转至 8 rad/s，验证 4 字节半双工 TLE5012B 闭环稳速 */
+    p->inject_tle5012_fault = 0U;
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_SET_TARGET;
+    cmd.mode = CTRL_MODE_SPEED;
+    cmd.payload.speed.speed_rad_s = 8.0f;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 3000U);
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == FAULT_BIT_NONE);
+    assert(fabsf(tel.joint_vel_rad_s - 8.0f) < 0.35f);
+
+    /* 2. 逐项注入 5 类真实硬件故障：
+     *    1=总线全0, 2=总线全F, 3=无磁/弱磁(STAT_ANG=0), 4=系统错(STAT_ERR=0), 5=CRC单bit翻转 */
+    const uint8_t fault_modes[5] = {1U, 2U, 3U, 4U, 5U};
+    for (uint32_t fi = 0U; fi < 5U; ++fi)
+    {
+        uint8_t fm = fault_modes[fi];
+        p->inject_tle5012_fault = fm;
+        run_sim_ticks(&axis, 1U, 40U);
+        Axis_ReadTelemetry(&axis, &tel);
+        assert((tel.sensor_health & SENSOR_HEALTH_ROTOR_ONLINE) == 0U);
+        assert(tel.state == AXIS_STATE_FAULT);
+        assert((tel.fault_bits & FAULT_BIT_ROTOR_SENSOR) != 0U);
+        assert((axis.fusion.last_rotor_raw.diag_flags & SENSOR_DIAG_CRC_ERR) != 0U);
+        if (fm == 3U)
+        {
+            assert((axis.fusion.last_rotor_raw.diag_flags & SENSOR_DIAG_MAG_WEAK) != 0U);
+        }
+
+        /* 故障持续期间尝试清故障必须失败；恢复健康后清故障并重入 RUN 必须恢复 */
+        AxisCommand clr;
+        memset(&clr, 0, sizeof(clr));
+        clr.op = CMD_OP_CLEAR_FAULT;
+        assert(Axis_PostCommand(&axis, &clr));
+        run_sim_ticks(&axis, 1U, 40U);
+        assert(axis.state == AXIS_STATE_FAULT);
+
+        p->inject_tle5012_fault = 0U;
+        run_sim_ticks(&axis, 1U, 40U);
+        assert(Axis_PostCommand(&axis, &clr));
+        run_sim_ticks(&axis, 1U, 40U);
+        assert(axis.state == AXIS_STATE_OFF && axis.safety.latched_faults == FAULT_BIT_NONE);
+
+        assert(Axis_PostCommand(&axis, &cmd));
+        run_sim_ticks(&axis, 1U, 600U);
+        Axis_ReadTelemetry(&axis, &tel);
+        assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == FAULT_BIT_NONE);
+    }
+
+    /* 3. 反例 B（无感混合热备模式）：TLE5012B 断线返回全0时，FUSION_MODE_HYBRID_FALLBACK 平滑切无感 */
+    AxisCommand dis;
+    memset(&dis, 0, sizeof(dis));
+    dis.op = CMD_OP_DISABLE;
+    assert(Axis_PostCommand(&axis, &dis));
+    run_sim_ticks(&axis, 1U, 40U);
+    assert(Axis_WriteParam(&axis,
+                           (uint16_t)PARAM_ID_sensor_fusion_mode,
+                           PARAM_TYPE_U32,
+                           (uint32_t)FUSION_MODE_HYBRID_FALLBACK) == PLAT_OK);
+    cmd.payload.speed.speed_rad_s = 12.0f;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 4000U);
+    p->inject_tle5012_fault = 1U; /* 运行中突发 SPI 断线全 0 */
+    run_sim_ticks(&axis, 1U, 2000U);
+    Axis_ReadTelemetry(&axis, &tel);
+    assert(tel.state == AXIS_STATE_RUN && tel.fault_bits == FAULT_BIT_NONE);
+    assert((tel.sensor_health & SENSOR_HEALTH_FALLBACK_ACTIVE) != 0U);
+    assert(fabsf(tel.joint_vel_rad_s - 12.0f) < 1.0f);
+    p->inject_tle5012_fault = 0U;
+
+    puts("[PASS] Test 26: TLE5012B 4B Safety Word (CRC-8 0x1D, Stuck 0/F, No-Magnet, POR & Hybrid Fallback)");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -3374,6 +3479,7 @@ int main(void)
     test_23_2dof_speed_ip_eso_ladrc_and_cyclic_notch();
     test_24_cogging_universal_timing_and_multi_topology();
     test_25_safety_i2t_thermal_memory_and_hysteresis();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (25/25)");
+    test_26_tle5012b_safety_word_and_fault_detection();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (26/26)");
     return 0;
 }

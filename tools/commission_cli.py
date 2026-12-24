@@ -29,6 +29,7 @@ from esc_sdk import (  # noqa: E402, F401
     CALIB_SUITES,
     FREEZE_FRAME_MAGIC,
     FREEZE_FRAME_STRUCT,
+    HIL_PROFILES,
     HW_CHECK_BITS,
     INSPECT_PARAM_NAMES,
     MODE_NAMES,
@@ -64,12 +65,15 @@ from esc_sdk import (  # noqa: E402, F401
     TASK_SPECS,
     V5_STATE_SELECTOR,
     AxisStateSnapshot,
+    HilBenchConfig,
+    HilDiffThresholds,
     Mock5dAxisTransport,
     ParamCatalog,
     ParamEntry,
     Platform5dClient,
     _motion_sample_loop,
     analyze_stepped_sine_point,
+    compare_hil_baseline,
     compute_motion_profile,
     compute_rms_ac,
     compute_scope_spectrum,
@@ -84,11 +88,14 @@ from esc_sdk import (  # noqa: E402, F401
     encode_param_bits,
     evaluate_cogging_run,
     format_version,
+    load_hil_config,
     recommend_notch_from_bode,
     render_bode_html,
+    render_hil_html,
     render_scope_html,
     run_bode_sweep,
     run_cogging_verification,
+    run_hil_bench,
     run_motion_verification,
     sample_constant_speed,
 )
@@ -640,6 +647,113 @@ def _cmd_ota(args: argparse.Namespace) -> int:
         return 0 if report["passed"] else 1
 
 
+def _cmd_hil_bench(args: argparse.Namespace) -> int:
+    """一键执行 6 段标准化桌面 HIL 回归套件，支持离线 --mock 与历史基线退化比对。"""
+    if not args.mock and not args.confirm_motion_safe:
+        raise SystemExit("实机 HIL 回归会驱动电机旋转，必须显式传入 --confirm-motion-safe")
+
+    import dataclasses  # noqa: PLC0415
+
+    cfg = load_hil_config(
+        profile=args.profile,
+        config_path=Path(args.config) if args.config else None,
+    )
+    overrides: dict[str, Any] = {}
+    if args.cogging_speeds is not None:
+        raw_spds = [s.strip() for s in args.cogging_speeds.split(",") if s.strip()]
+        overrides["cogging_speeds_rad_s"] = tuple(float(x) for x in raw_spds)
+    if args.no_self_test:
+        overrides["run_self_test"] = False
+    if args.no_bode:
+        overrides["run_current_bode"] = False
+    if args.no_motion:
+        overrides["run_motion"] = False
+    if args.min_current_bw_hz is not None:
+        overrides["min_current_bw_hz"] = float(args.min_current_bw_hz)
+    if overrides:
+        cfg = dataclasses.replace(cfg, **overrides)
+
+    baseline_report = (
+        json.loads(Path(args.baseline).read_text(encoding="utf-8")) if args.baseline else None
+    )
+    catalog = ParamCatalog()
+
+    if args.mock:
+        gear = 40.0 if args.profile == "yaw_40to1" else 1.0
+        mock = Mock5dAxisTransport(node=args.node, catalog=catalog, gear_ratio=gear)
+        client = Platform5dClient(mock, args.node, catalog=catalog)
+        report = run_hil_bench(
+            client,
+            cfg,
+            clear_fault_first=args.clear_fault,
+            baseline_report=baseline_report,
+            sample_interval_s=0.0,
+            poll_interval_s=0.0,
+            clock=mock.clock,
+            sleep_fn=lambda _s: None,
+        )
+    else:
+        pkg = (
+            UpgradePackage.load(Path(args.ota_pkg).resolve(), target_selection=args.ota_target)
+            if args.ota_pkg
+            else None
+        )
+        with _open_hardware_bus(args) as bus:
+            client = Platform5dClient(bus, args.node, catalog=catalog)
+            expected_uid = _parse_uid_hex(args.expected_uid)
+            ota_runner = None
+            if pkg is not None:
+                before = client.identify(expected_uid=expected_uid)
+
+                def _do_ota() -> dict[str, Any]:
+                    up = UpgradeClient(
+                        bus,
+                        args.node,
+                        before["uid_bytes"],
+                        on_stage=lambda text: print(f"[hil:ota] {text}", flush=True),
+                    )
+                    summary = up.run(pkg)
+                    after = client.identify(expected_uid=before["uid_bytes"])
+                    return {
+                        **summary,
+                        "passed": after["boot_state"] == 1
+                        and after["image_crc32"].lower() == f"0x{pkg.crc32:08x}",
+                    }
+
+                ota_runner = _do_ota
+
+            report = run_hil_bench(
+                client,
+                cfg,
+                expected_uid=expected_uid,
+                clear_fault_first=args.clear_fault,
+                ota_runner=ota_runner,
+                baseline_report=baseline_report,
+            )
+
+    _write_report(args.out, report)
+    if args.html:
+        render_hil_html(
+            report,
+            Path(args.html),
+            title=f"5D HIL Bench Regression Report (Node {args.node} · {cfg.profile_name})",
+        )
+    m = report["metrics_summary"]
+    diff_info = ""
+    if "baseline_diff" in report:
+        bd = report["baseline_diff"]
+        diff_info = (
+            f" | diff={'PASS' if bd['passed'] else 'REGRESSED:' + ','.join(bd['regressions'])}"
+        )
+    print(
+        f"[hil-bench:{cfg.profile_name}] {'PASS' if report['passed'] else 'FAIL'} | "
+        f"fast={m['fast_avg_us']}/{m['fast_max_us']}us ovr={m['outer_overrun_count']} | "
+        f"bw={m['current_bw_3db_hz']}Hz | "
+        f"cog=-{m['cogging_mean_rms_reduction_pct']}%/{m['cogging_mean_tone_db']}dB{diff_info}"
+    )
+    return 0 if report["passed"] else 1
+
+
 def _add_bus_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dll", help="ControlCANFD.dll 文件路径（实机必填）")
     parser.add_argument("--device", type=int, default=0, help="USB-CAN 设备索引，默认 0")
@@ -763,6 +877,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_ota.add_argument("--package", required=True, help="package_image.py 生成的升级包目录")
     p_ota.add_argument("--target", default="yg_esc_v1_at32f456", help="目标冻结契约名")
 
+    p_hil = sub.add_parser(
+        "hil-bench",
+        help="一键执行 6 段标准化桌面 HIL 回归套件（可选 OTA、DWT、Bode、齿槽、运动、黑匣子与基线 Diff）",
+    )
+    _add_bus_args(p_hil)
+    p_hil.add_argument("--mock", action="store_true", help="离线纯内存仿真模式（零硬件访问）")
+    p_hil.add_argument(
+        "--profile",
+        choices=tuple(HIL_PROFILES),
+        default="yaw_40to1",
+        help="内置构型测试预设，默认 yaw_40to1",
+    )
+    p_hil.add_argument("--config", help="可选外部 JSON 配置文件，覆盖预设参数与退化门槛")
+    p_hil.add_argument(
+        "--cogging-speeds", help="可选逗号分隔齿槽对比速度档 rad/s（传空字符串跳过齿槽对比）"
+    )
+    p_hil.add_argument("--min-current-bw-hz", type=float, help="可选覆盖电流环最低 -3 dB 带宽门槛")
+    p_hil.add_argument("--no-self-test", action="store_true", help="跳过首板硬件自检")
+    p_hil.add_argument("--no-bode", action="store_true", help="跳过电流环阶跃 Bode")
+    p_hil.add_argument("--no-motion", action="store_true", help="跳过 OTG/MIT/DOB 运动闭环验收")
+    p_hil.add_argument("--ota-pkg", help="可选热 OTA 升级包目录（实机模式在回归前自动升级确认）")
+    p_hil.add_argument("--ota-target", default="yg_esc_v1_at32f456", help="可选 OTA 目标冻结契约名")
+    p_hil.add_argument("--baseline", help="可选历史 hil_report.json 基线路径，自动比对退化")
+    p_hil.add_argument("--html", help="可选单页离线 HTML 体检报告输出路径")
+    p_hil.add_argument("--clear-fault", action="store_true", help="启动前先尝试清故障")
+    p_hil.add_argument(
+        "--confirm-motion-safe", action="store_true", help="明确确认电机可安全旋转（实机必选）"
+    )
+
     return parser
 
 
@@ -782,6 +925,7 @@ def main(argv: list[str] | None = None) -> int:
         "bode": _cmd_bode,
         "verify-motion": _cmd_verify_motion,
         "ota": _cmd_ota,
+        "hil-bench": _cmd_hil_bench,
     }
     return handlers[args.command](args)
 

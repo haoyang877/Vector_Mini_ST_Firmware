@@ -1,6 +1,6 @@
 # 5D 通用平台构建与产线标定 CLI 指南
 
-核对日期：2026-12-21。本页说明 `tools/` 下 5D 通用电机驱动平台的离线门禁、交叉构建及产线一键标定/验收 CLI 使用契约。架构细节见[5D 通用电机驱动平台架构设计](../architecture/motor_platform_v5.md)。
+核对日期：2026-12-24。本页说明 `tools/` 下 5D 通用电机驱动平台的离线门禁、交叉构建、一键桌面 HIL 回归及产线标定/验收 CLI 使用契约。架构细节见[5D 通用电机驱动平台架构设计](../architecture/motor_platform_v5.md)。
 
 ## 工具清单
 
@@ -10,10 +10,10 @@
 | [armclang_build.py](../../tools/armclang_build.py) | Keil AC6 公共交叉编译、链接、`.map/.htm` 解析与官方 Loader OTA 离线打包校验引擎 | 否 |
 | [build_at32f456.py](../../tools/build_at32f456.py) | 声明式 AT32F456 双目标构建入口（复用 `armclang_build.py`） | 否 |
 | [build_stm32g431.py](../../tools/build_stm32g431.py) | 声明式 STM32G431 双目标构建入口（复用 `armclang_build.py`） | 否 |
-| [verify.py](../../tools/verify.py) | 执行 9 项离线门禁（76 文件 5 层 DAG、24 头严苛警告、`.uvprojx`/契约同步、UBSan 仿真、声明式预算双 MCU 构建 + OTA、25 单测、Ruff、文档卫生） | 否 |
+| [verify.py](../../tools/verify.py) | 执行 9 项离线门禁（89 文件 5 层 DAG、32 头严苛警告、`.uvprojx`/契约同步、25/25 UBSan 仿真、声明式预算双 MCU 构建 + OTA + 低余量预警、30 单测、Ruff、文档卫生） | 否 |
 | [release.py](../../tools/release.py) | 干净工作树发布流水线：自动核验 9/9 门禁、双 MCU `.bin`/OTA 包 SHA-256 及相对基线的体积/SRAM/栈深增量并输出 `release_manifest.json` | 否 |
-| [esc_sdk](../../tools/esc_sdk/__init__.py) | 公共 Python 上位机 SDK（拆分 `params` / `protocol` / `client` / `analysis` / `motion` / `mock_transport`，供 CLI 与 Servo Studio 共用） | 否（按注入总线而定） |
-| [commission_cli.py](../../tools/commission_cli.py) | 5D 产线一键巡检、参数管理、标定编排、齿槽闭环对比验收与 CAN-FD OTA 升级（复用 `esc_sdk`） | 仅显式传入 `--dll` 的实机子命令 |
+| [esc_sdk](../../tools/esc_sdk/__init__.py) | 公共 Python 上位机 SDK（拆分 `params` / `protocol` / `client` / `analysis` / `motion` / `hil` / `mock_transport`，供 CLI 与 Servo Studio 共用） | 否（按注入总线而定） |
+| [commission_cli.py](../../tools/commission_cli.py) | 5D 产线一键巡检、参数管理、标定编排、齿槽对比、一键桌面 HIL 回归（`hil-bench`）与 CAN-FD OTA 升级（复用 `esc_sdk`） | 仅显式传入 `--dll` 的实机子命令 |
 | [servo_studio.py](../../tools/servo_studio.py) | 零依赖本地 Web 可视化调试台（5D Servo Studio，直接依赖 `esc_sdk` 与 [studio_ui.html](../../tools/studio_ui.html)） | 仅用户在网页点击实机「连接」后 |
 
 ## 离线构建与自检
@@ -30,7 +30,11 @@ python tools/commission_cli.py params list
 # 3. 离线运行内置仿真节点全流程自检（身份、6 项标定、齿槽频谱验收与 JSON 报告）
 python tools/commission_cli.py check-offline --out outputs/commission_cli_offline_check.json
 
-# 4. 在干净工作树上执行离线发布校验与相对基线增量审计
+# 4. 零硬件离线演练一键桌面 HIL 回归套件并生成 JSON + 单页 HTML 体检单
+python tools/commission_cli.py hil-bench --mock --node 7 --profile yaw_40to1 `
+  --out outputs/hil/mock_report.json --html outputs/hil/mock_report.html
+
+# 5. 在干净工作树上执行离线发布校验与相对基线增量审计
 python tools/release.py --out outputs/release/release_manifest.json
 ```
 
@@ -98,7 +102,15 @@ python tools/commission_cli.py verify-motion `
 python tools/commission_cli.py ota `
   --dll <ControlCANFD.dll> --node 7 --package <upgrade_package_dir> `
   --out outputs/ota_node7.json
+
+# 11. 一键桌面 HIL 自动化回归（6 段闭环：可选热 OTA -> self-test/DWT -> 电流环阶跃 Bode -> 多速齿槽 A/B -> OTG/MIT/DOB -> 黑匣子与基线 Diff）
+python tools/commission_cli.py hil-bench `
+  --dll <ControlCANFD.dll> --node 7 --profile yaw_40to1 --confirm-motion-safe `
+  --ota-pkg outputs/v5_at32/ota_pkg --baseline outputs/hil/baseline_yaw.json `
+  --out outputs/hil/latest_yaw.json --html outputs/hil/latest_yaw.html
 ```
+
+> `hil-bench` 内置 `yaw_40to1` / `direct_drive` / `wheel` 三套构型预设，并支持通过 `--config <custom.json>` 覆盖任意电机的测试速度档、齿槽阶次与基线退化拦截门槛；当任一阶段失败或相对 `--baseline` 出现退化（如 DWT 耗时上升 >10%、电流环带宽下降 >15%、齿槽 ON 稳速 RMS 恶化 >20% 或 `outer_overrun > 0`）时自动返回退出码 `1`。
 
 ### 预置标定套件（`--suite`）
 

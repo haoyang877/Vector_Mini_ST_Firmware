@@ -811,11 +811,33 @@ def _load_product_budgets(product_yaml_rel: str) -> dict[str, int]:
     return {k: int(v) for k, v in budgets.items()}
 
 
+ROM_HEADROOM_WARN_BYTES = 1024
+
+
+def _load_target_app_slot_bytes(ota_target_id: str) -> int:
+    """从 shared/targets/<target>.json 读取物理 App 槽位字节上限（TARGET_APP_BYTES）。"""
+    spec = json.loads(
+        (ROOT / "shared/targets" / f"{ota_target_id}.json").read_text(encoding="utf-8")
+    )
+    raw = str(spec["constants"]["TARGET_APP_BYTES"]).rstrip("uU")
+    return int(raw, 0)
+
+
 def _check_target_budgets(
-    label: str, metrics: dict, fast_key: str, budgets: dict[str, int]
+    label: str,
+    metrics: dict,
+    fast_key: str,
+    budgets: dict[str, int],
+    *,
+    physical_app_slot_bytes: int | None = None,
 ) -> None:
     """按 product.yaml 声明式预算强制校验 ROM、高速段（ER_FAST/ER_CCM）、SRAM 与静态栈深。"""
     rom_max = budgets["rom_max_bytes"]
+    if physical_app_slot_bytes is not None and rom_max > physical_app_slot_bytes:
+        raise AssertionError(
+            f"{label} product.yaml rom_max_bytes ({rom_max} B) exceeds physical "
+            f"TARGET_APP_BYTES ({physical_app_slot_bytes} B)"
+        )
     fast_max = budgets["fast_ram_max_bytes"]
     sram_max = budgets["sram_max_bytes"]
     stack_max = budgets["stack_max_bytes"]
@@ -847,6 +869,7 @@ def gate_at32f456_full_link() -> dict | None:
 
     report = build_at32f456.build_all()
     budgets = _load_product_budgets(build_at32f456.AT32F456_CONFIG.product_yaml)
+    slot_bytes = _load_target_app_slot_bytes(build_at32f456.AT32F456_CONFIG.ota_target_id)
     gen_hdr = (ROOT / "outputs/v5_at32/gen/generated_product_config.h").read_text(encoding="utf-8")
     checked_in = (ROOT / "products/yg_robot_v1_at32/generated_product_config.h").read_text(
         encoding="utf-8"
@@ -854,12 +877,14 @@ def gate_at32f456_full_link() -> dict | None:
     if gen_hdr != checked_in:
         raise AssertionError("products/yg_robot_v1_at32/generated_product_config.h is out of sync!")
     for name, m in report["targets"].items():
-        _check_target_budgets(f"AT32 {name}", m, "er_fast_bytes", budgets)
+        _check_target_budgets(
+            f"AT32 {name}", m, "er_fast_bytes", budgets, physical_app_slot_bytes=slot_bytes
+        )
         _check_map_no_bloat_symbols(m["map"], f"AT32 {name}")
         hot_info = ""
+        rom_free = budgets["rom_max_bytes"] - m["bin_bytes"]
         if name == "loader_app":
             hot_sizes = _check_hot_path_disassembly(m["axf"], m["map"], f"AT32 {name}")
-            rom_free = budgets["rom_max_bytes"] - m["bin_bytes"]
             fast_free = budgets["fast_ram_max_bytes"] - m["er_fast_bytes"]
             hot_info = f" | HotAudit PASS ({hot_sizes}, free ROM={rom_free}B FAST={fast_free}B)"
         print(
@@ -869,6 +894,12 @@ def gate_at32f456_full_link() -> dict | None:
             f"MaxStack={m.get('max_stack_bytes', -1):4d} B | "
             f"SHA256={m['bin_sha256'][:12]}{hot_info}"
         )
+        if name == "loader_app" and rom_free < ROM_HEADROOM_WARN_BYTES:
+            print(
+                f"  [WARN] AT32F456 loader_app ROM soft headroom low: "
+                f"{rom_free} B < {ROM_HEADROOM_WARN_BYTES} B "
+                f"(physical slot free={slot_bytes - m['bin_bytes']} B)"
+            )
     ota = report["ota_package_verify"]
     print(
         f"  [AT32F456  OTA Verify] target={ota['target']} | size={ota['image_bytes']} B | "
@@ -889,6 +920,7 @@ def gate_stm32g431_full_link() -> dict | None:
 
     report = build_stm32g431.build_all()
     budgets = _load_product_budgets(build_stm32g431.STM32G431_CONFIG.product_yaml)
+    slot_bytes = _load_target_app_slot_bytes(build_stm32g431.STM32G431_CONFIG.ota_target_id)
     gen_hdr = (ROOT / "outputs/v5_g431/gen/generated_product_config.h").read_text(encoding="utf-8")
     checked_in = (ROOT / "products/vector_mini_g431/generated_product_config.h").read_text(
         encoding="utf-8"
@@ -896,12 +928,14 @@ def gate_stm32g431_full_link() -> dict | None:
     if gen_hdr != checked_in:
         raise AssertionError("products/vector_mini_g431/generated_product_config.h is out of sync!")
     for name, m in report["targets"].items():
-        _check_target_budgets(f"G431 {name}", m, "er_ccm_bytes", budgets)
+        _check_target_budgets(
+            f"G431 {name}", m, "er_ccm_bytes", budgets, physical_app_slot_bytes=slot_bytes
+        )
         _check_map_no_bloat_symbols(m["map"], f"G431 {name}")
         hot_info = ""
+        rom_free = budgets["rom_max_bytes"] - m["bin_bytes"]
         if name == "loader_app":
             hot_sizes = _check_hot_path_disassembly(m["axf"], m["map"], f"G431 {name}")
-            rom_free = budgets["rom_max_bytes"] - m["bin_bytes"]
             ccm_free = budgets["fast_ram_max_bytes"] - m["er_ccm_bytes"]
             hot_info = f" | HotAudit PASS ({hot_sizes}, free ROM={rom_free}B CCM={ccm_free}B)"
         print(
@@ -911,6 +945,12 @@ def gate_stm32g431_full_link() -> dict | None:
             f"MaxStack={m.get('max_stack_bytes', -1):4d} B | "
             f"SHA256={m['bin_sha256'][:12]}{hot_info}"
         )
+        if name == "loader_app" and rom_free < ROM_HEADROOM_WARN_BYTES:
+            print(
+                f"  [WARN] STM32G431 loader_app ROM soft headroom low: "
+                f"{rom_free} B < {ROM_HEADROOM_WARN_BYTES} B "
+                f"(physical slot free={slot_bytes - m['bin_bytes']} B)"
+            )
     ota = report["ota_package_verify"]
     print(
         f"  [STM32G431 OTA Verify] target={ota['target']} | size={ota['image_bytes']} B | "

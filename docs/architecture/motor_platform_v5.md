@@ -62,21 +62,21 @@ flowchart TD
   2. **外环 `CTRL_ISR`（4 kHz，`PendSV_Handler`，优先级 2）**：原子切换五维参数快照、推进唯一五态主状态机（`OFF / RUN / CALIBRATE / FAULT / BOOTLOAD`）、执行 `CyclicStream` 4 kHz 同步点队列插值/缺流保护与广义负载空间速度/OTG/MIT 控制律、双 Notch 陷波与 DOB 扰动/碰撞/堵转判定，发布只读 `AxisTelemetry` 快照并推进默认武装的 `SCOPE_TRIG_ON_FAULT` 故障前触发黑匣子。
   3. **前台 `SERVICE`（主循环，CAN/SysTick 优先级 3）**：运行 `Axis_ServicePoll`（关波后标定拟合与 Flash Page A/B 落盘、OTA 邮箱交接）、`Protocol_Poll`（含软件 TX 队列防 AT32 单 PTB 丢包）与 CAN Bus-Off 恢复。
 - **双芯片公共构建引擎**：[armclang_build.py](../../tools/armclang_build.py) 统一封装 Keil AC6 编译、链接、`.map/.htm` 解析与官方 Loader OTA 离线打包校验，[build_at32f456.py](../../tools/build_at32f456.py) 与 [build_stm32g431.py](../../tools/build_stm32g431.py) 仅为声明式目标配置。仅 20 kHz 热路径相关模块（`mcu_*_power`、`board_*`、`math_fast`、`encoder_frontend`、`sensor_fusion`、`drive_foc`、`foc_modulation`、`safety_guard`、`axis_fast_isr` 及带 `-Oz` 函数属性的 `axis_runtime`）按 `-O2/-Os -flto` 链接，且仅 `PLAT_FAST_FUNC` 函数进入 `ER_FAST`/`ER_CCM`；4 kHz 外环与冷服务、CAN/Flash 驱动、标定、协议与兼容模块驻留 Flash 压缩 ROM 并保持静态最大栈深精确可审计。
-- **AT32F456 `yg_robot_v1_at32` 实测预算（`v2.0.2 / 0x00020002`，`CRC32=0x82BB30DD`，预算声明于 [product.yaml](../../products/yg_robot_v1_at32/product.yaml)）**：
-  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，槽位 96 KiB，软门禁 `<= 76,000 B`）：实测 **`75,016 B / 75,160 B`**（空余 `840 B`）；
-  - 高速 SRAM `ER_FAST`（仅保留 20 kHz 硬实时快环，`Axis_ControlTickOuter` 与 4 kHz 周期流已迁回 Flash）：实测 **`8,208 B <= 12,288 B`**（空余 **`4,080 B`**，较迁出前释放 `3.9 KiB`）；
-  - 总 SRAM：**`23,560 B <= 32,768 B`**（较迁出前省 `3.84 KiB`）；静态最大栈深：**`1,624 B <= 2,048 B`**；`HotAudit` 通过（零 `BL MathFast_Clamp` / 零 Flash `memclr/memcpy` / 零软浮点）；
+- **AT32F456 `yg_robot_v1_at32` 实测预算（`v2.0.2 / 0x00020002`，`CRC32=0xC43DFCFB`，预算声明于 [product.yaml](../../products/yg_robot_v1_at32/product.yaml)）**：
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，物理槽位 96 KiB，软门禁 `<= 76,000 B`）：实测 **`75,300 B / 75,448 B`**（软门禁余 `552 B`，触发 `< 1,024 B` 低余量预警，物理槽余 `22,856 B`）；
+  - 高速 SRAM `ER_FAST`（仅保留 20 kHz 硬实时快环，`Axis_ControlTickOuter` 与 4 kHz 周期流已迁回 Flash）：实测 **`8,236 B <= 12,288 B`**（空余 **`4,052 B`**，较迁出前释放 `3.9 KiB`）；
+  - 总 SRAM：**`23,600 B <= 32,768 B`**（较迁出前省 `3.8 KiB`）；静态最大栈深：**`1,624 B <= 2,048 B`**；`HotAudit` 通过（零 `BL MathFast_Clamp` / 零 Flash `memclr/memcpy` / 零软浮点）；
   - 实机 180 MHz DWT（5 号机 Yaw 40:1 真实头载）：20 kHz 快环均值 **`16.95~17.12 µs`**（较重构前 `19.86~20.14 µs` 提速 **`-14.7%~-15.0%`**，每拍省 `543` 周期），峰值 **`22.68 µs (45.4%)`**，4 kHz 外环 `22.49 µs / 0 overrun`；
   - 6 关节产品预设位于 [joint_presets.c](../../products/yg_robot_v1_at32/joint_presets.c)：`0x03/0x04` 左右轮（HT8115-4 直驱）、`0x05` Roll（HT8115-4 直驱，90 Hz 巴特沃斯 PLL + 直驱 HOLD 积分冻结）、`0x06/0x07` Pitch/Yaw（YQ-5708 40:1 双编，600 Hz PLL）、`0x08` Lift（YQ-5708 40:1 ±30° 行程软限位）。
-- **STM32G431 `vector_mini_g431` 实测预算（`v2.0.2 / 0x00020002`，`CRC32=0x3EBF1AE4`，纯 CMSIS 寄存器驱动，预算声明于 [product.yaml](../../products/vector_mini_g431/product.yaml)）**：
+- **STM32G431 `vector_mini_g431` 实测预算（`v2.0.2 / 0x00020002`，`CRC32=0xC108CF6C`，纯 CMSIS 寄存器驱动，预算声明于 [product.yaml](../../products/vector_mini_g431/product.yaml)）**：
   - 时钟 170 MHz（8 MHz HSE），`TIM1` 默认 20 kHz（板级支持配置至 30 kHz）中心对齐互补 PWM，`ADC2` 4x 硬件 14-bit 无右移过采样（`0..16380`）且 `TIM1->CCR4` 严格波峰对称居中触发，`SPI2` 支持 TLE5012B 15-bit 3 线半双工与通用 4 线磁编（含 `MT6835` 全 21-bit）DMA1/DMAMUX1 零阻塞异步重叠，`FDCAN1` 支持 `500K/2M` 与 `1M/5M`；
-  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，邮箱 `0x20007FE0`，软门禁 `<= 48,000 B`）：实测 **`47,836 B / 47,944 B`**；
-  - 零等待 `ER_CCM`（严格止于 `0x100027E0`，绝不触碰 `0x20007FE0` 邮箱）：实测 **`7,184 B <= 10,208 B`**（空余 `3,024 B`）；
-  - 总 SRAM：**`13,856 B <= 22,528 B`**；静态最大栈深：**`1,456 B <= 2,048 B`**；`HotAudit` 通过；
+  - `Standalone`（`0x08000000`）与 `LoaderApp`（`0x08004000`，物理槽位 96 KiB，邮箱 `0x20007FE0`，全功能参考板软门禁 **`<= 65,536 B (64 KiB)`**）：实测 **`47,892 B / 48,008 B`**（软门禁余 `17,528 B`，物理槽余 `50,296 B`）；
+  - 零等待 `ER_CCM`（严格止于 `0x100027E0`，绝不触碰 `0x20007FE0` 邮箱）：实测 **`7,188 B <= 10,208 B`**（空余 `3,020 B`）；
+  - 总 SRAM：**`13,864 B <= 22,528 B`**；静态最大栈深：**`1,456 B <= 2,048 B`**；`HotAudit` 通过；
   - 实机 170 MHz DWT（HT8115-4 + TLE5012B）：20 kHz 快环实测 **`15.83 µs`**（`0 overrun`，较重构前 `18.26 µs` 提速 **`-13.3%`**）；
   - 硬件触发与持久化契约：`TIM1->CR2.MMS = 111`（`OC4REF -> TIM1_TRGO`）不依赖 `BDTR.MOE` 在关波与运行态稳定触发 `ADC2`（`JQDIS = 1`），`Mcu_FlashErasePage` 按 `Page A = 6 KiB` 三页完整擦除并刷新 `FLASH_ACR_DCRST`。注：20 kHz 默认载波下 `Axis_FastTick20kHz`（`16.07 µs`）在 `25 µs` 波谷前完成写入，实测真实传输延迟仅 `0.38` 拍（`19 µs`）且 `5.36 µs` 4x ADC 采样窗在 `89%` 占空比内零踩轨；若选配 30 kHz 载波，受 `16.67 µs` 半周期与 `5.36 µs` 4x 采样窗限制，线性低调制区实测 `-3 dB` 达 `3.4~3.8 kHz`（`tr = 66~87 µs`、`overrun = 0`），高调制 `duty >= 0.84` 需搭配 2x 过采样或更快采样窗避免踩轨。
   - 产品预设见 [motor_presets.c](../../products/vector_mini_g431/motor_presets.c)，板级模拟链路（`6 mΩ × 10x`，14-bit `0..16380`，Vbus `10k/1k`，相电流 12 A 硬红线）见 [board_mini_g431_v1.c](../../platform/boards/mini_g431_v1/board_mini_g431_v1.c)。
-- **声明式零字节最小裁剪验证（`minimal_foc_prune`）**：关闭高阶特性与标定后仅链接 17 个 `.o`，ARMClang `-Oz` 实测 **`24,353 B < 26,000 B`**。
+- **声明式零字节最小裁剪验证（`minimal_foc_prune`）**：关闭高阶特性与标定后仅链接 17 个 `.o`，ARMClang `-Oz` 实测 **`24,663 B < 26,000 B`**（专项看守小容量低成本 MCU 裁剪底线）。
 
 ## 参数分仓、四级覆盖链与 Flash 布局
 
@@ -145,7 +145,7 @@ AT32F456（4 B 写粒度）与 STM32G431（8 B 双字写粒度）共用同一套
 ## 当前已验证范围与待实现边界
 
 - **已实现并验证**：
-  - **一站式 9 项离线门禁（[verify.py](../../tools/verify.py)）与 GitHub CI（[ci.yml](../../.github/workflows/ci.yml)）**：全绿通过，包含 5 层全仓 81 文件严格 DAG 矩阵 + 27 份核心头文件严苛警告独立编译（`-Wdouble-promotion -Wshadow -Wundef -Werror`）+ 110 文件零 `goto` + 8 条核心控制主路径零 `#if` 校验 + 2 份目标契约与 4 个 Keil `.uvprojx` 目标双向同步校验 + 全 `platform/` 零 MCU/BOARD/LEGACY 宏扫描、自动发现产品代码生成、**24/24 全平台真物理闭环仿真（含 Test 21 21-bit 磁编+20 kHz ESO、Test 22 0.25 拍 Smith 预测+比例缩放防饱和+30 kHz FOC、Test 23 2-DOF 速度环 PI/IP 零高速饱和+20 kHz ESO-LADRC 突加负载抑制、Test 24 多极槽 Parseval N_eff 与传感/带宽/载波延迟拆解反例，启用 UBSan，Linux CI 启用 ASan+UBSan）** + Mini G431 TLE5012B 15-bit + 7 段 YG 扩展 CAN-FD 双模回归（含 H4.5 周期 MIT `0.095°` 稳态死区与 `8 Hz` Notch `> 30 dB` / 直流 `< 5 mA` 校验）、ARMClang `-Oz` 审计与最小零字节裁剪、AT32F456 & STM32G431 双目标声明式预算全量链接 + 零软浮点膨胀符号校验 + 官方 Loader OTA 离线复检、25 项 Python 单元测试（含 [golden_vectors.json](../../shared/protocol/golden_vectors.json) 与 [release.py](../../tools/release.py)）与产线 CLI 离线自检、Ruff 静态检查及文档链接与仓库卫生校验；
+  - **一站式 9 项离线门禁（[verify.py](../../tools/verify.py)）与 GitHub CI（[ci.yml](../../.github/workflows/ci.yml)）**：全绿通过，包含 5 层全仓 89 文件严格 DAG 矩阵 + 32 份核心头文件严苛警告独立编译（`-Wdouble-promotion -Wshadow -Wundef -Werror`）+ 118 文件零 `goto` + 8 条核心控制主路径零 `#if` 校验 + 2 份目标契约与 4 个 Keil `.uvprojx` 目标双向同步校验 + 全 `platform/` 零 MCU/BOARD/LEGACY 宏扫描、自动发现产品代码生成、**25/25 全平台真物理闭环仿真（含 Test 21 21-bit 磁编+20 kHz ESO、Test 22 0.25 拍 Smith 预测+比例缩放防饱和+30 kHz FOC、Test 23 2-DOF 速度环 PI/IP 零高速饱和+20 kHz ESO-LADRC 突加负载抑制、Test 24 多极槽 Parseval N_eff 与传感/带宽/载波延迟拆解反例、Test 25 I²t 物理热记忆防清故障抹热与 `0.75` 自然冷却复归回差，启用 UBSan，Linux CI 启用 ASan+UBSan）** + Mini G431 TLE5012B 15-bit + 7 段 YG 扩展 CAN-FD 双模回归（含 H4.5 周期 MIT `0.095°` 稳态死区与 `8 Hz` Notch `> 30 dB` / 直流 `< 5 mA` 校验）、ARMClang `-Oz` 审计与最小零字节裁剪、AT32F456 & STM32G431 双目标声明式预算与物理槽位强校验 + 低余量预警 + 零软浮点膨胀符号校验 + 官方 Loader OTA 离线复检、**30 项 Python 单元测试（含 [golden_vectors.json](../../shared/protocol/golden_vectors.json)、[release.py](../../tools/release.py) 与一键桌面 HIL 回归套件 `test_hil_bench.py`）**与产线 CLI 离线自检、Ruff 静态检查及文档链接与仓库卫生校验；
   - **Keil MDK 双芯片工程**：[ESC-V5-AT32F456.uvprojx](../../products/yg_robot_v1_at32/ESC-V5-AT32F456.uvprojx) 与 [ESC-V5-STM32G431.uvprojx](../../products/vector_mini_g431/ESC-V5-STM32G431.uvprojx) 同步挂载于 [YG-ESC-V5.uvmpw](../../YG-ESC-V5.uvmpw)，与 `gen_product.py` 源文件清单及头文件路径保持一致；
   - **5 号机向日葵全三轴实机验收（AT32F456 `v2.0.2` 双 ADC + 三阶段核心升级 `CRC32=0xB9AD3BCD`，M3 Roll `node 5` / M4 Pitch `node 6` / M5 Yaw `node 7`，固定现役 `motord v0.126.3`）**：
     - **开机审计与兼容性**：三轴无损只读保留原厂 `Page A` `schema14 + OEN3` 标定，`ram_diffs={}`、`fault=0`、零位（`1.908 / 0.228 / 5.224 rad`）零漂移；AT32F456 (180 MHz) DWT 实测快环 `19.88 µs avg / 25.38 µs max (50.8%)`、外环 `18.43 µs avg`、`0 overrun`；

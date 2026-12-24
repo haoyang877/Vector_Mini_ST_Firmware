@@ -26,7 +26,8 @@ features:
 protocol: yg_ext
 
 budgets:
-  rom_max_bytes: 48000
+  # 物理 LoaderApp 槽位 96 KiB (0x08004000..0x0801BFFF)；全功能参考板软门禁 64 KiB，极简小容量底线由 minimal_foc_prune (<26 KiB) 专项守门
+  rom_max_bytes: 65536
   fast_ram_max_bytes: 10208
   sram_max_bytes: 22528
   stack_max_bytes: 2048

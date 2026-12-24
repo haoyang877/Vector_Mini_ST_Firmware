@@ -647,6 +647,8 @@ def run_bode_sweep(
     pulse_torque_nm: float | None = None,
     sine_amp: float | None = None,
     sine_bias: float = 0.0,
+    clock: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """依托 Type 130 片上高速示波器执行电流环宽带阶跃 Bode 或机械/速度环步进正弦 Bode 扫频。"""
     _, pp_v = client.read_param("motor_pole_pairs")
@@ -672,12 +674,12 @@ def run_bode_sweep(
             try:
                 for _ in range(max(1, repeats)):
                     client.stop()
-                    time.sleep(0.08)
+                    sleep_fn(0.08)
                     client.scope_arm(trigger="on-run", decim=1, count=SCOPE_CAPACITY)
-                    t0 = time.monotonic()
-                    while time.monotonic() - t0 < 0.025:
+                    t0 = clock()
+                    while clock() - t0 < 0.025:
                         client.send_control(1, tau_step)
-                        time.sleep(0.002)
+                        sleep_fn(0.002)
                     client.stop()
                     client.scope_wait_ready(timeout_s=2.0)
                     sc = client.scope_fetch()
@@ -718,10 +720,10 @@ def run_bode_sweep(
             decim = max(1, min(100, int(round(20000.0 / (96.0 * freq)))))
             win_s = (SCOPE_CAPACITY * decim) / 20000.0
             settle_s = max(0.15, 2.5 / freq)
-            t_start = time.monotonic()
+            t_start = clock()
             armed = False
             while True:
-                elapsed = time.monotonic() - t_start
+                elapsed = clock() - t_start
                 ref_val = sine_bias + amp * math.sin(2.0 * math.pi * freq * elapsed)
                 client.send_control(ctrl_mode, ref_val)
                 if not armed and elapsed >= settle_s:
@@ -729,7 +731,7 @@ def run_bode_sweep(
                     armed = True
                 if armed and elapsed >= settle_s + win_s + 0.03:
                     break
-                time.sleep(0.002)
+                sleep_fn(0.002)
             client.scope_wait_ready(timeout_s=2.0)
             sc = client.scope_fetch()
             pt = analyze_stepped_sine_point(

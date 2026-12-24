@@ -78,7 +78,7 @@ typedef struct
     SafetyLimits limits;
     uint32_t latched_faults;
     uint32_t warning_bits;
-    float i2t_energy;         /* 归一化热能量 [0.0, 1.0+]，>=1.0 触发 FAULT_BIT_THERMAL_I2T */
+    float i2t_energy;         /* 归一化过载热能量 [0.0, 1.0]，>=1.0 跳闸、自然冷却至 <0.75 复归 */
     uint32_t last_comm_ms;    /* 最近一次合法控制命令时间戳 */
     bool comm_watchdog_armed; /* 仅 RUN 态启用看门狗 */
     uint8_t ov_debounce_ticks;

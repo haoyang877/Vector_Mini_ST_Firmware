@@ -8,6 +8,9 @@
 
 #define SAFETY_COLD PLAT_COLD_FUNC
 
+#define SAFETY_I2T_WARN_LEVEL 0.75f /* 过载热降额起点，同时兼任 I2t 跳闸复归回差门限 */
+#define SAFETY_I2T_TRIP_LEVEL 1.0f  /* 过载热跳闸与能量钳位上限（关波复归时长严格为 0.25*tau） */
+
 static uint32_t lowest_set_bit(uint32_t mask)
 {
     return mask & (0U - mask);
@@ -134,20 +137,26 @@ SAFETY_COLD uint32_t Safety_EvalSlow(SafetyGuard *guard,
     uint32_t warnings = FAULT_BIT_NONE;
     float derate = 1.0f;
 
-    /* 1. I^2*t 绕组热积算（直收 id^2+iq^2，消除外环每拍 sqrtf 往返开销） */
+    /* 1. I^2*t 绕组热积算（直收 id^2+iq^2，消除外环每拍 sqrtf 往返开销；能量钳于 [0, 1.0]） */
     float rated = guard->limits.rated_current_a > 0.1f ? guard->limits.rated_current_a : 1.0f;
     float tau = guard->limits.thermal_tau_s > 0.5f ? guard->limits.thermal_tau_s : 20.0f;
     float load_sq = fmaxf(i_rms_sq_a2, 0.0f) / (rated * rated);
     float delta_energy = (load_sq - 1.0f) * (dt_s / tau);
-    guard->i2t_energy = MathFast_Clamp(guard->i2t_energy + delta_energy, 0.0f, 1.5f);
-    if (guard->i2t_energy >= 1.0f)
+    guard->i2t_energy =
+        MathFast_Clamp(guard->i2t_energy + delta_energy, 0.0f, SAFETY_I2T_TRIP_LEVEL);
+    bool i2t_latched = ((guard->latched_faults & FAULT_BIT_THERMAL_I2T) != 0U);
+    if (guard->i2t_energy >= SAFETY_I2T_TRIP_LEVEL ||
+        (i2t_latched && guard->i2t_energy >= SAFETY_I2T_WARN_LEVEL))
     {
         tripped |= FAULT_BIT_THERMAL_I2T;
     }
-    else if (guard->i2t_energy >= 0.75f)
+    else if (guard->i2t_energy >= SAFETY_I2T_WARN_LEVEL)
     {
         warnings |= FAULT_BIT_THERMAL_I2T;
-        derate = fminf(derate, 1.0f - 2.0f * (guard->i2t_energy - 0.75f));
+        derate = fminf(
+            derate,
+            1.0f - 0.5f * ((guard->i2t_energy - SAFETY_I2T_WARN_LEVEL) /
+                           (SAFETY_I2T_TRIP_LEVEL - SAFETY_I2T_WARN_LEVEL)));
     }
 
     /* 2. MOSFET 功率管与电机绕组双温保护及线性降额 */
@@ -269,14 +278,17 @@ SAFETY_COLD bool Safety_TryClearFaults(SafetyGuard *guard, uint32_t active_condi
         return false;
     }
     uint32_t mask = Mcu_CriticalEnter();
+    /* 已锁存 I2t 故障须待绕组自然冷却至复归回差门限以下，严禁通过清故障篡改或削减热记忆 */
+    if (((guard->latched_faults & FAULT_BIT_THERMAL_I2T) != 0U) &&
+        guard->i2t_energy >= SAFETY_I2T_WARN_LEVEL)
+    {
+        Mcu_CriticalExit(mask);
+        return false;
+    }
     guard->latched_faults = FAULT_BIT_NONE;
     guard->ov_debounce_ticks = 0U;
     guard->uv_debounce_ticks = 0U;
     guard->oc_debounce_ticks = 0U;
-    if (guard->i2t_energy >= 0.9f)
-    {
-        guard->i2t_energy = 0.5f;
-    }
     Mcu_CriticalExit(mask);
     return true;
 }

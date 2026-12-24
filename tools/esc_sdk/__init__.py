@@ -15,6 +15,15 @@ from .analysis import (
     sample_constant_speed,
 )
 from .client import Platform5dClient
+from .hil import (
+    HIL_PROFILES,
+    HilBenchConfig,
+    HilDiffThresholds,
+    compare_hil_baseline,
+    load_hil_config,
+    render_hil_html,
+    run_hil_bench,
+)
 from .mock_transport import Mock5dAxisTransport
 from .motion import _motion_sample_loop, compute_motion_profile, run_motion_verification
 from .params import (
@@ -75,7 +84,10 @@ __all__ = [
     "CALIB_SUITES",
     "FREEZE_FRAME_MAGIC",
     "FREEZE_FRAME_STRUCT",
+    "HIL_PROFILES",
     "HW_CHECK_BITS",
+    "HilBenchConfig",
+    "HilDiffThresholds",
     "INSPECT_PARAM_NAMES",
     "MODE_NAMES",
     "MSG_CALIBRATION",
@@ -115,6 +127,7 @@ __all__ = [
     "V5_STATE_SELECTOR",
     "_motion_sample_loop",
     "analyze_stepped_sine_point",
+    "compare_hil_baseline",
     "compute_motion_profile",
     "compute_rms_ac",
     "compute_scope_spectrum",
@@ -129,11 +142,14 @@ __all__ = [
     "encode_param_bits",
     "evaluate_cogging_run",
     "format_version",
+    "load_hil_config",
     "recommend_notch_from_bode",
     "render_bode_html",
+    "render_hil_html",
     "render_scope_html",
     "run_bode_sweep",
     "run_cogging_verification",
+    "run_hil_bench",
     "run_motion_verification",
     "sample_constant_speed",
 ]

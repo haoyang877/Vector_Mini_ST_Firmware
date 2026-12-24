@@ -3126,6 +3126,226 @@ static void test_24_cogging_universal_timing_and_multi_topology(void)
     puts("[PASS] Test 24: Universal Cogging Timing & Multi-Topology Parseval N_eff");
 }
 
+static float measure_i2t_cooldown_time_s(float tau_s, float rated_a)
+{
+    SafetyLimits lim;
+    memset(&lim, 0, sizeof(lim));
+    lim.max_phase_current_a = 4.0f * rated_a;
+    lim.max_bus_current_a = 4.0f * rated_a;
+    lim.max_bus_voltage_v = 48.0f;
+    lim.min_bus_voltage_v = 10.0f;
+    lim.mosfet_warn_c = 85.0f;
+    lim.mosfet_fault_c = 95.0f;
+    lim.motor_warn_c = 85.0f;
+    lim.motor_fault_c = 95.0f;
+    lim.rated_current_a = rated_a;
+    lim.thermal_tau_s = tau_s;
+
+    SafetyGuard g;
+    Safety_Init(&g, &lim);
+    const float dt_s = 0.001f;
+    float derate = 1.0f;
+    uint32_t tripped = FAULT_BIT_NONE;
+
+    /* 以 2*I_rated 持续过载直至跳闸并锁存 */
+    const float over_sq = (2.0f * rated_a) * (2.0f * rated_a);
+    for (uint32_t k = 0U; k < (uint32_t)(tau_s * 1000.0f); ++k)
+    {
+        tripped = Safety_EvalSlow(&g, over_sq, dt_s, 35.0f, 35.0f, false, true, k, &derate);
+        if ((tripped & FAULT_BIT_THERMAL_I2T) != 0U)
+        {
+            Safety_LatchAndFreeze(&g, tripped, NULL);
+            break;
+        }
+    }
+    assert((g.latched_faults & FAULT_BIT_THERMAL_I2T) != 0U);
+    assert(g.i2t_energy <= 1.0001f);
+
+    /* 关波零电流自然冷却，记录首次允许清故障的物理时间 */
+    float cool_s = 0.0f;
+    const uint32_t max_steps = (uint32_t)(tau_s * 1000.0f);
+    for (uint32_t k = 1U; k <= max_steps; ++k)
+    {
+        uint32_t active = Safety_EvalSlow(&g, 0.0f, dt_s, 35.0f, 35.0f, false, false, k, &derate);
+        cool_s = (float)k * dt_s;
+        if (Safety_TryClearFaults(&g, active))
+        {
+            return cool_s;
+        }
+    }
+    assert(false);
+    return 0.0f;
+}
+
+static void test_25_safety_i2t_thermal_memory_and_hysteresis(void)
+{
+    SafetyLimits lim;
+    memset(&lim, 0, sizeof(lim));
+    lim.max_phase_current_a = 30.0f;
+    lim.max_bus_current_a = 30.0f;
+    lim.max_bus_voltage_v = 48.0f;
+    lim.min_bus_voltage_v = 10.0f;
+    lim.mosfet_warn_c = 85.0f;
+    lim.mosfet_fault_c = 95.0f;
+    lim.motor_warn_c = 85.0f;
+    lim.motor_fault_c = 95.0f;
+    lim.rated_current_a = 5.0f;
+    lim.thermal_tau_s = 20.0f;
+
+    SafetyGuard g;
+    Safety_Init(&g, &lim);
+    const float dt_s = 0.001f;
+    float derate = 1.0f;
+
+    /* 1. 额定电流稳态运行 5*tau：零积热、零降额、零跳闸 */
+    for (uint32_t k = 0U; k < 100000U; ++k)
+    {
+        uint32_t f = Safety_EvalSlow(&g, 25.0f, dt_s, 40.0f, 40.0f, false, true, k, &derate);
+        assert(f == FAULT_BIT_NONE);
+    }
+    assert(g.i2t_energy == 0.0f && derate == 1.0f && g.warning_bits == FAULT_BIT_NONE);
+
+    /* 2. 2*I_rated (10 A) 过载触发 I2t 跳闸，验证上限钳位 <= 1.0 且短时刷清故障绝不能抹除热记忆 */
+    bool tripped_i2t = false;
+    for (uint32_t k = 0U; k < 10000U; ++k)
+    {
+        uint32_t f = Safety_EvalSlow(&g, 100.0f, dt_s, 40.0f, 40.0f, false, true, k, &derate);
+        if ((f & FAULT_BIT_THERMAL_I2T) != 0U)
+        {
+            Safety_LatchAndFreeze(&g, f, NULL);
+            tripped_i2t = true;
+            break;
+        }
+    }
+    assert(tripped_i2t);
+    assert(g.i2t_energy >= 1.0f && g.i2t_energy <= 1.0001f);
+
+    /* 关波冷却 0.5 s（E ≈ 0.975）：狂发 CLEAR_FAULT（含误传 active=0）须全部拒绝且能量绝不骤降 */
+    for (uint32_t k = 0U; k < 500U; ++k)
+    {
+        float prev_e = g.i2t_energy;
+        uint32_t active = Safety_EvalSlow(&g, 0.0f, dt_s, 40.0f, 40.0f, false, false, k, &derate);
+        assert((active & FAULT_BIT_THERMAL_I2T) != 0U);
+        assert(!Safety_TryClearFaults(&g, active));
+        assert(!Safety_TryClearFaults(&g, FAULT_BIT_NONE));
+        assert(g.i2t_energy <= prev_e && (prev_e - g.i2t_energy) < 0.001f);
+    }
+    assert(g.i2t_energy > 0.95f);
+
+    /* 继续自然冷却至越过 0.75 复归回差线（总冷却约 0.25*tau = 5.0 s）：允许清除且必须保留真实余热 ~0.75 */
+    bool cleared = false;
+    for (uint32_t k = 0U; k < 5000U; ++k)
+    {
+        uint32_t active = Safety_EvalSlow(&g, 0.0f, dt_s, 40.0f, 40.0f, false, false, k, &derate);
+        if (Safety_TryClearFaults(&g, active))
+        {
+            cleared = true;
+            break;
+        }
+    }
+    assert(cleared);
+    assert(g.latched_faults == FAULT_BIT_NONE);
+    assert(g.i2t_energy > 0.72f && g.i2t_energy < 0.75f);
+
+    /* 清故障后立刻再施加 2*I_rated 过载：因真实余热 ~0.75 仍在，须在 ~1.7 s (< 2.2 s) 内复跳而非重获满额 6.7 s */
+    uint32_t retrip_ms = 0U;
+    for (uint32_t k = 1U; k <= 3000U; ++k)
+    {
+        uint32_t f = Safety_EvalSlow(&g, 100.0f, dt_s, 40.0f, 40.0f, false, true, k, &derate);
+        if ((f & FAULT_BIT_THERMAL_I2T) != 0U)
+        {
+            retrip_ms = k;
+            break;
+        }
+    }
+    assert(retrip_ms > 1200U && retrip_ms < 2200U);
+
+    /* 3. 反例：处于 0.85 降额警告区（未锁存 I2t）时发生无关故障 COMM_TIMEOUT，可正常清除且不丢热态 */
+    Safety_Init(&g, &lim);
+    while (g.i2t_energy < 0.85f)
+    {
+        uint32_t f = Safety_EvalSlow(&g, 100.0f, dt_s, 40.0f, 40.0f, false, true, 0U, &derate);
+        assert(f == FAULT_BIT_NONE);
+    }
+    assert((g.warning_bits & FAULT_BIT_THERMAL_I2T) != 0U && derate < 0.85f);
+    float e_before_comm = g.i2t_energy;
+    Safety_LatchAndFreeze(&g, FAULT_BIT_COMM_TIMEOUT, NULL);
+    assert(Safety_TryClearFaults(&g, FAULT_BIT_NONE));
+    assert(g.latched_faults == FAULT_BIT_NONE);
+    assert(fabsf(g.i2t_energy - e_before_comm) < 1e-6f);
+
+    /* 4. 宽热时间常数拓扑缩放反例：tau = 1 s (微型电机) vs tau = 600 s (重型关节) */
+    float cool_1s = measure_i2t_cooldown_time_s(1.0f, 2.0f);
+    float cool_600s = measure_i2t_cooldown_time_s(600.0f, 15.0f);
+    assert(fabsf(cool_1s - 0.25f) < 0.01f);
+    assert(fabsf(cool_600s - 150.0f) < 0.5f);
+
+    /* 5. AxisRuntime 端到端闭环状态机验证：I2t 跳闸 -> 过早清故障被拒 -> 物理冷却后可复归且余热保留 */
+    SimMcu_ResetAll();
+    static AxisRuntime axis;
+    AxisInitOptions opt = {
+        .axis_index = 0U,
+        .pwm_freq_hz = 20000U,
+        .outer_freq_hz = 4000U,
+        .rotor_sensor = SENSOR_KIND_SPI_ABS,
+        .output_sensor = SENSOR_KIND_NONE,
+        .default_fusion_mode = FUSION_MODE_SINGLE_ROTOR,
+        .preset_fn = NULL,
+        .spi_profile = NULL,
+    };
+    assert(Axis_Init(&axis, &opt) == PLAT_OK);
+    assert(Axis_WriteParam(&axis, (uint16_t)PARAM_ID_rated_current_a, PARAM_TYPE_F32, f32_to_bits(1.5f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, (uint16_t)PARAM_ID_thermal_tau_s, PARAM_TYPE_F32, f32_to_bits(1.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, (uint16_t)PARAM_ID_current_limit_a, PARAM_TYPE_F32, f32_to_bits(6.0f)) ==
+           PLAT_OK);
+    assert(Axis_WriteParam(&axis, (uint16_t)PARAM_ID_comm_timeout_ms, PARAM_TYPE_U32, 5000U) ==
+           PLAT_OK);
+    run_sim_ticks(&axis, 1U, 100U);
+
+    /* 模拟重阻尼持续过载（Iq ≈ 4.5 A vs I_rated = 1.5 A）触发真实 I2t 跳闸 */
+    SimAxisPlant *p = SimMcu_GetPlant(0U);
+    p->damping_nm_s_per_rad = 2.0f;
+    AxisCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_SET_TARGET;
+    cmd.mode = CTRL_MODE_TORQUE;
+    cmd.payload.torque.torque_nm = 0.25f;
+    for (int step = 0; step < 30 && axis.state != AXIS_STATE_FAULT; ++step)
+    {
+        (void)Axis_PostCommand(&axis, &cmd);
+        run_sim_ticks(&axis, 1U, 1000U);
+    }
+    p->damping_nm_s_per_rad = 0.001f;
+    assert(axis.state == AXIS_STATE_FAULT);
+    assert((axis.safety.latched_faults & FAULT_BIT_THERMAL_I2T) != 0U);
+
+    /* 刚关波 50 ms：清故障必须被拒绝且热能保持 > 0.90 */
+    run_sim_ticks(&axis, 1U, 1000U);
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.op = CMD_OP_CLEAR_FAULT;
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 40U);
+    assert(axis.state == AXIS_STATE_FAULT);
+    assert(axis.safety.i2t_energy > 0.90f);
+
+    /* 继续自然冷却 250 ms（总计 300 ms > 0.25*tau）：清故障成功，返回 OFF 且余热完整保留 (> 0.65) */
+    run_sim_ticks(&axis, 1U, 5000U);
+    assert(Axis_PostCommand(&axis, &cmd));
+    run_sim_ticks(&axis, 1U, 40U);
+    assert(axis.state == AXIS_STATE_OFF);
+    assert(axis.safety.latched_faults == FAULT_BIT_NONE);
+    assert(axis.safety.i2t_energy > 0.65f && axis.safety.i2t_energy < 0.75f);
+
+    printf("  I2t Physical Memory: cool(1s/600s)=%.3fs/%.1fs | retrip=%ums | post_clear_E=%.3f\n",
+           cool_1s,
+           cool_600s,
+           (unsigned)retrip_ms,
+           axis.safety.i2t_energy);
+    puts("[PASS] Test 25: Safety I2t Physical Thermal Memory & Cooldown Hysteresis");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -3153,6 +3373,7 @@ int main(void)
     test_22_smith_current_loop_and_30khz_mode();
     test_23_2dof_speed_ip_eso_ladrc_and_cyclic_notch();
     test_24_cogging_universal_timing_and_multi_topology();
-    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (24/24)");
+    test_25_safety_i2t_thermal_memory_and_hysteresis();
+    puts("ALL 5D UNIVERSAL MOTOR PLATFORM TESTS PASSED (25/25)");
     return 0;
 }
